@@ -5,9 +5,12 @@ import {
 } from './workspaceMode';
 import { buildEvidenceContextQuery, parseEvidenceContext } from './evidenceContext';
 import {
+  clearLastUploadedContext,
   readLastUploadedContext,
   saveLastUploadedContext,
 } from './uploadedContextStore';
+import { getUploadedRunById } from '../data/uploadedSignalRuns';
+import { getAnalysisSession } from '../data/analysisSessions';
 
 interface RouteAuthUserLike {
   provider?: string | null;
@@ -33,6 +36,7 @@ export interface EvidenceRouteContext {
   isDemoExplicit: boolean;
   hasEvidenceContext: boolean;
   effectiveWorkspaceMode: EffectiveWorkspaceMode;
+  isProjectMismatch?: boolean;
 }
 
 interface EvidenceRouteContextOptions {
@@ -70,10 +74,17 @@ export function getEvidenceRouteContext({
   const technique = canonicalContext?.technique ?? params.get('technique');
   const isDemoExplicit = params.get('mode') === 'demo';
 
-  // ── Refresh-restore: if the URL has no uploaded-context params but we have a
-  //    stored context from a previous session, restore it automatically so that
-  //    a plain refresh does not wipe the uploaded workspace.
-  const urlHasUploadedContext = Boolean(
+  // 1. Explicit project / source mismatch check (Requirement 1):
+  // Explicit route upload/session is authoritative for source selection,
+  // but project association must be validated against AnalysisSession.projectId.
+  let isProjectMismatch = false;
+  const explicitSession = sessionId ? getAnalysisSession(sessionId) : null;
+  if (projectId && explicitSession?.projectId && explicitSession.projectId !== projectId) {
+    isProjectMismatch = true;
+  }
+
+  // 2. Check if URL has explicit upload parameters:
+  const urlHasExplicitUploadContext = Boolean(
     canonicalContext?.mode === 'uploaded' ||
       rawSource === 'user_uploaded' ||
       rawSource === 'uploaded-beta' ||
@@ -81,14 +92,48 @@ export function getEvidenceRouteContext({
       sessionId ||
       uploadedRunId,
   );
-  const urlHasDemoOrProjectContext = Boolean(
+
+  const urlHasDemoContext = Boolean(
     rawSource === 'demo_preloaded' ||
-      params.get('mode') === 'demo' ||
-      (params.get('project') && !uploadedRunId && !sessionId),
+      params.get('mode') === 'demo',
   );
-  const stored = !urlHasUploadedContext && !urlHasDemoOrProjectContext
+
+  let stored = !urlHasExplicitUploadContext && !urlHasDemoContext
     ? readLastUploadedContext()
     : null;
+
+  // 3. Stale-Source Invalidation Rule & Project-Compatibility Check (Requirement 1 & 2):
+  if (stored) {
+    if (stored.uploadedRunId) {
+      const storedRun = getUploadedRunById(stored.uploadedRunId);
+      if (!storedRun) {
+        // Missing uploaded run invalidates last-upload context immediately.
+        // Never reconstruct source data from surviving session metadata.
+        clearLastUploadedContext();
+        stored = null;
+      }
+    }
+  }
+
+  if (stored) {
+    const storedSession = stored.sessionId ? getAnalysisSession(stored.sessionId) : null;
+    if (projectId) {
+      // Named project route without explicit upload:
+      // - session exists AND session.projectId === requested project -> may restore
+      // - session.projectId differs -> reject
+      // - session missing or project association unavailable -> do NOT restore into named project
+      if (!storedSession || storedSession.projectId !== projectId) {
+        stored = null;
+      }
+    } else {
+      // Unattached Quick Analysis route (no project parameter in URL):
+      // - may restore valid unattached context if session has no projectId
+      // - if session belongs to a project, do NOT bleed into unattached workspace
+      if (storedSession?.projectId) {
+        stored = null;
+      }
+    }
+  }
 
   const effectiveSessionId = sessionId ?? stored?.sessionId ?? null;
   const effectiveUploadedRunId = uploadedRunId ?? stored?.uploadedRunId ?? null;
@@ -119,14 +164,16 @@ export function getEvidenceRouteContext({
           ? 'demo_preloaded'
           : null;
 
-  // Persist the context whenever we have valid uploaded IDs (including first-load from URL)
+  // Persist the context whenever we have valid uploaded IDs and the run actually exists
   if (isUploadedContext && effectiveSessionId && effectiveUploadedRunId) {
-    saveLastUploadedContext({
-      sessionId: effectiveSessionId,
-      uploadedRunId: effectiveUploadedRunId,
-      technique: effectiveTechnique ?? 'xrd',
-      projectId: projectId ?? stored?.projectId,
-    });
+    const runExists = Boolean(getUploadedRunById(effectiveUploadedRunId));
+    if (runExists && !isProjectMismatch) {
+      saveLastUploadedContext({
+        sessionId: effectiveSessionId,
+        uploadedRunId: effectiveUploadedRunId,
+        technique: effectiveTechnique ?? 'xrd',
+      });
+    }
   }
 
   return {
@@ -144,6 +191,7 @@ export function getEvidenceRouteContext({
     effectiveWorkspaceMode: isUploadedContext || isGoogleConnectedContext
       ? 'user'
       : getEffectiveWorkspaceMode({ authUser, searchParams: params, storedMode }),
+    isProjectMismatch,
   };
 }
 
@@ -152,6 +200,8 @@ export function hasUploadedEvidenceContext(searchParams?: URLSearchParams | stri
 }
 
 export function buildEvidenceRouteSearch(context: EvidenceRouteContext): string {
+  const result = context.uploadedRunId ? getUploadedRunById(context.uploadedRunId)?.canonicalResult : undefined;
+  const canonicalSuffix = result ? `&canonicalRun=${encodeURIComponent(result.runId)}` : '';
   if (context.isUploadedContext && context.source === 'user_uploaded' && context.sessionId && context.uploadedRunId) {
     return buildEvidenceContextQuery({
       mode: 'uploaded',
@@ -160,7 +210,7 @@ export function buildEvidenceRouteSearch(context: EvidenceRouteContext): string 
       uploadId: context.uploadedRunId,
       technique: context.technique ?? 'xrd',
       projectId: context.projectId ?? undefined,
-    });
+    }) + canonicalSuffix;
   }
 
   const params = new URLSearchParams();
@@ -170,6 +220,8 @@ export function buildEvidenceRouteSearch(context: EvidenceRouteContext): string 
   if (context.uploadedRunId) params.set('upload', context.uploadedRunId);
   if (context.technique) params.set('technique', context.technique);
   if (context.driveFileId) params.set('driveFileId', context.driveFileId);
+  if (context.projectId) params.set('project', context.projectId);
+  if (result) params.set('canonicalRun', result.runId);
   return params.toString();
 }
 

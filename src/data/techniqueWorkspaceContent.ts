@@ -13,6 +13,8 @@ export type TechniqueParameterControl = CanonicalWorkspaceControl;
 export interface TechniqueWorkspaceTab {
   id: string;
   label: string;
+  disabled?: boolean;
+  tooltip?: string;
 }
 
 export interface TechniquePipelineStep {
@@ -55,15 +57,15 @@ export const TECHNIQUE_WORKSPACE_CONFIG: Record<TechniqueWorkspaceId, TechniqueW
       { id: 'peaks', label: 'Peaks' },
       { id: 'match', label: 'Match' },
       { id: 'residual', label: 'Residual' },
-      { id: 'rietveld', label: 'Rietveld' },
+      { id: 'rietveld', label: 'Rietveld', disabled: true, tooltip: 'Rietveld whole-pattern refinement requires laboratory diffraction server (Disabled in Public Beta).' },
     ],
     pipeline: [
-      { id: 'calibration', label: 'Calibrate', summary: 'Radiation, zero shift, and source metadata are reviewed.' },
+      { id: 'calibration', label: 'Calibration context', summary: 'Wavelength is recorded; browser processing does not perform instrument or zero-shift calibration.' },
       { id: 'baseline', label: 'Baseline', summary: 'Baseline correction is recorded for phase-evidence review.' },
       { id: 'smooth', label: 'Smooth', summary: 'Smoothing is applied before peak detection.' },
-      { id: 'peaks', label: 'Peak Detect', summary: 'Diffraction peaks are detected and indexed where possible.' },
-      { id: 'fit', label: 'Fit Peaks', summary: 'Peak fitting state is preserved with parameter provenance.' },
-      { id: 'match', label: 'Match Ref', summary: 'Approved reference matching contributes to the claim boundary.' },
+      { id: 'peaks', label: 'Peak detection', summary: 'Detected features are measured on the processed trace; this is not crystallographic indexing.' },
+      { id: 'fit', label: 'Profile fitting', summary: 'Profile fitting is not executed by browser Reprocess Peaks.' },
+      { id: 'match', label: 'Reference search', summary: 'A completed candidate search is not an accepted phase match or scientific validation.' },
       { id: 'refinement', label: 'Boundary', summary: 'Refinement remains required for stronger phase-purity claims.' },
     ],
     parameters: getWorkspaceParameterControls('xrd'),
@@ -79,24 +81,21 @@ export const TECHNIQUE_WORKSPACE_CONFIG: Record<TechniqueWorkspaceId, TechniqueW
     featureLabel: 'Core-level evidence',
     unitLabel: 'Binding energy',
     centerTabs: [
-      { id: 'spectrum', label: 'Spectrum' },
+      { id: 'spectrum', label: 'Survey Spectrum' },
       { id: 'peak-list', label: 'Peak List' },
-      { id: 'chemical-states', label: 'Chemical States' },
-      { id: 'fit', label: 'Fit' },
-      { id: 'assignment', label: 'Assignment' },
-      { id: 'element-analysis', label: 'Element Analysis' },
+      { id: 'element-analysis', label: 'Regional Deconvolution' },
     ],
     pipeline: [
       { id: 'calibration', label: 'Calibrate', summary: 'Binding-energy calibration is recorded before fitting.' },
       { id: 'background-subtraction', label: 'Baseline', summary: 'Background model is prepared for core-level regions.' },
       { id: 'display-preview', label: 'Preview', summary: 'Optional display smoothing never changes fitting evidence.' },
       { id: 'peak-detection', label: 'Peak Detect', summary: 'Candidate photoelectron peaks are detected.' },
-      { id: 'peak-fitting', label: 'Fit Peaks', summary: 'Component fitting state is recorded for review.' },
-      { id: 'assignment', label: 'Assign Peaks', summary: 'Oxidation-state assignment remains surface-evidence bounded.' },
+      { id: 'peak-fitting', label: 'Component fitting', summary: 'Unavailable: no supported component fit is produced.' },
+      { id: 'assignment', label: 'Chemical states', summary: 'Unavailable: survey candidates do not establish chemical states.' },
       { id: 'claim-boundary', label: 'Boundary', summary: 'Surface interpretation is checked against validation limits.' },
     ],
     parameters: getWorkspaceParameterControls('xps'),
-    reprocessLabel: 'Fit Region',
+    reprocessLabel: 'Fit region',
   },
   ftir: {
     id: 'ftir',
@@ -109,10 +108,7 @@ export const TECHNIQUE_WORKSPACE_CONFIG: Record<TechniqueWorkspaceId, TechniqueW
     unitLabel: 'Wavenumber',
     centerTabs: [
       { id: 'spectrum', label: 'Spectrum' },
-      { id: 'band-list', label: 'Band List' },
-      { id: 'functional-groups', label: 'Functional Groups' },
-      { id: 'baseline', label: 'Baseline' },
-      { id: 'assignment', label: 'Assignment' },
+      { id: 'band-list', label: 'Vibrational Bands' },
     ],
     pipeline: [
       { id: 'calibration', label: 'Correct', summary: 'ATR and atmospheric corrections are tracked explicitly.' },
@@ -136,10 +132,7 @@ export const TECHNIQUE_WORKSPACE_CONFIG: Record<TechniqueWorkspaceId, TechniqueW
     unitLabel: 'Raman shift',
     centerTabs: [
       { id: 'spectrum', label: 'Spectrum' },
-      { id: 'peak-list', label: 'Peak List' },
-      { id: 'mode-assignments', label: 'Mode Assignments' },
-      { id: 'baseline', label: 'Baseline' },
-      { id: 'assignment', label: 'Assignment' },
+      { id: 'peak-list', label: 'Active Modes' },
     ],
     pipeline: [
       { id: 'calibration', label: 'Calibrate', summary: 'Raman-shift calibration is recorded with its reference.' },

@@ -21,10 +21,13 @@ from __future__ import annotations
 import logging
 from typing import List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from api.auth.dependencies import get_live_session
+from api.auth.session_manager import EphemeralSession
 
 from api.evidence_normalizers import normalize_xrd_result
-from api.evidence_registry import evidence_registry
+from api.evidence_registry import EvidenceRegistry
 from api.evidence_schemas import (
     AgentContext,
     EvidenceCreateRequest,
@@ -38,6 +41,13 @@ logger = logging.getLogger("difaryx.evidence.router")
 router = APIRouter(tags=["Evidence Registry"])
 
 
+async def get_session_evidence_registry(
+    session: EphemeralSession = Depends(get_live_session),
+) -> EvidenceRegistry:
+    """Project IDs are labels within this session, never a shared lookup key."""
+    return session.evidence_registry
+
+
 # ============================================================================
 # POST /evidence — Create a generic evidence record
 # ============================================================================
@@ -49,7 +59,7 @@ router = APIRouter(tags=["Evidence Registry"])
     status_code=201,
     responses={400: {"description": "Validation error"}},
 )
-async def create_evidence(request: EvidenceCreateRequest):
+async def create_evidence(request: EvidenceCreateRequest, evidence_registry: EvidenceRegistry = Depends(get_session_evidence_registry)):
     """
     Create a new evidence record in the Evidence Registry.
 
@@ -85,7 +95,7 @@ async def create_evidence(request: EvidenceCreateRequest):
     response_model=EvidenceRecord,
     responses={404: {"description": "Evidence not found"}},
 )
-async def get_evidence(evidence_id: str):
+async def get_evidence(evidence_id: str, evidence_registry: EvidenceRegistry = Depends(get_session_evidence_registry)):
     """
     Retrieve a single evidence record by its UUID.
     """
@@ -107,7 +117,7 @@ async def get_evidence(evidence_id: str):
     "/projects/{project_id}/evidence",
     response_model=List[EvidenceRecord],
 )
-async def list_project_evidence(project_id: str):
+async def list_project_evidence(project_id: str, evidence_registry: EvidenceRegistry = Depends(get_session_evidence_registry)):
     """
     List all evidence records for a given project, most recent first.
     """
@@ -131,6 +141,7 @@ async def get_latest_evidence(
         default=None,
         description="Optional technique filter (e.g. XRD, XPS, FTIR, Raman).",
     ),
+    evidence_registry: EvidenceRegistry = Depends(get_session_evidence_registry),
 ):
     """
     Get the most recent evidence record for a project.
@@ -156,7 +167,7 @@ async def get_latest_evidence(
     "/projects/{project_id}/evidence/summary",
     response_model=EvidenceSummary,
 )
-async def get_evidence_summary(project_id: str):
+async def get_evidence_summary(project_id: str, evidence_registry: EvidenceRegistry = Depends(get_session_evidence_registry)):
     """
     Get an aggregated summary of all evidence for a project.
 
@@ -176,7 +187,7 @@ async def get_evidence_summary(project_id: str):
     "/projects/{project_id}/agent-context",
     response_model=AgentContext,
 )
-async def get_agent_context(project_id: str):
+async def get_agent_context(project_id: str, evidence_registry: EvidenceRegistry = Depends(get_session_evidence_registry)):
     """
     Get agent-ready context for a project.
 
@@ -199,7 +210,7 @@ async def get_agent_context(project_id: str):
     status_code=201,
     responses={400: {"description": "Validation error"}},
 )
-async def ingest_xrd_evidence(body: EvidenceIngestXRDBody):
+async def ingest_xrd_evidence(body: EvidenceIngestXRDBody, evidence_registry: EvidenceRegistry = Depends(get_session_evidence_registry)):
     """
     Ingest an already-completed XRD processing result as evidence.
 

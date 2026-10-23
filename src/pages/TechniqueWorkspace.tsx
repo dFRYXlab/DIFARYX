@@ -25,6 +25,9 @@ import { Card } from '../components/ui/Card';
 import { Graph } from '../components/ui/Graph';
 import { EmptyStateCard } from '../components/ui/EmptyStateCard';
 import XRDWorkspace from './XRDWorkspace';
+import XPSWorkspace from './XPSWorkspace';
+import FTIRWorkspace from './FTIRWorkspace';
+import RamanWorkspace from './RamanWorkspace';
 import {
   DEFAULT_PROJECT_ID,
   DemoDataset,
@@ -237,6 +240,7 @@ export default function TechniqueWorkspace() {
   const [toast, setToast] = useState('');
   const [experimentOpen, setExperimentOpen] = useState(false);
   const [parsedUpload, setParsedUpload] = useState<{ fileName: string; points: SpectrumPoint[] } | null>(null);
+  const [uploadAttempted, setUploadAttempted] = useState(false);
   const [formError, setFormError] = useState('');
   const [form, setForm] = useState({
     experimentTitle: `${project.name} ${activeTechnique} follow-up`,
@@ -341,6 +345,15 @@ export default function TechniqueWorkspace() {
 
   if (normalizedTechnique === 'XRD') {
     return <XRDWorkspace />;
+  }
+  if (normalizedTechnique === 'XPS') {
+    return <XPSWorkspace />;
+  }
+  if (normalizedTechnique === 'FTIR') {
+    return <FTIRWorkspace />;
+  }
+  if (normalizedTechnique === 'Raman' || (normalizedTechnique as string) === 'RAMAN') {
+    return <RamanWorkspace />;
   }
 
   const insight = {
@@ -537,22 +550,23 @@ export default function TechniqueWorkspace() {
   };
 
   const handleFileUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+    setUploadAttempted(true);
     const file = event.target.files?.[0];
     if (!file) return;
 
     try {
       const text = await file.text();
       const points = parseTwoColumnText(text);
-      if (points.length < 8) {
-        throw new Error('The selected file did not contain enough two-column numeric rows.');
+      if (points.length < 10) {
+        throw new Error('Insufficient valid data points: at least 10 valid coordinate pairs required.');
       }
       setParsedUpload({ fileName: file.name, points });
       setForm((current) => ({ ...current, fileName: file.name }));
       setFormError('');
       showToast(`${points.length} rows parsed`);
-    } catch {
+    } catch (err: any) {
       setParsedUpload(null);
-      setFormError('Could not parse that file. You can still save this experiment with the built-in demo spectrum.');
+      setFormError(err?.message || 'Could not parse that file. At least 10 valid coordinate pairs required.');
     }
   };
 
@@ -610,8 +624,17 @@ export default function TechniqueWorkspace() {
       setFormError('Lock experiment conditions before adding the dataset. Missing condition fields remain condition-limited.');
       return;
     }
+    if (uploadAttempted) {
+      if (!parsedUpload || parsedUpload.points.length < 10) {
+        setFormError('Valid uploaded dataset required. At least 10 valid coordinate pairs required.');
+        return;
+      }
+    }
     const technique = normalizeTechnique(form.technique);
     const labelsForDataset = getTechniqueLabels(technique);
+    const dataPoints = uploadAttempted
+      ? parsedUpload!.points
+      : (parsedUpload?.points ?? makeTechniquePattern(project, technique));
     const dataset = saveDataset({
       projectId: project.id,
       technique,
@@ -619,7 +642,7 @@ export default function TechniqueWorkspace() {
       sampleName: form.sampleName,
       xLabel: labelsForDataset.xLabel,
       yLabel: labelsForDataset.yLabel,
-      dataPoints: parsedUpload?.points ?? makeTechniquePattern(project, technique),
+      dataPoints,
       metadata: {
         experimentTitle: form.experimentTitle,
         sampleName: form.sampleName,
@@ -1096,6 +1119,15 @@ export default function TechniqueWorkspace() {
                         {imported ? 'Imported trace with active processing state' : 'Raw built-in trace preview'}
                       </p>
                       <div className="mt-2 flex flex-wrap gap-2">
+                        {activeTechnique === 'XRD' ? (
+                          <span className="rounded-full border border-blue-500/20 bg-blue-500/10 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                            Deterministic Processing (Public Beta)
+                          </span>
+                        ) : (
+                          <span className="rounded-full border border-amber-500/20 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-800" title="Chemical assignment is heuristic in public beta; requires crystallographic or reference confirmation.">
+                            Heuristic Screening (Beta — Validation Required)
+                          </span>
+                        )}
                         <span className="rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary">
                           Agent-compatible output
                         </span>

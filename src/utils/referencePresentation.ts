@@ -1,3 +1,4 @@
+import { getRecordStorage } from './recordNamespace';
 import type { CanonicalParameterValue } from '../data/parameterDefinitions';
 import type { ImportedReferenceFile, ReferencePresentation, ReferenceUnitRow, TechniqueId } from './reportPreviewTypes';
 
@@ -14,7 +15,7 @@ function referenceFileStorageKey(projectId: string, technique: TechniqueId): str
 export function readImportedReferenceFile(projectId: string, technique: TechniqueId): ImportedReferenceFile | null {
   if (typeof window === 'undefined' || !window.localStorage) return null;
   try {
-    const raw = window.localStorage.getItem(referenceFileStorageKey(projectId, technique));
+    const raw = getRecordStorage().getItem(referenceFileStorageKey(projectId, technique));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<ImportedReferenceFile>;
     if (
@@ -38,7 +39,7 @@ export function readImportedReferenceFile(projectId: string, technique: Techniqu
 export function writeImportedReferenceFile(projectId: string, technique: TechniqueId, file: ImportedReferenceFile): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.setItem(referenceFileStorageKey(projectId, technique), JSON.stringify(file));
+    getRecordStorage().setItem(referenceFileStorageKey(projectId, technique), JSON.stringify(file));
   } catch {
     // Local persistence is best effort. The active UI state remains available.
   }

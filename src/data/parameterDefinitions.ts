@@ -320,10 +320,11 @@ const XPS_DEFINITIONS: CanonicalParameterDefinition[] = [
   parameter('referenceEnergy', 'Reference energy', 'processing', 'number', 284.8, { unit: 'eV', range: { min: 0, max: 2000, step: 0.1 }, affects: ['calibration'] }),
   parameter('energyShift', 'Energy shift', 'processing', 'number', 0, { unit: 'eV', range: { min: -5, max: 5, step: 0.1 }, affects: ['calibration'] }),
   parameter('backgroundMethod', 'Background method', 'processing', 'select', 'Shirley', { options: ['Shirley', 'Tougaard', 'Linear', 'None'], affects: ['background-subtraction'] }),
-  parameter('surveyPeakProminence', 'Survey peak prominence', 'processing', 'number', 0.1, { range: { min: 0, max: 1, step: 0.01 }, affects: ['peak-detection', 'element-screening'] }),
+  parameter('surveyPeakNoiseMultiplier', 'Survey peak noise multiplier', 'processing', 'number', 5.0, { range: { min: 1, max: 20, step: 0.5 }, affects: ['peak-detection', 'element-screening'] }),
+  parameter('surveyPeakProminence', 'Survey peak prominence', 'processing', 'number', 0.1, { range: { min: 0, max: 1, step: 0.01 }, active: false, affects: ['peak-detection', 'element-screening'] }),
   parameter('surveyPeakMinDistance', 'Survey peak minimum distance', 'processing', 'number', 0.5, { unit: 'eV', range: { min: 0.05, max: 20, step: 0.05 }, affects: ['peak-detection', 'element-screening'] }),
-  parameter('smoothingMethod', 'Fitting smoothing', 'processing', 'select', 'None', { options: ['None', 'Savitzky-Golay', 'Moving Average'], active: false, affects: ['display-preview'] }),
-  parameter('regionSelection', 'Spectrum scope', 'processing', 'select', 'Survey', { options: ['Survey', 'C 1s', 'O 1s', 'Si 2p', 'Fe 2p', 'Cu 2p'], affects: ['peak-detection', 'peak-fitting', 'assignment'] }),
+  parameter('smoothingMethod', 'Smoothing method', 'processing', 'select', 'None', { options: ['None', 'Savitzky-Golay', 'Moving Average'], affects: ['peak-detection'] }),
+  parameter('regionSelection', 'Spectrum scope', 'processing', 'select', 'Survey', { options: ['Survey', 'C 1s', 'O 1s', 'Si 2p', 'Fe 2p', 'Co 2p', 'Cu 2p'], affects: ['peak-detection', 'peak-fitting', 'assignment'] }),
   parameter('peakModel', 'Peak fitting model', 'processing', 'select', 'Gaussian-Lorentzian', { options: ['Gaussian-Lorentzian', 'Voigt', 'Gaussian', 'Lorentzian'], affects: ['peak-fitting'] }),
   parameter('fwhmConstraint', 'FWHM constraint', 'processing', 'string', 'unconstrained', { active: false, affects: ['peak-fitting'] }),
   parameter('spinOrbitSplit', 'Spin-orbit split', 'processing', 'string', 'reference-constrained', { active: false, affects: ['peak-fitting', 'assignment'] }),
@@ -404,6 +405,7 @@ export const CANONICAL_PARAMETER_REGISTRY: Record<CanonicalTechnique, readonly C
 };
 
 const XPS_ELEMENT_REGION_PARAMETER_IDS = new Set([
+  'energyCalibrationReference',
   'chargeCorrectionMethod',
   'referencePeak',
   'referenceEnergy',
@@ -435,6 +437,7 @@ function resolveContextualActiveState(
   if (technique !== 'xps') return definition.active;
   const surveyScope = isXpsSurveyScope(values);
   if (XPS_ELEMENT_REGION_PARAMETER_IDS.has(definition.id)) return !surveyScope;
+  if (definition.id === 'surveyPeakProminence') return false; // Legacy v1 value is stored, never applied by noise-aware screening.
   if (XPS_SURVEY_PARAMETER_IDS.has(definition.id)) return surveyScope;
   return definition.active;
 }

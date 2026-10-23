@@ -1,3 +1,4 @@
+import { getRecordStorage } from './recordNamespace';
 /**
  * Parameter State Manager
  * 
@@ -36,6 +37,8 @@ function canUseLocalStorage(): boolean {
 
 /**
  * Get storage key for parameter state
+ * DATA-R1B-4: USER-uploaded datasets use datasetInstanceId + technique namespace.
+ * Demo datasets remain scoped to projectId + technique.
  */
 export function getParameterStateStorageKey(
   projectId: string,
@@ -43,8 +46,10 @@ export function getParameterStateStorageKey(
   datasetId?: string,
   sessionId?: string
 ): string {
+  if (datasetId) {
+    return `${STORAGE_PREFIX_V3}:dataset:${datasetId}:${technique}`;
+  }
   const base = `${STORAGE_PREFIX_V3}:${projectId}:${technique}`;
-  if (datasetId) return `${base}:${datasetId}`;
   if (sessionId) return `${base}:session:${sessionId}`;
   return base;
 }
@@ -168,7 +173,7 @@ function migrateV1ToV2(
   if (!canUseLocalStorage()) return null;
   
   const v1Key = getStorageKeyV1(projectId, technique);
-  const v1Data = window.localStorage.getItem(v1Key);
+  const v1Data = getRecordStorage().getItem(v1Key);
   
   if (!v1Data) return null;
   
@@ -297,6 +302,13 @@ function migrateV2State(
 
 /**
  * Read parameter state from localStorage
+ * DATA-R1B-4:
+ * When datasetId is provided:
+ * 1. Look for dataset-scoped key (authoritative).
+ * 2. If not found, look for legacy project-level key. If found, copy on demand to this dataset only and persist dataset key.
+ * 3. Otherwise create initial state for this dataset.
+ * When datasetId is not provided (demo mode):
+ * Use project-level key.
  */
 export function readParameterState(
   projectId: string,
@@ -308,8 +320,114 @@ export function readParameterState(
     return createInitialState(projectId, technique, datasetId);
   }
   
-  const key = getParameterStateStorageKey(projectId, technique, datasetId, sessionId);
-  const data = window.localStorage.getItem(key);
+  // 1. If datasetId is provided, look for authoritative dataset key first
+  if (datasetId) {
+    const datasetKey = getParameterStateStorageKey(projectId, technique, datasetId, sessionId);
+    const datasetData = getRecordStorage().getItem(datasetKey);
+    if (datasetData) {
+      try {
+        const parsed: Partial<TechniqueParameterState> = JSON.parse(datasetData);
+        const state = parsed.schemaVersion === PARAMETER_SCHEMA_VERSION && parsed.canonicalContext
+          ? parsed as TechniqueParameterState
+          : migrateV2State(parsed, projectId, technique, datasetId, sessionId);
+        
+        const defaultValues = getDefaultValues(technique);
+        state.defaultValues = defaultValues;
+        state.datasetId = datasetId;
+        state.effectiveValues = { ...defaultValues, ...state.overrides };
+        state.canonicalContext = synchronizeCanonicalContext(state);
+        return state;
+      } catch (error) {
+        console.warn(`Failed to parse dataset parameter state for ${technique} (${datasetId}):`, error);
+      }
+    }
+
+    // Check legacy dataset key format: `${STORAGE_PREFIX_V3}:${projectId}:${technique}:${datasetId}`
+    const legacyDatasetKey = `${STORAGE_PREFIX_V3}:${projectId}:${technique}:${datasetId}`;
+    const legacyDatasetData = getRecordStorage().getItem(legacyDatasetKey);
+    if (legacyDatasetData) {
+      try {
+        const parsed: Partial<TechniqueParameterState> = JSON.parse(legacyDatasetData);
+        const state = parsed.schemaVersion === PARAMETER_SCHEMA_VERSION && parsed.canonicalContext
+          ? parsed as TechniqueParameterState
+          : migrateV2State(parsed, projectId, technique, datasetId, sessionId);
+
+        const defaultValues = getDefaultValues(technique);
+        state.defaultValues = defaultValues;
+        state.datasetId = datasetId;
+        state.effectiveValues = { ...defaultValues, ...state.overrides };
+        state.canonicalContext = synchronizeCanonicalContext(state);
+        writeParameterState(state);
+        return state;
+      } catch (error) {
+        console.warn(`Failed to parse legacy dataset parameter state for ${technique}:`, error);
+      }
+    }
+
+    // 2. Dataset key does NOT exist -> look for legacy project-level key
+    const legacyProjectKey = getParameterStateStorageKey(projectId, technique);
+    const legacyProjectData = getRecordStorage().getItem(legacyProjectKey);
+    if (legacyProjectData) {
+      try {
+        const parsed: Partial<TechniqueParameterState> = JSON.parse(legacyProjectData);
+        const defaultValues = getDefaultValues(technique);
+        const overrides = (parsed.overrides ? migrateLegacyParameterValues(technique, parsed.overrides) : {}) as Record<string, TechniqueParameterValue>;
+        const effectiveValues = { ...defaultValues, ...overrides };
+        const now = new Date().toISOString();
+
+        const migratedState: TechniqueParameterState = {
+          projectId,
+          technique,
+          datasetId,
+          sessionId,
+          defaultValues,
+          overrides,
+          effectiveValues,
+          lastUpdatedBy: parsed.lastUpdatedBy ?? 'system',
+          updatedAt: now,
+          parameterProvenance: parsed.parameterProvenance ?? {},
+          dirty: false,
+          processingRequired: false,
+          affectedStepIds: [],
+          version: 1,
+          schemaVersion: PARAMETER_SCHEMA_VERSION,
+          canonicalContext: buildCanonicalContext(technique, datasetId, effectiveValues, parsed.lastUpdatedBy ?? 'system', 'legacy-project-fallback'),
+        };
+
+        // Persist the new dataset-scoped key (on-demand copy for this active dataset only)
+        writeParameterState(migratedState);
+        return migratedState;
+      } catch (error) {
+        console.warn(`Failed to fallback-copy project parameters for dataset ${datasetId}:`, error);
+      }
+    }
+
+    // Check v2 project key fallback
+    const v2ProjectData = getRecordStorage().getItem(`${STORAGE_PREFIX_V2}:${projectId}:${technique}`);
+    if (v2ProjectData) {
+      try {
+        const migrated = migrateV2State(JSON.parse(v2ProjectData), projectId, technique, datasetId, sessionId);
+        writeParameterState(migrated);
+        return migrated;
+      } catch (error) {
+        console.warn(`Failed to migrate v2 project parameter fallback for ${datasetId}:`, error);
+      }
+    }
+
+    // Check v1 project fallback
+    const v1State = migrateV1ToV2(projectId, technique, datasetId);
+    if (v1State) {
+      writeParameterState(v1State);
+      return v1State;
+    }
+
+    // Neither exists -> create initial default state for this dataset
+    return createInitialState(projectId, technique, datasetId);
+  }
+
+  // Demo / project-level parameter reading (no datasetId)
+  const key = getParameterStateStorageKey(projectId, technique, undefined, sessionId);
+  const data = getRecordStorage().getItem(key);
   
   // Try to read v2 state
   if (data) {
@@ -317,7 +435,7 @@ export function readParameterState(
       const parsed: Partial<TechniqueParameterState> = JSON.parse(data);
       const state = parsed.schemaVersion === PARAMETER_SCHEMA_VERSION && parsed.canonicalContext
         ? parsed as TechniqueParameterState
-        : migrateV2State(parsed, projectId, technique, datasetId, sessionId);
+        : migrateV2State(parsed, projectId, technique, undefined, sessionId);
       
       // Ensure effectiveValues is up to date
       const defaultValues = getDefaultValues(technique);
@@ -331,10 +449,10 @@ export function readParameterState(
     }
   }
 
-  const v2Data = window.localStorage.getItem(getV2StorageKey(projectId, technique, datasetId, sessionId));
+  const v2Data = getRecordStorage().getItem(getV2StorageKey(projectId, technique, undefined, sessionId));
   if (v2Data) {
     try {
-      const migrated = migrateV2State(JSON.parse(v2Data), projectId, technique, datasetId, sessionId);
+      const migrated = migrateV2State(JSON.parse(v2Data), projectId, technique, undefined, sessionId);
       writeParameterState(migrated);
       return migrated;
     } catch (error) {
@@ -343,7 +461,7 @@ export function readParameterState(
   }
   
   // Try to migrate from v1
-  const migratedState = migrateV1ToV2(projectId, technique, datasetId);
+  const migratedState = migrateV1ToV2(projectId, technique, undefined);
   if (migratedState) {
     // Save migrated state
     writeParameterState(migratedState);
@@ -351,7 +469,7 @@ export function readParameterState(
   }
   
   // Create new state
-  return createInitialState(projectId, technique, datasetId);
+  return createInitialState(projectId, technique, undefined);
 }
 
 /**
@@ -365,7 +483,7 @@ export function writeParameterState(state: TechniqueParameterState): void {
   try {
     state.schemaVersion = PARAMETER_SCHEMA_VERSION;
     state.canonicalContext = synchronizeCanonicalContext(state);
-    window.localStorage.setItem(key, JSON.stringify(state));
+    getRecordStorage().setItem(key, JSON.stringify(state));
   } catch (error) {
     console.warn(`Failed to write parameter state for ${state.technique}:`, error);
   }
@@ -397,7 +515,7 @@ export function logParameterChange(
 
   const key = `difaryx-parameter-history-v1:${projectId}:${technique}`;
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = getRecordStorage().getItem(key);
     let history: ParameterHistoryEntry[] = [];
     if (raw) {
       const parsed = JSON.parse(raw);
@@ -415,7 +533,7 @@ export function logParameterChange(
       history = history.slice(0, 50);
     }
 
-    window.localStorage.setItem(key, JSON.stringify(history));
+    getRecordStorage().setItem(key, JSON.stringify(history));
   } catch (error) {
     console.warn('Failed to log parameter change:', error);
   }
@@ -428,7 +546,7 @@ export function readParameterHistory(projectId: string, technique: string): Para
   if (!canUseLocalStorage()) return [];
   const key = `difaryx-parameter-history-v1:${projectId}:${technique}`;
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = getRecordStorage().getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];

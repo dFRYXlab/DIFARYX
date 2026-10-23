@@ -761,3 +761,89 @@ def create_request_id() -> str:
     """Generate a unique request ID."""
     import uuid
     return f"req-{uuid.uuid4().hex[:12]}"
+
+
+def validate_reasoning_source_set(
+    reasoning_sources: List[str], active_evidence_sources: List[str]
+) -> Tuple[bool, List[str]]:
+    """
+    Programmatically enforces the invariant:
+        Reasoning Source Set ⊆ Active Evidence Source Set
+
+    Returns (is_valid, list_of_offending_sources).
+    """
+    active_set = set(active_evidence_sources)
+    offenders = [src for src in reasoning_sources if src not in active_set]
+    return len(offenders) == 0, offenders
+
+
+def validate_claim_boundaries(
+    claim_status: str,
+    validation_gaps: List[str],
+    maturity: str = "validated_beta",
+) -> Tuple[str, List[str]]:
+    """
+    Enforces claim boundary constraints:
+    - If validation gaps exist, claim cannot be 'supported' or 'confirmed'.
+    - If maturity is 'heuristic_screening' or 'experimental', claim cannot be 'supported'.
+    Returns (adjusted_claim_status, applied_warnings).
+    """
+    warnings = []
+    normalized_status = claim_status.lower()
+
+    if len(validation_gaps) > 0 and normalized_status in ("supported", "confirmed"):
+        warnings.append(
+            f"Claim downgraded from '{claim_status}' to 'review_required' due to {len(validation_gaps)} open validation gap(s)."
+        )
+        return "review_required", warnings
+
+    if maturity in ("heuristic_screening", "experimental") and normalized_status in ("supported", "confirmed"):
+        warnings.append(
+            f"Claim downgraded from '{claim_status}' to 'review_required' because technique is in {maturity} state."
+        )
+        return "review_required", warnings
+
+    return claim_status, warnings
+
+
+class ReasoningIntegrityPayload(BaseModel):
+    """
+    Schema for reasoning execution enforcing evidence subsumption and freshness.
+    """
+    activeEvidenceIds: List[str] = Field(
+        description="IDs of currently loaded and valid evidence nodes."
+    )
+    referencedEvidenceIds: List[str] = Field(
+        description="Evidence IDs cited by the reasoning engine."
+    )
+    parameterHash: str = Field(description="SHA-256 hash of active processing parameters.")
+    upstreamParameterHash: str = Field(
+        description="Parameter hash at time of evidence generation."
+    )
+    claimStatus: str = Field(default="review_required")
+    validationGaps: List[str] = Field(default_factory=list)
+    maturity: str = Field(default="heuristic_screening")
+
+    @property
+    def is_fresh(self) -> bool:
+        """Returns False if parameters have changed since evidence was calculated."""
+        return self.parameterHash == self.upstreamParameterHash
+
+    @model_validator(mode="after")
+    def verify_invariants(self) -> "ReasoningIntegrityPayload":
+        # 1. Enforce Source Set Subsumption
+        is_valid, offenders = validate_reasoning_source_set(
+            self.referencedEvidenceIds, self.activeEvidenceIds
+        )
+        if not is_valid:
+            raise ValueError(
+                f"INVALID_REASONING_SOURCE_SET: Referenced evidence {offenders} are not in the active evidence set {self.activeEvidenceIds}"
+            )
+
+        # 2. Enforce Claim Boundary Downgrade
+        adjusted_status, _ = validate_claim_boundaries(
+            self.claimStatus, self.validationGaps, self.maturity
+        )
+        object.__setattr__(self, "claimStatus", adjusted_status)
+
+        return self

@@ -371,6 +371,12 @@ export interface EvidenceProvenance {
   summary?: string;
   tolerance?: number;
   rawConfidence?: number;
+
+  // Authority ceiling for this evidence node (XPS-C2B-3B)
+  /** Maximum claim level this evidence can support based on its processing provenance. */
+  authorityCeiling?: 'VERIFIED' | 'BOUNDED' | 'VALIDATION_BLOCKED' | 'UNAVAILABLE';
+  /** Reason for authority ceiling if not VERIFIED. */
+  authorityReason?: string;
 }
 
 // ---------------------------------------------------------------------------

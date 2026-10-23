@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronDown, Circle, Database, Download, FileText, Layers, Play, Save, Sparkles } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, Circle, Database, FileText, Layers, Play, Sparkles } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { TechniqueWorkspaceConfig } from '../../data/techniqueWorkspaceContent';
 import { formatChemicalFormula } from '../../utils/chemicalFormula';
@@ -19,9 +19,10 @@ interface DatasetRailState {
   nextIntent?: string | null;
 }
 
-interface TechniqueEvidenceRailProps {
+export interface TechniqueEvidenceRailProps {
   config: TechniqueWorkspaceConfig;
   dataset: DatasetRailState;
+  contextRows?: { label: string; value: React.ReactNode }[];
   extraMetadata?: { label: string; value: React.ReactNode }[];
   pipelineStates: Record<string, PipelineStepState>;
   autoMode: boolean;
@@ -39,20 +40,6 @@ interface TechniqueEvidenceRailProps {
   collapsed?: boolean;
   onExpand?: () => void;
   onCollapse?: () => void;
-}
-
-function statusBadgeClass(status: string) {
-  const normalized = status.toLowerCase();
-  if (normalized.includes('available') || normalized.includes('supported') || normalized.includes('ready') || normalized.includes('complete')) {
-    return 'border-emerald-200 bg-emerald-50 text-emerald-700';
-  }
-  if (normalized.includes('required') || normalized.includes('pending') || normalized.includes('limited') || normalized.includes('draft')) {
-    return 'border-amber-200 bg-amber-50 text-amber-700';
-  }
-  if (normalized.includes('unsaved')) {
-    return 'border-red-200 bg-red-50 text-red-700';
-  }
-  return 'border-slate-200 bg-slate-50 text-slate-700';
 }
 
 function pipelineStateClass(state: PipelineStepState) {
@@ -85,12 +72,26 @@ export function MetadataRow({ label, value }: { label: string; value: React.Reac
   );
 }
 
+function formatSourceLabel(source: string): string {
+  switch (source) {
+    case 'demo_preloaded':
+    case 'preloaded_demo':
+      return 'Preloaded demo dataset';
+    case 'user_uploaded':
+      return 'Local upload';
+    case 'session_draft':
+      return 'Session draft';
+    default:
+      return source;
+  }
+}
+
 function DatasetTab({
   config,
   dataset,
-  extraMetadata,
   datasetEditor,
-}: Pick<TechniqueEvidenceRailProps, 'config' | 'dataset' | 'datasetEditor' | 'extraMetadata'>) {
+  contextRows,
+}: Pick<TechniqueEvidenceRailProps, 'config' | 'dataset' | 'datasetEditor' | 'contextRows'>) {
   return (
     <div className="space-y-3">
       <div className="rounded border border-border bg-background p-2">
@@ -107,44 +108,29 @@ function DatasetTab({
         </div>
       </div>
 
-      {dataset.nextIntent && (
-        <div className="rounded border border-blue-100 bg-blue-50/70 px-2 py-1.5 text-[11px] font-semibold text-blue-900">
-          Next: {dataset.nextIntent}
-        </div>
-      )}
-
       <dl className="rounded border border-border bg-background px-2">
-        <MetadataRow label="Session ID" value={dataset.sessionId} />
-        <MetadataRow label="Technique" value={
-          <div className="flex flex-col gap-0.5">
-            <span className="font-bold text-text-main leading-tight">{config.label}</span>
-            <span className="text-[9px] font-medium text-text-muted leading-tight">{config.fullName}</span>
-          </div>
-        } />
-        <MetadataRow label="Source" value={dataset.source} />
-        <MetadataRow label="Status" value={
-          <div className="flex flex-col gap-0.5">
-            <span className="font-bold text-text-main leading-tight">{dataset.parseState}</span>
-            <span className="text-[9px] font-medium text-text-muted leading-tight">{dataset.processingState}</span>
-          </div>
-        } />
         <MetadataRow label="Project" value={dataset.projectAttachment} />
-        <MetadataRow label="State" value={
-          <div className="flex flex-col gap-0.5">
-            <span className="font-bold text-text-main leading-tight">{dataset.lifecycleState}</span>
-            <span className="text-[9px] font-medium text-text-muted leading-tight">{dataset.permissionState} &middot; {dataset.saveState}</span>
-          </div>
-        } />
-        {extraMetadata?.map((item, index) => (
-          <MetadataRow key={`extra-${index}`} label={item.label} value={item.value} />
-        ))}
+        <MetadataRow label="Technique" value={config.label} />
+        <MetadataRow label="Source" value={formatSourceLabel(dataset.source)} />
+        {dataset.processingState ? (
+          <MetadataRow label="Processing" value={dataset.processingState} />
+        ) : null}
       </dl>
 
-      {datasetEditor && (
+      {datasetEditor ? (
         <div className="pt-2">
           {datasetEditor}
         </div>
-      )}
+      ) : contextRows && contextRows.length > 0 ? (
+        <div className="space-y-1 pt-1">
+          <p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-primary">Dataset context</p>
+          <dl className="rounded border border-border bg-background px-2">
+            {contextRows.map((row, idx) => (
+              <MetadataRow key={`${row.label}-${idx}`} label={row.label} value={row.value} />
+            ))}
+          </dl>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -182,11 +168,12 @@ function ProcessingPipelineTab({
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
-        <p className="text-[10px] font-bold uppercase tracking-wider text-primary">Processing Pipeline</p>
+        <p className="text-[10px] font-bold uppercase tracking-wider text-primary">Processing pipeline</p>
         <button
           type="button"
           role="switch"
           aria-checked={autoMode}
+          aria-label={config.id === 'xrd' ? 'Parameter mode flag; processing remains explicit' : undefined}
           onClick={onToggleAutoMode}
           className={`inline-flex h-5 items-center rounded-full px-1 text-[9px] font-bold transition-colors ${
             autoMode ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'
@@ -196,6 +183,8 @@ function ProcessingPipelineTab({
         </button>
       </div>
 
+      {config.id === 'xrd' && <p className="text-[11px] text-text-muted">Auto/Manual is a settings flag. Select parameters, then use Reprocess Peaks to execute. Stage badges do not establish scientific validation.</p>}
+
       <div className="rounded border border-border bg-background overflow-hidden">
         {config.pipeline.map((step, index) => {
           const state = pipelineStates[step.id] ?? 'pending';
@@ -204,6 +193,11 @@ function ProcessingPipelineTab({
             <div
               key={step.id}
               onClick={() => onStepClick?.(step.id)}
+              role={config.id === 'xrd' ? 'button' : undefined}
+              tabIndex={config.id === 'xrd' ? 0 : undefined}
+              onKeyDown={config.id === 'xrd' ? event => {
+                if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onStepClick?.(step.id); }
+              } : undefined}
               className={`flex items-center gap-2 border-b border-border/60 px-2 py-2 last:border-b-0 cursor-pointer transition-all duration-200 ${
                 isSelected
                   ? 'bg-primary/10 border-l-4 border-l-primary pl-1.5 font-bold'
@@ -235,51 +229,36 @@ function ProcessingPipelineTab({
         </summary>
 
         <div className="mt-1.5 space-y-1 rounded border border-border bg-background p-1.5">
-          <button
-            type="button"
-            onClick={onSaveSession}
-            className="flex h-7 w-full items-center justify-between rounded px-2 text-[10px] font-semibold text-text-main transition-colors hover:bg-surface-hover"
-          >
-            <span>Save session</span><span className="text-[9px] text-emerald-700">Saved locally</span>
-          </button>
-          <Link
-            to={attachProjectPath}
-            className="flex h-7 w-full items-center justify-between rounded px-2 text-[10px] font-semibold text-amber-800 transition-colors hover:bg-amber-50"
-          >
-            <span>Attach to project</span><span className="text-[9px] text-amber-700">Context-aware</span>
-          </Link>
           <Link
             to={agentPath}
             className="flex h-7 w-full items-center justify-between rounded bg-primary px-2 text-[10px] font-semibold text-white transition-colors hover:bg-primary/90"
           >
             <span>Send to Agent</span><Sparkles size={12} />
           </Link>
-          <Link
-            to={notebookPath}
-            className="flex h-7 w-full items-center justify-between rounded px-2 text-[10px] font-semibold text-text-main transition-colors hover:bg-surface-hover"
-          >
-            <span>Notebook</span><span className="text-[9px] text-emerald-700">Added</span>
-          </Link>
-          <Link
-            to={reportPath}
-            className="flex h-7 w-full items-center justify-between rounded px-2 text-[10px] font-semibold text-text-main transition-colors hover:bg-surface-hover"
-          >
-            <span>Report</span><span className="text-[9px] text-emerald-700">85% ready</span>
-          </Link>
+          {notebookPath && (
+            <Link
+              to={notebookPath}
+              className="flex h-7 w-full items-center justify-between rounded px-2 text-[10px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-50"
+            >
+              <span>Open Notebook</span><FileText size={12} />
+            </Link>
+          )}
+          {reportPath && (
+            <Link
+              to={reportPath}
+              className="flex h-7 w-full items-center justify-between rounded px-2 text-[10px] font-semibold text-amber-700 transition-colors hover:bg-amber-50"
+            >
+              <span>Open Report</span><FileText size={12} />
+            </Link>
+          )}
           {multiTechPath && (
             <Link
               to={multiTechPath}
               className="flex h-7 w-full items-center justify-between rounded px-2 text-[10px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-50"
             >
-              <span>Add to Cross-Technique Intelligence</span><Layers size={12} />
+              <span>Add to Cross-Tech</span><Layers size={12} />
             </Link>
           )}
-          <Link
-            to={exportPath}
-            className="flex h-7 w-full items-center justify-between rounded px-2 text-[10px] font-semibold text-text-main transition-colors hover:bg-surface-hover"
-          >
-            Export <Download size={12} />
-          </Link>
         </div>
       </details>
     </div>
@@ -309,7 +288,7 @@ export function TechniqueEvidenceRail(props: TechniqueEvidenceRailProps) {
   return (
     <aside className={compactDrawerOpen
       ? 'workspace-left-rail fixed inset-y-0 left-0 z-50 flex w-[300px] flex-col overflow-hidden border-r border-border bg-surface shadow-lg'
-      : 'workspace-left-rail flex w-[260px] shrink-0 flex-col overflow-hidden border-r border-border bg-surface max-[1099px]:w-11'}>
+      : 'workspace-left-rail flex w-[224px] shrink-0 flex-col overflow-hidden border-r border-border bg-surface max-[1099px]:w-11'}>
       <button
         type="button"
         onClick={() => setCompactDrawerOpen(true)}
@@ -336,7 +315,7 @@ export function TechniqueEvidenceRail(props: TechniqueEvidenceRailProps) {
             activeTab === 'pipeline' ? 'bg-primary text-white' : 'bg-background text-text-muted hover:bg-surface-hover hover:text-text-main'
           }`}
         >
-          Processing Pipeline
+          Processing pipeline
         </button>
         <button
           type="button"
