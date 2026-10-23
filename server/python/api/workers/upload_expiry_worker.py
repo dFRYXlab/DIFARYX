@@ -213,4 +213,7 @@ async def main():
 
 if __name__ == "__main__":
     import signal
-    asyncio.run(main())
+    if sys.platform == "win32":
+        asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop)
+    else:
+        asyncio.run(main())

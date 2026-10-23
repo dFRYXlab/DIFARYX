@@ -2,25 +2,29 @@ import React from 'react';
 import { X, FileText } from 'lucide-react';
 import { RawFileUpload } from './RawFileUpload';
 import { type UploadedSignalRun } from '../../data/uploadedSignalRuns';
+import type { UploadProgress } from '../../services/uploadService';
 
 interface RawFileUploadModalProps {
   open: boolean;
   onClose: () => void;
-  technique: string;
-  onUploadSuccess: (run: UploadedSignalRun) => void;
+  technique?: string;
+  // DATA-R1B-2: file is threaded through for canonical ingest with exact source bytes.
+  onUploadSuccess: (run: UploadedSignalRun, file: File, onProgress?: UploadProgress, signal?: AbortSignal) => void | Promise<void>;
+  projectId?: string | null;
 }
 
-export function RawFileUploadModal({ open, onClose, technique, onUploadSuccess }: RawFileUploadModalProps) {
+export function RawFileUploadModal({ open, onClose, technique, onUploadSuccess, projectId }: RawFileUploadModalProps) {
   if (!open) return null;
 
-  const handleUploadSuccess = (run: UploadedSignalRun) => {
-    onUploadSuccess(run);
+  const handleUploadSuccess = async (run: UploadedSignalRun, file: File, onProgress?: UploadProgress, signal?: AbortSignal) => {
+    await onUploadSuccess(run, file, onProgress, signal);
+    if (signal?.aborted) return;
     onClose();
   };
 
   return (
-    <div 
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" 
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
       onClick={onClose}
     >
       <div
@@ -34,7 +38,7 @@ export function RawFileUploadModal({ open, onClose, technique, onUploadSuccess }
               <FileText size={16} />
             </div>
             <h2 className="text-sm font-bold text-text-main">
-              Upload {technique.toUpperCase()} Signal Evidence
+              Upload Signal Evidence
             </h2>
           </div>
           <button
@@ -50,13 +54,14 @@ export function RawFileUploadModal({ open, onClose, technique, onUploadSuccess }
         {/* Modal Body */}
         <div className="p-5 flex-1 min-h-[300px]">
           <p className="text-xs text-text-muted mb-4 leading-relaxed">
-            Import experimental raw data files (.csv, .txt, .xy, or .dat) to evaluate analytical peaks, baseline properties, and signal patterns in the current workspace.
+            Import an experimental raw data file. DIFARYX reads the filename, headers, axis range, and numeric signal to identify the technique before creating the analysis context.
           </p>
+          <div className="mb-4 flex items-center justify-between rounded-md border border-blue-100 bg-blue-50/60 px-3 py-2 text-[10px]">
+            <span className="font-semibold text-blue-950">Technique detection</span>
+            <span className="font-medium text-blue-800">Automatic from file evidence</span>
+          </div>
 
-          <RawFileUpload 
-            technique={technique} 
-            onUploadSuccess={handleUploadSuccess} 
-          />
+          <RawFileUpload technique={technique} projectId={projectId} onUploadSuccess={handleUploadSuccess} />
         </div>
 
         {/* Modal Footer */}
