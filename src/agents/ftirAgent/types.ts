@@ -25,12 +25,12 @@ export interface FtirPreprocessedPoint {
 export interface FtirDetectedBand {
   id: string;                   // Unique identifier (e.g., "b1", "b2")
   wavenumber: number;           // Band position (cm⁻¹)
-  intensity: number;            // Band height (normalized)
-  rawIntensity: number;         // Band height (raw absorbance)
+  intensity: number;            // Processed trace height (normalization only if requested)
+  rawIntensity: number;         // Original source value; unit recorded in parametersUsed
   prominence: number;           // Band prominence
-  fwhm: number;                 // Full Width at Half Maximum (cm⁻¹)
-  area: number;                 // Integrated band area
-  classification: 'narrow' | 'medium' | 'broad';  // Based on FWHM
+  fwhm?: number;                 // Full Width at Half Maximum (cm⁻¹)
+  area?: number;                 // Unavailable until numerical integration is implemented
+  classification: 'narrow' | 'medium' | 'broad' | 'unavailable';  // Based on FWHM
   assignment?: string;          // Functional group assignment (e.g., "O–H stretch")
   label?: string;               // Display label
 }
@@ -88,12 +88,12 @@ export interface FtirFunctionalGroupCandidate {
 
 export interface FtirProcessingParams {
   // Baseline correction
-  baselineMethod?: 'Polynomial' | 'Rubberband' | 'Linear' | 'ALS' | 'Rolling Ball';
+  baselineMethod?: 'Polynomial' | 'Rubberband' | 'Linear' | 'ALS' | 'Rolling Ball' | 'None';
   polynomialOrder?: number;     // 2-5 (for Polynomial method)
   baselineIterations?: number;  // 10-50 (for Rubberband method)
   
   // Smoothing
-  smoothingMethod?: 'Savitzky-Golay' | 'Moving Average';
+  smoothingMethod?: 'Savitzky-Golay' | 'Moving Average' | 'None';
   smoothingWindowSize?: number; // 5-21 (odd)
   smoothingPolynomialOrder?: number;  // 2-4 (for Savitzky-Golay only)
   
@@ -112,7 +112,17 @@ export interface FtirProcessingParams {
   ambiguityThreshold?: number;  // Score difference for ambiguity (0.1-0.3)
   
   // Display mode
-  signalMode?: 'Absorbance' | 'Transmittance';
+  signalMode?: 'Absorbance' | 'Transmittance' | 'Reflectance';
+  normalization?: 'None' | 'Min-max' | 'Area' | 'Vector';
+  wavenumberMin?: number;
+  wavenumberMax?: number;
+  peakDirection?: 'auto-from-representation' | 'up' | 'down';
+  sourceSignalRepresentation?: 'Absorbance' | 'Percent transmittance';
+  sourceIntensityUnit?: string;
+  sourceRepresentationEvidence?: string;
+  signalTransformation?: string;
+  signalTransformationVersion?: string;
+  processedIntensityUnit?: string;
 }
 
 // ============================================================================
@@ -151,6 +161,7 @@ export interface FtirValidationResult {
 }
 
 export interface FtirProcessingResult {
+  processingAlgorithmVersion: string;
   // Processed signal data
   signal: {
     wavenumber: number[];

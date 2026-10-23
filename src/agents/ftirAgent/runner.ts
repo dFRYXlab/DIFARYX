@@ -108,6 +108,9 @@ export const FTIR_GROUP_CORRELATION_TABLE: FtirReferenceRange[] = [
 
 const FTIR_REFERENCE_DATABASE = FTIR_GROUP_CORRELATION_TABLE;
 
+import { validateSpectralInput, validateSpectralParameters, measuredFwhm, localProminence } from '../../utils/vibrationalProcessing';
+import { percentTransmittanceToAbsorbance } from '../../utils/ftirSignalRepresentation';
+
 // ============================================================================
 // Processing Functions
 // ============================================================================
@@ -118,11 +121,11 @@ const FTIR_REFERENCE_DATABASE = FTIR_GROUP_CORRELATION_TABLE;
  */
 function correctBaseline(
   dataPoints: FtirPoint[],
-  method: 'Polynomial' | 'Rubberband' | 'Linear' | 'ALS' | 'Rolling Ball',
+  method: 'Polynomial' | 'Rubberband' | 'Linear' | 'ALS' | 'Rolling Ball' | 'None',
   polynomialOrder: number,
   iterations: number
 ): { corrected: FtirPoint[]; baseline: number[] } {
-  const corrected = applyBaseline(dataPoints, method as any);
+  const corrected = applyBaseline(dataPoints, method as any, { polynomialOrder, iterations });
   const baseline = dataPoints.map((p, i) => p.y - corrected[i].y);
   return { corrected, baseline };
 }
@@ -133,11 +136,11 @@ function correctBaseline(
  */
 function smoothData(
   dataPoints: FtirPoint[],
-  method: 'Savitzky-Golay' | 'Moving Average',
+  method: 'Savitzky-Golay' | 'Moving Average' | 'None',
   windowSize: number,
   polynomialOrder: number
 ): FtirPoint[] {
-  return applySmoothing(dataPoints, method);
+  return method === 'None' ? dataPoints.map(p => ({ ...p })) : applySmoothing(dataPoints, method, windowSize, polynomialOrder);
 }
 
 
@@ -151,128 +154,31 @@ function detectBands(
   minDistance: number,
   minHeight: number
 ): FtirDetectedBand[] {
-  const candidateBands: FtirDetectedBand[] = [];
+  const candidates: FtirDetectedBand[] = [];
   const maxIntensity = Math.max(...dataPoints.map(p => p.y));
-  const prominenceThreshold = prominence * maxIntensity;
-  const heightThreshold = minHeight * maxIntensity;
-  
-  // Step 3a: Detect all local maxima
+  if (maxIntensity <= 0) return [];
   for (let i = 1; i < dataPoints.length - 1; i++) {
-    const curr = dataPoints[i];
-    const prev = dataPoints[i - 1];
-    const next = dataPoints[i + 1];
-    
-    // Check if local maximum
-    if (curr.y > prev.y && curr.y > next.y) {
-      // Check prominence and height
-      if (curr.y >= prominenceThreshold && curr.y >= heightThreshold) {
-        // Check minimum distance from existing bands
-        const tooClose = candidateBands.some(band => 
-          Math.abs(curr.x - band.wavenumber) < minDistance
-        );
-        
-        if (!tooClose) {
-          // Estimate FWHM (Full Width at Half Maximum)
-          const halfMax = curr.y / 2;
-          let leftIdx = i;
-          let rightIdx = i;
-          
-          while (leftIdx > 0 && dataPoints[leftIdx].y > halfMax) leftIdx--;
-          while (rightIdx < dataPoints.length - 1 && dataPoints[rightIdx].y > halfMax) rightIdx++;
-          
-          const fwhm = Math.abs(dataPoints[leftIdx].x - dataPoints[rightIdx].x);
-          
-          // Classify band width
-          let classification: 'narrow' | 'medium' | 'broad';
-          if (fwhm < 50) {
-            classification = 'narrow';
-          } else if (fwhm <= 100) {
-            classification = 'medium';
-          } else {
-            classification = 'broad';
-          }
-          
-          // Estimate band area (simple trapezoidal approximation)
-          const area = curr.y * fwhm * 0.8;
-          
-          // Calculate local prominence (difference from local baseline)
-          const windowSize = 50;
-          const startIdx = Math.max(0, i - windowSize);
-          const endIdx = Math.min(dataPoints.length - 1, i + windowSize);
-          const localMin = Math.min(...dataPoints.slice(startIdx, endIdx + 1).map(p => p.y));
-          const localProminence = curr.y - localMin;
-          
-          candidateBands.push({
-            id: `band-${candidateBands.length + 1}`,
-            wavenumber: curr.x,
-            intensity: curr.y,
-            rawIntensity: curr.y,
-            prominence: localProminence,
-            fwhm: fwhm,
-            area: area,
-            classification: classification,
-          });
-        }
-      }
+    const point = dataPoints[i];
+    const measuredProminence = localProminence(dataPoints, i);
+    if (point.y > dataPoints[i - 1].y && point.y > dataPoints[i + 1].y &&
+        point.y >= minHeight * maxIntensity && measuredProminence >= prominence * maxIntensity) {
+      const fwhm = measuredFwhm(dataPoints, i);
+      candidates.push({
+        id: '', wavenumber: point.x, intensity: point.y, rawIntensity: point.y,
+        prominence: measuredProminence, fwhm,
+        // Integrated area is unavailable: no integration or peak fit was executed.
+        classification: fwhm === undefined ? 'unavailable' : fwhm < 50 ? 'narrow' : fwhm <= 100 ? 'medium' : 'broad',
+      });
     }
   }
-  
-  // Step 3b: Apply strict meaningful band filter
-  const meaningfulBands = candidateBands.filter(band => {
-    // Reject if intensity too low
-    if (band.intensity < 0.08) {
-      return false;
-    }
-    
-    // Reject if FWHM too large (except for broad O-H around 3400)
-    if (band.fwhm > 500) {
-      return false;
-    }
-    
-    // Reject if local prominence too low
-    if (band.prominence < 0.04) {
-      return false;
-    }
-    
-    // Reject flat/noise regions (2000-3000 cm⁻¹ except C-H around 2920)
-    if (band.wavenumber >= 2000 && band.wavenumber <= 3000) {
-      // Allow C-H stretch around 2920 cm⁻¹ if strong enough
-      if (Math.abs(band.wavenumber - 2920) > 100 || band.intensity < 0.08) {
-        return false;
-      }
-    }
-    
-    // Reject if area is too low (likely noise)
-    if (band.area < 2.0) {
-      return false;
-    }
-    
-    return true;
-  });
-  
-  // Step 3c: Remove near-duplicates (keep stronger band within 40 cm⁻¹)
-  const filteredBands: FtirDetectedBand[] = [];
-  const sortedByIntensity = [...meaningfulBands].sort((a, b) => b.intensity - a.intensity);
-  
-  for (const band of sortedByIntensity) {
-    const tooClose = filteredBands.some(existing => 
-      Math.abs(band.wavenumber - existing.wavenumber) < 40
-    );
-    
-    if (!tooClose) {
-      filteredBands.push(band);
-    }
+  // Suppress weaker neighbours using the requested distance in cm⁻¹.
+  const bands: FtirDetectedBand[] = [];
+  for (const candidate of candidates.sort((a, b) => b.intensity - a.intensity)) {
+    if (!bands.some(other => Math.abs(other.wavenumber - candidate.wavenumber) < minDistance)) bands.push(candidate);
   }
-  
-  // Sort by wavenumber (high to low, FTIR convention)
-  filteredBands.sort((a, b) => b.wavenumber - a.wavenumber);
-  
-  // Reassign IDs after filtering
-  filteredBands.forEach((band, index) => {
-    band.id = `band-${index + 1}`;
-  });
-  
-  return filteredBands;
+  bands.sort((a, b) => b.wavenumber - a.wavenumber);
+  bands.forEach((feature, i) => { feature.id = `band-${i + 1}`; });
+  return bands;
 }
 
 /**
@@ -547,7 +453,7 @@ function applyWidthBasedScoring(
   // Exact width match
   if (band.classification === ref.expectedWidth) {
     adjustment = 0.15;
-    widthEvidence = `Exact width match: ${band.classification} (FWHM: ${band.fwhm.toFixed(0)} cm⁻¹)`;
+    widthEvidence = `Exact width match: ${band.classification} (FWHM: ${(band.fwhm === undefined ? 'unavailable' : band.fwhm.toFixed(0))} cm⁻¹)`;
   }
   // Partial width match
   else if (
@@ -560,7 +466,7 @@ function applyWidthBasedScoring(
   // Width mismatch
   else {
     adjustment = -0.1;
-    widthEvidence = `Width mismatch: ${band.classification} (FWHM: ${band.fwhm.toFixed(0)} cm⁻¹) vs expected ${ref.expectedWidth}`;
+    widthEvidence = `Width mismatch: ${band.classification} (FWHM: ${(band.fwhm === undefined ? 'unavailable' : band.fwhm.toFixed(0))} cm⁻¹) vs expected ${ref.expectedWidth}`;
   }
   
   const adjustedScore = Math.max(0, Math.min(1, match.overallScore + adjustment));
@@ -939,12 +845,12 @@ export function runFtirProcessing(
   const executionLog: any[] = [];
   
   // Default parameters
-  const baselineMethod = params?.baselineMethod ?? 'Polynomial';
+  const baselineMethod = params?.baselineMethod ?? 'Rubberband';
   const polynomialOrder = params?.polynomialOrder ?? 3;
   const baselineIterations = params?.baselineIterations ?? 20;
   const smoothingMethod = params?.smoothingMethod ?? 'Savitzky-Golay';
   const smoothingWindowSize = params?.smoothingWindowSize ?? 9;
-  const smoothingPolynomialOrder = params?.smoothingPolynomialOrder ?? 3;
+  const smoothingPolynomialOrder = params?.smoothingPolynomialOrder ?? 2;
   const bandProminence = params?.bandProminence ?? 0.1;
   const bandMinDistance = params?.bandMinDistance ?? 20;
   const bandMinHeight = params?.bandMinHeight ?? 0.05;
@@ -952,10 +858,28 @@ export function runFtirProcessing(
   const ambiguityThreshold = params?.ambiguityThreshold ?? 0.15;
   
   // Convert dataset to FtirPoint array
+  const isPercentTransmittance = dataset.signal.percentTransmittance !== undefined;
+  if (isPercentTransmittance && dataset.signal.absorbance.length) throw new Error('AMBIGUOUS_FTIR_REPRESENTATION: both absorbance and percent transmittance arrays were supplied.');
+  const sourceIntensity = isPercentTransmittance ? dataset.signal.percentTransmittance! : dataset.signal.absorbance;
+  validateSpectralInput(dataset.signal.wavenumber, sourceIntensity, 'FTIR source');
+  const absorbance = isPercentTransmittance ? percentTransmittanceToAbsorbance(sourceIntensity) : sourceIntensity;
+  const sourceSignalRepresentation = isPercentTransmittance ? 'Percent transmittance' : 'Absorbance';
+  const signalTransformation = isPercentTransmittance ? 'A = -log10(%T / 100)' : 'None (input absorbance)';
+  executionLog.push({ step: 'Signal Representation', message: `${sourceSignalRepresentation} → Absorbance (dimensionless); ${signalTransformation}; source measurements unchanged.` });
+  if (params?.signalMode && params.signalMode !== 'Absorbance') throw new Error('UNSUPPORTED_FTIR_REPRESENTATION: processing output is absorbance. Source representation is established by source metadata, not a display selection.');
+  if (params?.peakDirection && !['auto-from-representation', 'up', 'down'].includes(params.peakDirection)) throw new Error('INVALID_PROCESSING_PARAMETER: unsupported peak direction.');
+  if (params?.peakDirection === 'down') throw new Error('UNSUPPORTED_PEAK_DIRECTION: this absorbance runner detects upward bands only.');
+  const normalization = params?.normalization ?? 'None';
+  if (!['None', 'Min-max', 'Area', 'Vector'].includes(normalization)) throw new Error('INVALID_PROCESSING_PARAMETER: unsupported normalization.');
+  const wavenumberMin = params?.wavenumberMin ?? Math.min(...dataset.signal.wavenumber);
+  const wavenumberMax = params?.wavenumberMax ?? Math.max(...dataset.signal.wavenumber);
+  if (!Number.isFinite(wavenumberMin) || !Number.isFinite(wavenumberMax) || wavenumberMin >= wavenumberMax) throw new Error('INVALID_PROCESSING_PARAMETER: wavenumber minimum must be below maximum.');
   const dataPoints: FtirPoint[] = dataset.signal.wavenumber.map((wn, i) => ({
     x: wn,
-    y: dataset.signal.absorbance[i],
-  }));
+    y: absorbance[i],
+  })).filter(p => p.x >= wavenumberMin && p.x <= wavenumberMax);
+  validateSpectralInput(dataPoints.map(p => p.x), dataPoints.map(p => p.y), 'FTIR selected range');
+  validateSpectralParameters({ baselineMethod, polynomialOrder, baselineIterations, smoothingMethod, smoothingWindowSize, smoothingPolynomialOrder, prominence: bandProminence, minHeight: bandMinHeight, minDistance: bandMinDistance }, dataPoints);
   
   // Step 1: Baseline Correction
   const { corrected: baselineCorrected, baseline } = correctBaseline(
@@ -964,7 +888,7 @@ export function runFtirProcessing(
     polynomialOrder,
     baselineIterations
   );
-  executionLog.push({ step: 'Baseline Correction', message: `${baselineMethod} method applied` });
+  executionLog.push({ step: 'Baseline Correction', message: baselineMethod === 'None' ? 'Skipped (None)' : `${baselineMethod} method applied` });
   
   // Step 2: Smoothing
   const smoothed = smoothData(
@@ -973,11 +897,11 @@ export function runFtirProcessing(
     smoothingWindowSize,
     smoothingPolynomialOrder
   );
-  executionLog.push({ step: 'Smoothing', message: `${smoothingMethod} (window=${smoothingWindowSize})` });
+  executionLog.push({ step: 'Smoothing', message: smoothingMethod === 'None' ? 'Skipped (None)' : `${smoothingMethod} (window=${smoothingWindowSize})` });
 
   // Apply Normalization
-  const normalized = applyNormalization(smoothed, 'Min-max');
-  executionLog.push({ step: 'Normalization', message: 'Min-max normalization applied' });
+  const normalized = normalization === 'None' ? smoothed : applyNormalization(smoothed, normalization);
+  executionLog.push({ step: 'Normalization', message: normalization === 'None' ? 'Skipped (None)' : `${normalization} normalization applied` });
   
   // Step 3: Band Detection
   const bands = detectBands(
@@ -987,13 +911,15 @@ export function runFtirProcessing(
     bandMinHeight
   );
   
+  for (const band of bands) band.rawIntensity = sourceIntensity[dataset.signal.wavenumber.indexOf(band.wavenumber)];
+
   // Apply Scientific Dictionary mapping
   const dictAssignments = identifyFunctionalGroups(bands, 'FTIR');
   for (const band of bands) {
     const match = dictAssignments.find(a => Math.abs(a.position - band.wavenumber) < 1e-3);
     if (match) {
       band.assignment = match.assignment;
-      band.label = `${match.assignment} (${match.confidence}%)`;
+      band.label = `Candidate: ${match.assignment}`;
     }
   }
 
@@ -1027,15 +953,16 @@ export function runFtirProcessing(
   const validation = {
     ok: true,
     errors: [],
-    warnings: [],
+    warnings: ['Input/computation checks only; scientific validation not run. FWHM is a processed-trace half-height estimate, not a fit. Integrated area is unavailable. Candidate scores are heuristic matching scores, not identification probabilities.'],
     pointCount: dataPoints.length,
     wavenumberRange: [
-      Math.min(...dataset.signal.wavenumber),
-      Math.max(...dataset.signal.wavenumber),
+      Math.min(...dataPoints.map(p => p.x)),
+      Math.max(...dataPoints.map(p => p.x)),
     ] as [number, number],
   };
   
   return {
+    processingAlgorithmVersion: 'ftir-processing-v3',
     signal: {
       wavenumber: normalized.map(p => p.x),
       absorbance: normalized.map(p => p.y),
@@ -1050,16 +977,18 @@ export function runFtirProcessing(
     executionLog: executionLog,
     parametersUsed: {
       baselineMethod,
-      polynomialOrder,
-      baselineIterations,
+      ...(baselineMethod === 'Polynomial' ? { polynomialOrder, baselineIterations } : {}),
       smoothingMethod,
-      smoothingWindowSize,
-      smoothingPolynomialOrder,
+      ...(smoothingMethod !== 'None' ? { smoothingWindowSize } : {}),
+      ...(smoothingMethod === 'Savitzky-Golay' ? { smoothingPolynomialOrder } : {}),
       bandProminence,
       bandMinDistance,
       bandMinHeight,
-      wavenumberTolerance,
-      ambiguityThreshold,
+      ambiguityThreshold, normalization, wavenumberMin, wavenumberMax, signalMode: 'Absorbance', peakDirection: params?.peakDirection ?? 'auto-from-representation',
+      sourceSignalRepresentation, sourceIntensityUnit: isPercentTransmittance ? '%T' : 'dimensionless absorbance',
+      sourceRepresentationEvidence: dataset.signal.representationEvidence ?? `Explicit FtirDataset.signal.${isPercentTransmittance ? 'percentTransmittance (%T)' : 'absorbance'} contract`,
+      signalTransformation, signalTransformationVersion: isPercentTransmittance ? 'percent-transmittance-to-absorbance-v1' : 'identity-v1',
+      processedIntensityUnit: normalization === 'None' ? 'dimensionless absorbance' : `${normalization} normalized absorbance`,
     },
   };
 }
