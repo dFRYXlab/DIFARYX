@@ -144,3 +144,20 @@ backend/test_stderr.txt
 backend/test_stdout.txt
 .trae/
 .roo/
+
+# Private local recovery, browser and diagnostic state
+/tmp/
+/.dbg/
+/.tmp-chrome*/
+/.agent-release-index
+/venv_clean/
+/mcp-jev-server/
+/test-mcp-handshake.cjs
+/test-mcp-handshake.ps1
+/repro.js
+/reproduce_detection.js
+/scripts/c2b3b-final-acceptance/fix_runner.py
+*.vhdx
+*.vhd
+/debug-performance-audit.md
+/debug-startup-audit.md
