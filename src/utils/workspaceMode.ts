@@ -63,6 +63,7 @@ export function isStoredWorkspaceModeExplicit(): boolean {
  * Set workspace mode
  */
 export function setWorkspaceMode(mode: WorkspaceMode): void {
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server') mode = 'user';
   if (!canUseLocalStorage()) return;
   
   try {
@@ -94,10 +95,6 @@ function normalizeSearchParams(searchParams?: URLSearchParams | string | null): 
   return new URLSearchParams();
 }
 
-export function hasRealGoogleOAuthUser(authUser?: WorkspaceAuthUserLike | null): boolean {
-  return authUser?.provider === 'google';
-}
-
 export function getEffectiveWorkspaceMode({
   authUser,
   searchParams,
@@ -106,15 +103,13 @@ export function getEffectiveWorkspaceMode({
   const params = normalizeSearchParams(searchParams);
   const urlMode = params.get('mode');
 
-  if (urlMode === 'demo') return 'demo_explicit';
+  if (urlMode === 'demo' && import.meta.env.VITE_WORKSPACE_DATA_MODE !== 'server') return 'demo_explicit';
   if (urlMode === 'user') return 'user';
 
-  if (storedMode === 'user') return 'user';
+  // Server identity must never default to seeded demo data after email sign-in.
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server') return 'user';
 
-  if (hasRealGoogleOAuthUser(authUser)) {
-    if (storedMode === 'demo' && isStoredWorkspaceModeExplicit()) return 'demo_explicit';
-    return 'user';
-  }
+  if (storedMode === 'user') return 'user';
 
   return 'demo';
 }

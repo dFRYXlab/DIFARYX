@@ -1,4 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { nextGraphViewport, type GraphViewportAction } from '../../utils/graphViewport';
+import { formatXpsIntensity, formatXpsPosition, formatXpsPeakLabel, formatXpsPeakInspection } from '../../utils/xpsDisplayFormatting';
+import { formatFtirIntensity } from '../../utils/ftirSignalRepresentation';
 import {
   CartesianGrid,
   Legend,
@@ -20,11 +23,19 @@ interface ExternalPoint {
   y: number;
 }
 
-interface PeakMarker {
+export interface PeakMarker {
+  /** Optional displayed-feature identity; reference reflections do not acquire it. */
+  id?: string;
   position: number;
   intensity: number;
   label?: string;
   role?: 'selected' | 'linked';
+  referenceName?: string;
+  hkl?: string;
+  referencePosition?: number;
+  confidence?: number;
+  referenceId?: string;
+  fwhm?: number;
 }
 
 const TOOLTIP_CONTENT_STYLE = {
@@ -83,6 +94,15 @@ function useContainerSize(ref: React.RefObject<HTMLElement>): ContainerSize {
   return size;
 }
 
+/** A feature marker does not become a reference reflection merely by being plotted. */
+export function getXrdMarkerLegend(markers: ReadonlyArray<{ position?: number; referenceName?: string; referenceId?: string; referencePosition?: number }>): string {
+  const references = markers.filter(marker => marker.referenceName || marker.referenceId || marker.referencePosition !== undefined);
+  if (references.length === 0) return 'Feature markers';
+  if (references.length !== markers.length) return 'Feature and reference markers';
+  const names = [...new Set(references.map(marker => marker.referenceName).filter(Boolean))];
+  return names.length === 1 ? `Reference: ${names[0]}` : 'Reference reflections';
+}
+
 // ── Component props ──────────────────────────────────────────────────
 
 export interface OverlaySeries {
@@ -110,6 +130,10 @@ interface GraphProps {
   /** Optional axis labels for uploaded or externally mapped signals */
   xAxisLabel?: string;
   yAxisLabel?: string;
+  /** Presentation provenance supplied by the owning workspace; does not transform arrays. */
+  primarySeriesLabel?: string;
+  selectedPeakPosition?: number | null;
+  onPeakSelect?: (position: number | null) => void;
   onChartClick?: (x: number, y: number) => void;
   hideAxes?: boolean;
   hideGrid?: boolean;
@@ -117,6 +141,7 @@ interface GraphProps {
   showReferencePeaks?: boolean;
   /** Keeps the previous signal visible while a parent recalculates it. */
   isLoading?: boolean;
+  viewportCommand?: { sequence: number; action: GraphViewportAction } | null;
 }
 
 // ── Internal data types ──────────────────────────────────────────────
@@ -408,22 +433,45 @@ const techniqueLegendOverrides: Record<SpectrumType, Partial<Record<string, stri
   },
 };
 
-function PeakMarkerDot(props: {
+export function PeakMarkerDot(props: {
   cx?: number;
   cy?: number;
   payload?: ExternalSpectrumPoint;
   peakMarkers: PeakMarker[];
   type?: SpectrumType;
+  selectedPosition?: number | null;
+  onInspect?: (position: number | null) => void;
+  onKeyboardInspect?: (position: number) => void;
+  onHover?: (position: number | null) => void;
 }) {
-  const { cx, cy, payload, peakMarkers, type = 'xrd' } = props;
+  const { cx, cy, payload, peakMarkers, type = 'xrd', selectedPosition, onInspect, onKeyboardInspect, onHover } = props;
   if (cx == null || cy == null || !payload) return null;
 
   const threshold = type === 'xrd' ? 0.15 : type === 'xps' ? 0.5 : type === 'ftir' ? 5.0 : 2.0;
 
   const marker = peakMarkers.find(
-    (m) => Math.abs(m.position - payload.x) < threshold,
+    (m) => type === 'xps' || (type === 'xrd' && onInspect) ? m.position === payload.x : Math.abs(m.position - payload.x) < threshold,
   );
   if (!marker) return null;
+
+  if ((type === 'xps' || (type === 'xrd' && marker.id && !marker.referenceId && !marker.referenceName && marker.referencePosition === undefined)) && onInspect) {
+    const selected = selectedPosition === marker.position;
+    const unit = type === 'xrd' ? '° 2θ' : 'eV';
+    const label = `Inspect peak at ${formatXpsPosition(marker.position)} ${unit}`;
+    return <g role="button" tabIndex={0} aria-label={label} aria-pressed={selected}
+      data-xrd-peak-position={type === 'xrd' ? marker.position : undefined}
+      className="cursor-pointer outline-none focus-visible:stroke-primary"
+      onClick={event => { event.stopPropagation(); if (selected) onHover?.(null); onInspect(selected ? null : marker.position); }}
+      onFocus={() => onHover?.(marker.position)} onBlur={() => onHover?.(null)}
+      onMouseEnter={() => onHover?.(marker.position)} onMouseLeave={() => onHover?.(null)}
+      onKeyDown={event => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); (onKeyboardInspect ?? onInspect)(marker.position); }
+      }}>
+      <title>{`${label}; intensity ${formatXpsIntensity(marker.intensity)}; FWHM ${marker.fwhm === undefined ? 'unavailable' : `${type === 'xrd' ? marker.fwhm.toFixed(3) : formatXpsPosition(marker.fwhm)} ${unit}`}`}</title>
+      <circle cx={cx} cy={cy} r={8} fill="transparent" stroke="none"/>
+      <circle cx={cx} cy={cy} r={selected ? 5 : 3} fill={selected ? '#2563eb' : '#fff'} stroke="#2563eb" strokeWidth={selected ? 2 : 1.3}/>
+    </g>;
+  }
 
   return (
     <g opacity={0.6}>
@@ -452,18 +500,82 @@ function handleChartClick(
 
 // ── Main Component ───────────────────────────────────────────────────
 
-function getLabeledMarkerPositions(type: SpectrumType, markers: PeakMarker[]) {
+export function getLabeledMarkerPositions(
+  type: SpectrumType,
+  markers: PeakMarker[],
+  containerWidth?: number,
+  xDomain?: [number, number],
+  hideAxes?: boolean,
+) {
   const selectedWithLabels = markers.filter((marker) => marker.label && marker.role === 'selected');
-  if (type !== 'xrd' || selectedWithLabels.length <= 3) {
-    return new Set(selectedWithLabels.map((marker) => marker.position));
+  if (type === 'xps') {
+    const [lo, hi] = xDomain ?? [0, 1200];
+    const span = hi - lo;
+    if (!(span > 0)) return new Set<number>();
+    const plotWidth = Math.max(0, (containerWidth ?? 500) - (hideAxes ? 8 : 108));
+    const intervals: Array<[number, number]> = [];
+    const accepted = new Set<number>();
+    // Reuse persistent-label suppression. Every scientific marker remains present.
+    for (const marker of [...selectedWithLabels].filter(m => m.position >= lo && m.position <= hi).sort((a,b) => b.intensity - a.intensity)) {
+      const label = formatXpsPeakLabel(marker.label, marker.position) ?? '';
+      const width = label.length * 6 + 8;
+      const center = (1 - (marker.position - lo) / span) * plotWidth; // reversed BE display
+      const start = center - width / 2, end = center + width / 2;
+      if (start < 0 || end > plotWidth || intervals.some(([a,b]) => start < b + 6 && end > a - 6)) continue;
+      accepted.add(marker.position); intervals.push([start,end]);
+      if (accepted.size === 3) break;
+    }
+    return accepted;
+  }
+  if (type !== 'xrd') {
+    if (selectedWithLabels.length <= 3) {
+      return new Set(selectedWithLabels.map((marker) => marker.position));
+    }
+    return new Set(
+      [...selectedWithLabels]
+        .sort((a, b) => b.intensity - a.intensity)
+        .slice(0, 3)
+        .map((marker) => marker.position),
+    );
   }
 
-  return new Set(
-    [...selectedWithLabels]
-      .sort((a, b) => b.intensity - a.intensity)
-      .slice(0, 3)
-      .map((marker) => marker.position),
-  );
+  // XRD deterministic label collision filtering
+  // Only consider markers with a canonical hkl label (e.g. (hkl) format)
+  const candidates = selectedWithLabels.filter((m) => m.label && /^\([0-9]{3,4}\)$/.test(m.label.trim()));
+  if (candidates.length === 0) return new Set<number>();
+
+  // Sort candidate markers by intensity descending (higher-intensity wins placement priority)
+  // and preserve pre-W-R2D canonical cap (maximum 3 persistent labels)
+  const sorted = [...candidates].sort((a, b) => b.intensity - a.intensity).slice(0, 3);
+
+  const [xMin, xMax] = xDomain || [10, 80];
+  const span = Math.max(1, xMax - xMin);
+  const innerWidth = Math.max(200, (containerWidth || 500) - (hideAxes ? 8 : 96));
+
+  const acceptedIntervals: Array<{ start: number; end: number }> = [];
+  const acceptedPositions = new Set<number>();
+
+  for (const marker of sorted) {
+    if (marker.position < xMin || marker.position > xMax) continue;
+
+    const pixelX = ((marker.position - xMin) / span) * innerWidth;
+    const labelLen = marker.label ? marker.label.length : 5;
+    const labelWidth = Math.max(26, labelLen * 6 + 4);
+    const pad = 3;
+    const candStart = pixelX - labelWidth / 2 - pad;
+    const candEnd = pixelX + labelWidth / 2 + pad;
+
+    const hasCollision = acceptedIntervals.some(
+      (interval) => candStart < interval.end && candEnd > interval.start,
+    );
+
+    if (!hasCollision) {
+      acceptedIntervals.push({ start: candStart, end: candEnd });
+      acceptedPositions.add(marker.position);
+    }
+  }
+
+  return acceptedPositions;
 }
 
 export function Graph({
@@ -479,11 +591,15 @@ export function Graph({
   peakMarkers,
   xAxisLabel,
   yAxisLabel,
+  primarySeriesLabel,
+  selectedPeakPosition,
+  onPeakSelect,
   onChartClick,
   hideAxes = false,
   hideGrid = false,
   showReferencePeaks = true,
   isLoading = false,
+  viewportCommand,
 }: GraphProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const noDataRef = useRef<HTMLDivElement>(null);
@@ -491,7 +607,19 @@ export function Graph({
   const isContainerReady = containerSize.width > 0 && containerSize.height > 0;
   const useExternal = !!externalData && externalData.length > 0;
   const [viewDomain, setViewDomain] = useState<[number, number] | null>(null);
+  const lastViewportCommand = useRef<number | null>(null);
   const [referencePeaksVisible, setReferencePeaksVisible] = useState(showReferencePeaks);
+  const [hoveredPeakPosition, setHoveredPeakPosition] = useState<number | null>(null);
+  const pendingXrdKeyboardFocus = useRef<number | null>(null);
+  useEffect(() => {
+    const position = pendingXrdKeyboardFocus.current;
+    if (type !== 'xrd' || position === null || selectedPeakPosition !== position) return;
+    pendingXrdKeyboardFocus.current = null;
+    const frame = requestAnimationFrame(() => {
+      containerRef.current?.querySelector<SVGGElement>(`[data-xrd-peak-position="${position}"]`)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [type, selectedPeakPosition]);
   const internalData = useMemo(() => generateData(type), [type]);
 
   // External data path with multi-series overlay support
@@ -513,8 +641,22 @@ export function Graph({
   }, [useExternal, externalData, baselineData, overlaySeries]);
 
   const settings = SETTINGS[type];
-  const displayXLabel = xAxisLabel ?? settings.xLabel;
+  const displayXLabel = !xAxisLabel?.trim() || /^x$/i.test(xAxisLabel.trim()) ? settings.xLabel : xAxisLabel;
   const displayYLabel = yAxisLabel ?? settings.yLabel;
+
+  const externalXRange = useMemo<[number, number]>(() => {
+    let min = Infinity; let max = -Infinity;
+    for (const point of externalChartData) { min = Math.min(min, point.x); max = Math.max(max, point.x); }
+    return [min, max];
+  }, [externalChartData]);
+  useEffect(() => { setViewDomain(null); }, [externalXRange[0], externalXRange[1], type]);
+  useEffect(() => {
+    if (!viewportCommand || lastViewportCommand.current === viewportCommand.sequence) return;
+    lastViewportCommand.current = viewportCommand.sequence;
+    let min = Infinity; let max = -Infinity;
+    for (const point of externalChartData) { min = Math.min(min, point.x); max = Math.max(max, point.x); }
+    setViewDomain(current => nextGraphViewport([min, max], current, viewportCommand.action, settings.reversed));
+  }, [viewportCommand, externalChartData, settings.reversed]);
 
   useEffect(() => {
     setReferencePeaksVisible(showReferencePeaks);
@@ -549,47 +691,28 @@ export function Graph({
     ];
 
     const markers = referencePeaksVisible ? (peakMarkers ?? []) : [];
-    const labeledMarkerPositions = getLabeledMarkerPositions(type, markers);
     const appliedXDomain = viewDomain ?? xDomain;
+    const inspectedPeak = type === 'xps' || (type === 'xrd' && onPeakSelect) ? markers.find(m => m.position === (hoveredPeakPosition ?? selectedPeakPosition)
+      && (type !== 'xrd' || (m.id && !m.referenceId && !m.referenceName && m.referencePosition === undefined))
+      && m.position >= appliedXDomain[0] && m.position <= appliedXDomain[1]) : undefined;
+    const labeledMarkerPositions = getLabeledMarkerPositions(
+      type,
+      markers,
+      containerSize.width,
+      appliedXDomain,
+      hideAxes,
+    );
 
-    const clampViewport = (requestedStart: number, requestedEnd: number): [number, number] => {
-      const fullStart = Math.min(xDomain[0], xDomain[1]);
-      const fullEnd = Math.max(xDomain[0], xDomain[1]);
-      const fullSpan = fullEnd - fullStart;
-      const requestedSpan = Math.max((xDomain[1] - xDomain[0]) / 80, requestedEnd - requestedStart);
-      const span = Math.min(fullSpan, requestedSpan);
-      let start = Math.max(fullStart, requestedStart);
-      let end = start + span;
-
-      if (end > fullEnd) {
-        end = fullEnd;
-        start = end - span;
-      }
-
-      return [start, end];
-    };
-
-    const updateViewport = (next: 'zoomIn' | 'zoomOut' | 'panLeft' | 'panRight' | 'reset') => {
-      if (next === 'reset') {
-        setViewDomain(null);
-        return;
-      }
-      const [start, end] = viewDomain ?? xDomain;
-      const span = end - start;
-      if (next === 'zoomIn' || next === 'zoomOut') {
-        const factor = next === 'zoomIn' ? 0.8 : 1.25;
-        const middle = (start + end) / 2;
-        const nextSpan = Math.min(xDomain[1] - xDomain[0], Math.max((xDomain[1] - xDomain[0]) / 80, span * factor));
-        setViewDomain(clampViewport(middle - nextSpan / 2, middle + nextSpan / 2));
-        return;
-      }
-      const shift = span * 0.15 * (next === 'panLeft' ? -1 : 1);
-      setViewDomain(clampViewport(start + shift, end + shift));
+    const updateViewport = (next: GraphViewportAction) => {
+      setViewDomain(current => nextGraphViewport(xDomain, current, next, settings.reversed));
     };
 
     const handleViewportKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === 'Escape' && (type === 'xps' || type === 'xrd') && onPeakSelect) {
+        event.preventDefault(); onPeakSelect(null); setHoveredPeakPosition(null); return;
+      }
       const target = event.target as HTMLElement;
-      if (target.matches('input, textarea, select, button, [contenteditable="true"]') || target.isContentEditable) return;
+      if (target.closest('input, textarea, select, button, [role="button"], [contenteditable="true"]') || target.isContentEditable) return;
       if (event.key === '+' || event.key === '=') {
         event.preventDefault();
         updateViewport('zoomIn');
@@ -627,8 +750,9 @@ export function Graph({
       <div
         ref={containerRef}
         className="graph-container relative w-full rounded-[5px] outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        style={type === 'xps' || type === 'xrd' ? { height: height === '100%' ? '100%' : height, minHeight: height === '100%' ? 200 : undefined } : undefined}
         tabIndex={0}
-        aria-label={`${type.toUpperCase()} signal graph. Use mouse wheel or plus and minus to zoom, arrow keys to pan, zero to reset, and R to toggle reference peaks.`}
+        aria-label={`${type.toUpperCase()} signal graph. Use mouse wheel or plus and minus to zoom, arrow keys to pan, zero to reset, and R to toggle markers.${type === 'xps' ? ' Tab and Enter select a candidate; Escape clears selection.' : type === 'xrd' && onPeakSelect ? ' Tab and Enter select a feature; Escape clears selection.' : ''}`}
         onKeyDown={handleViewportKeyDown}
         onDoubleClick={() => updateViewport('reset')}
         onWheel={(event) => {
@@ -636,6 +760,11 @@ export function Graph({
           updateViewport(event.deltaY < 0 ? 'zoomIn' : 'zoomOut');
         }}
       >
+        {inspectedPeak && <div role="status" aria-label="Peak inspection" className="pointer-events-none absolute right-2 top-2 z-20 max-w-[80%] rounded border border-border bg-surface px-2 py-1 text-xs shadow-sm">
+          <span className="font-semibold">{formatXpsPosition(inspectedPeak.position)} {type === 'xrd' ? '° 2θ' : 'eV'}</span>
+          <span> · {formatXpsIntensity(inspectedPeak.intensity)} {displayYLabel}</span>
+          <span> · FWHM {inspectedPeak.fwhm === undefined ? 'unavailable' : `${type === 'xrd' ? inspectedPeak.fwhm.toFixed(3) : formatXpsPosition(inspectedPeak.fwhm)} ${type === 'xrd' ? '° 2θ' : 'eV'}`}</span>
+        </div>}
         {isContainerReady && (
         <ResponsiveContainer width="100%" height="100%" minHeight={40} minWidth={40}>
           <LineChart
@@ -656,10 +785,12 @@ export function Graph({
                 label={{ value: displayXLabel, position: 'bottom', fill: '#94a3b8', fontSize: 12 }}
                 type="number"
                 domain={appliedXDomain}
+                allowDataOverflow
                 reversed={settings.reversed}
                 tickFormatter={(value) => {
                   const numeric = Number(value);
                   if (!Number.isFinite(numeric)) return String(value);
+                  if (type === 'xps' && appliedXDomain[1] - appliedXDomain[0] < 10) return formatXpsPosition(numeric);
                   return Math.abs(numeric) >= 100 ? numeric.toFixed(0) : numeric.toFixed(1).replace(/\.0$/, '');
                 }}
               />
@@ -673,17 +804,40 @@ export function Graph({
                 label={{ value: displayYLabel, angle: -90, position: 'left', fill: '#94a3b8', fontSize: 12 }}
                 domain={yDomain}
                 allowDataOverflow
-                tickFormatter={(v) => (Math.abs(v) < 0.5 ? '0' : String(Math.round(v)))}
+                tickFormatter={(v) => type === 'ftir' && /absorbance/i.test(displayYLabel) ? formatFtirIntensity(Number(v)) : (Math.abs(v) < 0.5 ? '0' : String(Math.round(v)))}
               />
             )}
             <Tooltip
+              active={type === 'xps' && inspectedPeak ? false : undefined}
               formatter={(value, name) => [
-                typeof value === 'number' ? value.toFixed(2) : value,
-                tooltipNames[String(name)] ?? name,
+                type === 'xps' && inspectedPeak ? formatXpsIntensity(inspectedPeak.intensity) : typeof value === 'number' ? type === 'xps' ? formatXpsIntensity(value) : value.toFixed(2) : value,
+                name === 'observed' && primarySeriesLabel ? primarySeriesLabel : tooltipNames[String(name)] ?? name,
               ]}
               labelFormatter={(value) => {
-                const marker = markers.find((item) => Math.abs(item.position - Number(value)) < (type === 'xrd' ? 0.15 : type === 'raman' ? 2 : 0.5));
-                return `${displayXLabel}: ${Number(value).toFixed(2)}${marker?.label ? ` · ${marker.label}${marker.role === 'selected' ? ' · Supported' : ''}` : ''}`;
+                if (type === 'xps' && inspectedPeak) return formatXpsPeakInspection(inspectedPeak, displayYLabel);
+                const marker = markers.find((item) => type === 'xps' ? item.position === Number(value) : Math.abs(item.position - Number(value)) < (type === 'xrd' ? 0.35 : type === 'raman' ? 2 : 0.5));
+                if (type === 'xrd' && marker) {
+                  const observedTwoTheta = marker.position.toFixed(2);
+                  const parts: string[] = [`${displayXLabel}: ${observedTwoTheta}`];
+                  if (marker.referenceName) {
+                    parts.push(marker.referenceName);
+                  }
+                  if (marker.hkl) {
+                    parts.push(`(${marker.hkl.replace(/[()]/g, '')})`);
+                  }
+                  if (typeof marker.referencePosition === 'number') {
+                    const delta = Number((marker.position - marker.referencePosition).toFixed(2));
+                    parts.push(`Ref: ${marker.referencePosition.toFixed(2)}° (Δ ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}°)`);
+                  }
+                  if (typeof marker.confidence === 'number') {
+                    parts.push(`Match: ${marker.confidence}%`);
+                  }
+                  if (marker.referenceId) {
+                    parts.push(marker.referenceId);
+                  }
+                  return parts.join(' · ');
+                }
+                return `${displayXLabel}: ${Number(value).toFixed(2)}${marker?.label ? ` · ${marker.label}${marker.role === 'selected' ? type === 'xps' ? ' · Detected candidate' : ' · Supported' : ''}` : ''}`;
               }}
               contentStyle={TOOLTIP_CONTENT_STYLE}
               itemStyle={TOOLTIP_ITEM_STYLE}
@@ -693,9 +847,19 @@ export function Graph({
             {showLegend && (
               <Legend
                 formatter={(value) => {
-                  // Get technique-specific legend name or fall back to default
-                  const overrides = techniqueLegendOverrides[type];
-                  const name = (overrides && overrides[String(value)]) || legendNames[String(value)] || value;
+                  let name = value === 'observed' && primarySeriesLabel ? primarySeriesLabel : String(value);
+                  if (value === 'referencePeaks') {
+                    if (type === 'xrd') {
+                      name = getXrdMarkerLegend(markers);
+                    } else {
+                      const overrides = techniqueLegendOverrides[type];
+                      name = (overrides && overrides[String(value)]) || legendNames[String(value)] || String(value);
+                    }
+                  } else if (!(value === 'observed' && primarySeriesLabel)) {
+                    const overrides = techniqueLegendOverrides[type];
+                    name = (overrides && overrides[String(value)]) || legendNames[String(value)] || String(value);
+                  }
+
                   // Apply hierarchy: Observed (bold), Fitted (medium), Baseline/Reference (faint)
                   if (value === 'observed') {
                     return <span className="font-bold opacity-100">{name}</span>;
@@ -721,29 +885,50 @@ export function Graph({
             {markers.map((m, i) => {
               const isSelected = m.role === 'selected';
               const isLinked = m.role === 'linked';
+              const isXrdReference = type === 'xrd' && Boolean(m.referenceId || m.referenceName || m.referencePosition !== undefined);
+              const isInspectedXrdPeak = type === 'xrd' && m.id && !isXrdReference && m.position === selectedPeakPosition;
+              // XPS candidates use restrained point markers. Only the inspected
+              // candidate gets a stem; this does not remove any scientific peak.
+              if (type === 'xps' && isSelected && m.position !== (hoveredPeakPosition ?? selectedPeakPosition)) return null;
 
               return (
                 <ReferenceLine
                   key={`peak-stick-${i}`}
                   x={m.position}
-                  stroke={isSelected ? '#3b82f6' : isLinked ? '#06b6d4' : '#a0a0a0'}
-                  strokeWidth={isSelected ? 2.5 : isLinked ? 2 : 1}
-                  strokeOpacity={isSelected ? 0.85 : isLinked ? 0.6 : 0.18}
+                  stroke={isXrdReference ? '#0f766e' : isSelected ? '#3b82f6' : isLinked ? '#06b6d4' : '#a0a0a0'}
+                  strokeDasharray={isXrdReference ? '4 3' : undefined}
+                  strokeWidth={type === 'xrd' && m.id && !m.referenceId && !m.referenceName && m.referencePosition === undefined && m.position === selectedPeakPosition ? 4 : type === 'xps' ? 1 : isSelected ? 2.5 : isLinked ? 2 : 1}
+                  strokeOpacity={type === 'xps' ? 0.3 : isXrdReference ? isLinked ? 0.95 : 0.35 : type === 'xrd' && markers.length > 12 && !isInspectedXrdPeak ? 0.25 : isSelected ? 0.85 : isLinked ? 0.6 : 0.18}
                   label={
-                    m.label && labeledMarkerPositions.has(m.position)
+                    m.label && (labeledMarkerPositions.has(m.position) || (isXrdReference && isLinked))
                       ? {
-                        value: m.label,
-                        position: 'top',
-                        fill: '#3b82f6',
+                        value: type === 'xps' ? formatXpsPeakLabel(m.label, m.position) : m.label,
+                        position: type === 'xps' ? 'insideTop' : 'top',
+                        fill: isXrdReference ? '#0f766e' : '#3b82f6',
                         fontSize: 9,
                         fontWeight: 600,
-                        offset: 12,
+                        offset: type === 'xps' ? 8 : 12,
                       }
                       : undefined
                   }
                 />
               );
             })}
+
+            {/* Legend anchor line for XRD reference reflections */}
+            {type === 'xrd' && markers.length > 0 && (
+              <Line
+                type="monotone"
+                dataKey="__ref_anchor"
+                name="referencePeaks"
+                stroke="#3b82f6"
+                strokeWidth={1.5}
+                strokeDasharray="4 4"
+                dot={false}
+                isAnimationActive={false}
+                legendType="line"
+              />
+            )}
 
             {/* Baseline - ultra faint */}
             {showBackground && baselineData && (
@@ -762,11 +947,14 @@ export function Graph({
 
             {/* Observed line - strong primary color */}
             <Line
-              type="monotone"
+              type={type === 'xrd' ? 'linear' : 'monotone'}
               dataKey="observed"
               name="observed"
               stroke={settings.color}
               strokeWidth={2.5}
+              // XRD markers own their hit target; an active-dot overlay must not
+              // replace it between pointer/focus entry and explicit activation.
+              activeDot={type === 'xrd' && onPeakSelect ? false : undefined}
               dot={
                 markers.length > 0
                   ? (dotProps: Record<string, unknown>) => (
@@ -775,6 +963,13 @@ export function Graph({
                       {...dotProps}
                       peakMarkers={markers}
                       type={type}
+                      selectedPosition={selectedPeakPosition}
+                      onInspect={type === 'xps' || type === 'xrd' ? onPeakSelect : undefined}
+                      onKeyboardInspect={type === 'xrd' && onPeakSelect ? position => {
+                        if (position !== selectedPeakPosition) pendingXrdKeyboardFocus.current = position;
+                        onPeakSelect(position);
+                      } : undefined}
+                      onHover={type === 'xps' ? setHoveredPeakPosition : undefined}
                     />
                   )
                   : false
@@ -860,7 +1055,7 @@ export function Graph({
               label={{ value: displayYLabel, angle: -90, position: 'left', fill: '#94a3b8', fontSize: 12 }}
               domain={yDomain}
               allowDataOverflow
-              tickFormatter={(v) => (Math.abs(v) < 0.5 ? '0' : String(Math.round(v)))}
+              tickFormatter={(v) => type === 'ftir' && /absorbance/i.test(displayYLabel) ? formatFtirIntensity(Number(v)) : (Math.abs(v) < 0.5 ? '0' : String(Math.round(v)))}
             />
           )}
           <Tooltip
@@ -937,7 +1132,7 @@ export function Graph({
           )}
           {!residualOnly && (
             <Line
-              type="monotone"
+              type={type === 'xrd' ? 'linear' : 'monotone'}
               dataKey="observed"
               name="observed"
               stroke={settings.color}

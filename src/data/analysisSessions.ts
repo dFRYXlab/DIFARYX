@@ -1,6 +1,7 @@
+import { getRecordStorage, scopedRecordKey } from '../utils/recordNamespace';
 import { demoProjects } from './demoProjects';
 import { normalizeRegistryProjectId } from './demoProjectRegistry';
-import { identifyMaterialFeatures } from '../hooks/useX7UniversalHook';
+import { clearLastUploadedContext, readLastUploadedContext } from '../utils/uploadedContextStore';
 
 export type AnalysisTechnique = 'xrd' | 'xps' | 'ftir' | 'raman';
 
@@ -35,6 +36,25 @@ export interface ProcessingQualityMetric {
   label: string;
   value: string;
   state: 'good' | 'warning' | 'error' | 'neutral';
+  provenance?: {
+    datasetId: string;
+    processingRunId: string;
+    algorithmVersion: string;
+    method: string;
+  };
+}
+
+/** Legacy uploaded XRD sessions inherited demo metrics. Never present them as measurements. */
+export function sanitizeUploadedXrdQuality(session: AnalysisSession): AnalysisSession {
+  if (session.technique !== 'xrd' || !(session.source === 'user_uploaded' || session.uploadedRunId)) return session;
+  return {
+    ...session,
+    qualityChecks: session.qualityChecks.filter(metric => {
+      const provenance = metric.provenance;
+      return Boolean(session.uploadedRunId && provenance?.datasetId === session.uploadedRunId &&
+        provenance.processingRunId && provenance.algorithmVersion && provenance.method);
+    }),
+  };
 }
 
 export interface AnalysisFeature {
@@ -109,6 +129,8 @@ export interface AnalysisSession {
     graph: string;
     handoff: string;
   };
+  /** Optional processing algorithm version snapshot. */
+  processingAlgorithmVersion?: string;
 }
 
 export interface ProjectEvidenceEntry {
@@ -765,25 +787,51 @@ export const seedAnalysisSessions: AnalysisSession[] = [
   }),
 ];
 
-function canUseStorage() {
-  return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
+function sessionStorage(): Storage {
+  const storage = typeof window !== 'undefined' ? window.localStorage : globalThis.localStorage;
+  if (!storage) throw new Error('Local session storage is unavailable. No session save was acknowledged.');
+  return storage;
+}
+
+function validSession(value: unknown): value is AnalysisSession {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const session = value as AnalysisSession;
+  const arrays = [session.processingPipeline, session.processingParameters, session.qualityChecks,
+    session.processingLog, session.extractedFeatures, session.notes, session.versions];
+  return Boolean(session.analysisId && typeof session.analysisId === 'string'
+    && typeof session.fileName === 'string' && typeof session.title === 'string'
+    && ['xrd', 'xps', 'ftir', 'raman'].includes(session.technique)
+    && ['draft', 'processing', 'saved', 'completed', 'needs-review', 'error'].includes(session.status)
+    && Number.isFinite(Date.parse(session.createdAt)) && Number.isFinite(Date.parse(session.updatedAt))
+    && arrays.every(Array.isArray) && session.qualityChecks.every(item => item && typeof item === 'object')
+    && session.graphData && Array.isArray(session.graphData.markers)
+    && session.interpretation && Array.isArray(session.interpretation.quick)
+    && typeof session.interpretation.confidence === 'string'
+    && session.exportState && typeof session.exportState === 'object'
+    && session.versions.every(item => item && typeof item.versionId === 'string'
+      && Array.isArray(item.processingParameters) && Array.isArray(item.processingPipeline)
+      && Array.isArray(item.extractedFeatures) && item.interpretation));
 }
 
 function readStoredSessions(): AnalysisSession[] | null {
-  if (!canUseStorage()) return null;
   try {
-    const raw = window.localStorage.getItem(ANALYSIS_SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as AnalysisSession[];
-    return Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
+    // The general cache adapter intentionally swallows read errors. This catalog
+    // must distinguish unavailable/corrupt storage from a genuinely absent key.
+    const raw = sessionStorage().getItem(scopedRecordKey(ANALYSIS_SESSION_STORAGE_KEY));
+    if (raw === null) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed) || !parsed.every(validSession)
+      || new Set(parsed.map(item => item.analysisId)).size !== parsed.length) {
+      throw new Error('Invalid or duplicate local session records');
+    }
+    return parsed;
+  } catch (reason) {
+    throw new Error(`Local session catalog unavailable or corrupt. Existing records were not replaced. ${reason instanceof Error ? reason.message : ''}`);
   }
 }
 
 function writeStoredSessions(sessions: AnalysisSession[]) {
-  if (!canUseStorage()) return;
-  window.localStorage.setItem(ANALYSIS_SESSION_STORAGE_KEY, JSON.stringify(sessions));
+  sessionStorage().setItem(scopedRecordKey(ANALYSIS_SESSION_STORAGE_KEY), JSON.stringify(sessions));
 }
 
 export interface GetAnalysisSessionsOptions {
@@ -792,14 +840,14 @@ export interface GetAnalysisSessionsOptions {
 }
 
 export function getAnalysisSessions(options?: GetAnalysisSessionsOptions): AnalysisSession[] {
-  const stored = readStoredSessions();
-  if (options?.excludeSeeds) {
-    return stored ?? [];
+  const stored = readStoredSessions()?.map(sanitizeUploadedXrdQuality) ?? null;
+  if (options?.excludeSeeds || import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server') {
+    const demoIds = new Set(seedAnalysisSessions.map((session) => session.analysisId));
+    return (stored ?? []).filter((session) => !demoIds.has(session.analysisId));
   }
-  if (!stored || stored.length === 0) return clone(seedAnalysisSessions);
-  const seedIds = new Set(stored.map((session) => session.analysisId));
-  const missingSeeds = seedAnalysisSessions.filter((session) => !seedIds.has(session.analysisId));
-  return [...stored, ...clone(missingSeeds)];
+  // Seeds initialize Demo only when no catalog exists. Explicit local removals
+  // must not be undone by merging those seeds back into a persisted catalog.
+  return stored === null ? clone(seedAnalysisSessions) : stored;
 }
 
 export function getAnalysisSession(analysisId: string | undefined): AnalysisSession | null {
@@ -807,58 +855,14 @@ export function getAnalysisSession(analysisId: string | undefined): AnalysisSess
   const session = getAnalysisSessions().find((session) => session.analysisId === analysisId) ?? null;
   if (!session) return null;
 
-  if (session.technique === 'ftir' && typeof window !== 'undefined') {
-    const manualKey = `difaryx-manual-peaks:ftir:${session.analysisId}`;
-    const stored = window.localStorage.getItem(manualKey) || (session.uploadedRunId ? window.localStorage.getItem(`difaryx-manual-peaks:ftir:${session.uploadedRunId}`) : null);
-    if (stored) {
-      try {
-        const config = JSON.parse(stored);
-        if (config.isManual && Array.isArray(config.peaks)) {
-          const industryFilter = window.localStorage.getItem('difaryx_selected_industry_mode') || 'All';
-          const matched = identifyMaterialFeatures(
-            config.peaks.map((p: any) => ({ position: p.position, intensity: p.intensity })),
-            'FTIR',
-            industryFilter
-          );
-
-          session.graphData.markers = config.peaks.map((p: any, idx: number) => {
-            const match = matched[idx];
-            const label = (match && match.assignment !== 'Unassigned') ? match.assignment : (p.label || 'Manual Peak');
-            return {
-              position: p.position,
-              intensity: p.intensity,
-              label: `${label} (${match?.confidence ?? 100}%)`,
-            };
-          });
-
-          session.extractedFeatures = config.peaks.map((p: any, idx: number) => {
-            const match = matched[idx];
-            const label = (match && match.assignment !== 'Unassigned') ? match.assignment : (p.label || 'Manual Peak');
-            return {
-              id: `ftir-manual-${idx}`,
-              label: `${label} (${match?.confidence ?? 100}%)`,
-              values: {
-                wavenumber: `${p.position.toFixed(1)} cm-1`,
-                intensity: p.intensity.toFixed(2),
-                assignment: label,
-                confidence: String(match?.confidence ?? 100),
-              },
-            };
-          });
-        }
-      } catch (err) {
-        console.warn('Failed to parse manual peaks in getAnalysisSession:', err);
-      }
-    }
-  }
-
   return session;
 }
 
 export function saveAnalysisSession(session: AnalysisSession): AnalysisSession {
+  if (!validSession(session)) throw new Error('Invalid local session; no save was performed.');
   const sessions = getAnalysisSessions();
   const nextSession = {
-    ...session,
+    ...sanitizeUploadedXrdQuality(session),
     updatedAt: new Date().toISOString(),
     updatedLabel: 'just now',
   };
@@ -874,6 +878,10 @@ export function deleteAnalysisSession(analysisId: string): boolean {
   const next = sessions.filter((session) => session.analysisId !== analysisId);
   if (next.length === sessions.length) return false;
   writeStoredSessions(next);
+  const lastCtx = readLastUploadedContext();
+  if (lastCtx?.sessionId === analysisId) {
+    clearLastUploadedContext();
+  }
   return true;
 }
 
@@ -901,6 +909,24 @@ export function createAnalysisSession(technique: AnalysisTechnique, fileName = `
     activeStep: 1,
     log: ['File parsed', 'Processing workspace opened', 'Autosaved'],
   });
+  // Newly created XRD sessions have no evaluated quality metrics. Demo seeds remain separate.
+  if (technique === 'xrd') session.qualityChecks = [];
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server') {
+    session.owner = 'Current local session';
+    session.status = 'draft';
+    session.processingState = 'No persisted processing Result selected';
+    session.processingParameters = [];
+    session.processingPipeline = session.processingPipeline.map(step => ({ ...step, status: 'pending' }));
+    session.extractedFeatures = [];
+    session.qualityChecks = [];
+    session.graphData.markers = [];
+    session.interpretation = { quick: [], evidenceContribution: 'Not evaluated', confidence: 'Not evaluated',
+      validationImpact: 'Scientific validation has not run', qualityFlags: [], recommendedNextSteps: [] };
+    session.versions = [];
+    session.processingLog = ['Local presentation session created; no processing or validation is claimed.'];
+    session.exportState = { result: 'Requires authoritative source/Result', report: 'Open authored report records',
+      graph: 'Requires actual plotted data', handoff: 'Requires authoritative source/Result' };
+  }
   writeStoredSessions([session, ...sessions]);
   return session;
 }

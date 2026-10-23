@@ -1,3 +1,4 @@
+import { getRecordStorage } from '../utils/recordNamespace';
 /**
  * demoProjectRegistry.ts — Single source of truth for demo projects across:
  *   Dashboard · Analysis Workspace · Cross-Tech Comparison · Notebook Lab ·
@@ -972,12 +973,12 @@ export function getRegistryProject(id: string | null | undefined): RegistryProje
 
   if (typeof window !== 'undefined') {
     const manualKey = `difaryx-manual-peaks:ftir:${decoratedProject.id}`;
-    const stored = window.localStorage.getItem(manualKey);
+    const stored = getRecordStorage().getItem(manualKey);
     if (stored) {
       try {
         const config = JSON.parse(stored);
         if (config.isManual && Array.isArray(config.peaks)) {
-          const industryFilter = window.localStorage.getItem('difaryx_selected_industry_mode') || 'All';
+          const industryFilter = getRecordStorage().getItem('difaryx_selected_industry_mode') || 'All';
           const matched = identifyMaterialFeatures(
             config.peaks.map((p: any) => ({ position: p.position, intensity: p.intensity })),
             'FTIR',

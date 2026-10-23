@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   Plus,
@@ -14,11 +14,14 @@ import { DashboardLayout } from '../layout/DashboardLayout';
 import { Card } from '../ui/Card';
 import { useAuth } from '../../contexts/AuthContext';
 import { useOrganization } from '../../contexts/OrganizationContext';
-import { useWorkspaceProjects } from '../../hooks/useWorkspaceProjects';
-import type { ProjectResponse, ApiError } from '../../services/api/types';
+import { useProjectContext } from '../../contexts/ProjectContext';
+import { ProjectContextStatus } from './ProjectContextStatus';
+import type { ApiError } from '../../services/api/types';
+import { cacheServerProject } from '../../data/canonicalScientificCache';
+import { serverProjectProjection } from '../../services/api/scientificRecords';
+import { pendingProjectCreateInputs } from '../../services/projectCreation';
 
 export function ServerWorkspaceLauncher() {
-  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
   
   // Organization Context state
@@ -27,7 +30,6 @@ export function ServerWorkspaceLauncher() {
     activeOrganizationId,
     status: orgStatus,
     error: orgError,
-    setActiveOrganizationId,
     refresh: refreshOrgs,
   } = useOrganization();
 
@@ -39,10 +41,11 @@ export function ServerWorkspaceLauncher() {
     isCreatePending,
     retry: retryProjects,
     createProject,
-  } = useWorkspaceProjects(activeOrganizationId);
+  } = useProjectContext()!;
+  const projectContext = useProjectContext()!;
 
   // Local UI states
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const selectedProjectId = projectContext.selectedProjectId;
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
   const [newProjectTitle, setNewProjectTitle] = useState<string>('');
   const [newProjectDesc, setNewProjectDesc] = useState<string>('');
@@ -52,35 +55,14 @@ export function ServerWorkspaceLauncher() {
   const createButtonRef = useRef<HTMLButtonElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
 
-  // Initialize selected project from search params on load
-  const paramProjectId = searchParams.get('project');
-  useEffect(() => {
-    if (paramProjectId && projects.some(p => p.id === paramProjectId)) {
-      setSelectedProjectId(paramProjectId);
-    } else if (projects.length > 0 && !selectedProjectId) {
-      // Default to first project if none is active
-      setSelectedProjectId(projects[0].id);
-      const next = new URLSearchParams(searchParams);
-      next.set('project', projects[0].id);
-      setSearchParams(next, { replace: true });
-    }
-  }, [paramProjectId, projects, setSearchParams]);
-
   // Handle organization switch
   const handleOrgChange = (orgId: string) => {
-    setActiveOrganizationId(orgId);
-    setSelectedProjectId(null);
-    const next = new URLSearchParams(searchParams);
-    next.delete('project');
-    setSearchParams(next, { replace: true });
+    projectContext.switchOrganization(orgId);
   };
 
   // Handle project select
   const handleProjectSelect = (projId: string) => {
-    setSelectedProjectId(projId);
-    const next = new URLSearchParams(searchParams);
-    next.set('project', projId);
-    setSearchParams(next, { replace: false });
+    projectContext.selectProject(projId);
   };
 
   // Keyboard Escape key handler to close create modal
@@ -97,8 +79,9 @@ export function ServerWorkspaceLauncher() {
   const handleOpenModal = () => {
     setShowCreateModal(true);
     setCreateError(null);
-    setNewProjectTitle('');
-    setNewProjectDesc('');
+    const pending = pendingProjectCreateInputs();
+    setNewProjectTitle(pending?.title ?? '');
+    setNewProjectDesc(pending?.description ?? '');
     // Focus title input on next tick
     setTimeout(() => titleInputRef.current?.focus(), 50);
   };
@@ -121,19 +104,18 @@ export function ServerWorkspaceLauncher() {
 
     try {
       setCreateError(null);
-      const newProj = await createProject({
+      await createProject({
         title,
         description: newProjectDesc.trim() || undefined,
       });
       setShowCreateModal(false);
-      handleProjectSelect(newProj.id);
     } catch (err: any) {
       setCreateError(err.message || 'Failed to create project');
     }
   };
 
   // Resolve current active project details
-  const activeProject = projects.find(p => p.id === selectedProjectId) || null;
+  const activeProject = projectContext.selectedProject;
 
   // Active user role in the selected organization
   const activeOrgMembership = user && activeOrganizationId
@@ -266,6 +248,7 @@ export function ServerWorkspaceLauncher() {
               {renderOrgSelector()}
             </div>
 
+            <ProjectContextStatus />
             <Card className="rounded-lg border-2 border-dashed bg-white p-10 text-center">
               <FolderOpen size={42} className="mx-auto text-text-dim" />
               <h2 className="mt-4 text-base font-bold text-text-main">No projects found</h2>
@@ -319,6 +302,7 @@ export function ServerWorkspaceLauncher() {
             </div>
           </div>
 
+          <ProjectContextStatus />
           <div className="grid min-h-0 flex-1 gap-3 overflow-hidden xl:grid-cols-[minmax(0,1fr)_330px]">
             {/* Active Project Bench Layout */}
             <div className="min-h-0 overflow-y-auto pr-1">
@@ -333,7 +317,7 @@ export function ServerWorkspaceLauncher() {
                   <div className="rounded-md border border-amber-200 bg-amber-50 p-4">
                     <h3 className="text-xs font-bold text-amber-800">Server Integration Notice</h3>
                     <p className="mt-1 text-xs leading-relaxed text-amber-950 font-medium">
-                      Project workspace is connected to server persistence. Technique datasets and analysis runs are not yet migrated to server.
+                      Uploaded source files and saved processing results belong to this server project. Scientific computation runs in this browser; results are saved only after server confirmation.
                     </p>
                   </div>
 
@@ -347,17 +331,19 @@ export function ServerWorkspaceLauncher() {
                     </div>
                   </Card>
 
-                  {/* Presentational placeholder cards showing available technique benches disabled */}
                   <div className="grid gap-2 sm:grid-cols-2">
                     {['XRD', 'XPS', 'FTIR', 'Raman'].map((tech) => (
-                      <div key={tech} className="rounded-md border border-border bg-slate-50/50 p-4 opacity-75">
+                      <div key={tech} className="rounded-md border border-border bg-slate-50/50 p-4">
                         <div className="flex items-center gap-2 text-text-muted">
                           <FlaskConical size={14} />
                           <span className="text-xs font-bold">{tech} Science Skill</span>
                         </div>
                         <p className="mt-2 text-[11px] text-text-dim">
-                          Technique datasets are not yet migrated.
+                          <Link onClick={() => cacheServerProject(serverProjectProjection(activeProject))} to={`/workspace/${tech.toLowerCase()}?project=${encodeURIComponent(activeProject.id)}`}>Open workspace / upload data</Link>
                         </p>
+                        {projectContext.datasets.filter((record) => record.projectId === activeProject.id && record.technique.toLowerCase() === tech.toLowerCase()).map((record) => (
+                          <Link className="mt-2 block text-xs text-primary" key={record.id} to={`/workspace/${tech.toLowerCase()}?project=${encodeURIComponent(activeProject.id)}&source=user_uploaded&upload=${record.id}`}>{record.displayFilename}</Link>
+                        ))}
                       </div>
                     ))}
                   </div>

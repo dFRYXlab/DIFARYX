@@ -1,5 +1,5 @@
 import React from 'react';
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useParams, useSearchParams, useLocation } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
@@ -60,19 +60,46 @@ import {
   deleteUploadedSignalRun,
   mapUploadedSignalColumns,
   parseUploadedSignalText,
-  saveUploadedSignalRun,
+  persistCanonicalUploadedDataset,
   type ParsedUploadedSignalSuccess,
+  type UploadedSignalRun,
   type Technique as UploadedTechnique,
 } from '../data/uploadedSignalRuns';
 import { getRegistryProject, normalizeRegistryProjectId } from '../data/demoProjectRegistry';
 import { cn } from '../components/ui/Button';
 import { runWhenIdle } from '../utils/idle';
+import { useProjectContext } from '../contexts/ProjectContext';
+import { ProjectContextStatus } from '../components/workspace/ProjectContextStatus';
+import { uploadRawData, readSignalFileText, assertUploadActive } from '../services/uploadService';
+import { getAuthorizedServerDataset } from '../services/api/scientificRecords';
+import { buildServerSessionCsv, buildDemoUploadedSessionCsv, downloadScientificCsv } from '../services/scientificCsvExport';
+import { ingestScientificSource } from '../services/scientificSourceIntake';
+import { AnalysisFileIntake } from '../components/workspace/AnalysisFileIntake';
+import { ServerProjectRecords } from '../components/workspace/ServerProjectRecords';
+import { recordNamespace } from '../utils/recordNamespace';
+import { useAuth } from '../contexts/AuthContext';
+import { userIdForOrganization } from '../services/api/webSession';
 import { executeAgentReasoningWorkflow } from '../engines/reasoningEngine';
 
 const TECHNIQUES = ['xrd', 'xps', 'ftir', 'raman'] as const;
 
 function isAnalysisTechnique(value: string | null): value is AnalysisTechnique {
   return Boolean(value && TECHNIQUES.some((technique) => technique === value));
+}
+
+function actionErrorMessage(reason: unknown, fallback = 'Action failed'): string {
+  if (reason instanceof Error) return reason.message;
+  if (reason && typeof reason === 'object' && 'message' in reason && typeof reason.message === 'string') return reason.message;
+  return fallback;
+}
+
+function catalogNamespace(userId?: string, organizationId?: string | null): string {
+  try {
+    const namespace = recordNamespace();
+    if (namespace === 'demo') return namespace;
+    const memberUserId = organizationId ? userIdForOrganization(organizationId) : null;
+    return userId && organizationId && memberUserId && namespace === `user:${encodeURIComponent(memberUserId)}:org:${encodeURIComponent(organizationId)}` ? namespace : 'unavailable';
+  } catch { return 'unavailable'; }
 }
 
 const ROUTE_FLOW = [
@@ -86,10 +113,12 @@ const ROUTE_FLOW = [
   { label: 'History Continue', path: '/analysis' },
 ];
 
-function quickWorkspacePath(session: AnalysisSession) {
+function quickWorkspacePath(session: AnalysisSession, runId?: string) {
   const source = session.source === 'user_uploaded' ? 'user_uploaded' : 'quick_analysis';
   const uploadedRunParam = session.uploadedRunId ? `&upload=${encodeURIComponent(session.uploadedRunId)}` : '';
-  return `/workspace/${session.technique}?mode=quick&sessionId=${encodeURIComponent(session.analysisId)}&source=${source}${uploadedRunParam}&technique=${session.technique}`;
+  const project = session.projectId ? `&project=${encodeURIComponent(session.projectId)}` : '';
+  const run = runId ? `&canonicalRun=${encodeURIComponent(runId)}` : '';
+  return `/workspace/${session.technique}?mode=quick&sessionId=${encodeURIComponent(session.analysisId)}&source=${source}${uploadedRunParam}&technique=${session.technique}${project}${run}`;
 }
 
 function techniqueLabel(technique: AnalysisTechnique) {
@@ -226,7 +255,15 @@ function csvEscape(value: string | number | null | undefined) {
   return `"${String(value ?? '').replace(/"/g, '""')}"`;
 }
 
-function downloadQuickSessionCsv(session: AnalysisSession, type: 'raw' | 'features' | 'summary') {
+async function downloadQuickSessionCsv(session: AnalysisSession, type: 'raw' | 'features' | 'summary', runId?: string) {
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server') {
+    downloadScientificCsv(await buildServerSessionCsv(session, type, runId));
+    return;
+  }
+  if (session.source === 'user_uploaded') {
+    downloadScientificCsv(await buildDemoUploadedSessionCsv(session, type));
+    return;
+  }
   const exportedAt = new Date().toISOString();
   const technique = techniqueLabel(session.technique);
   const projectName = session.projectName || 'No project';
@@ -492,76 +529,8 @@ function TechniqueCard({
   );
 }
 
-function FileDropZone({
-  selectedTechnique,
-  className,
-  compact = false,
-}: {
-  selectedTechnique?: AnalysisTechnique | null;
-  className?: string;
-  compact?: boolean;
-}) {
-  const navigate = useNavigate();
-  const inputRef = React.useRef<HTMLInputElement | null>(null);
-  const [unknownFile, setUnknownFile] = React.useState('');
-
-  const startFromFile = (fileName: string) => {
-    const inferred = selectedTechnique || inferTechniqueFromFile(fileName);
-    if (!inferred) {
-      setUnknownFile(fileName);
-      navigate(`/analysis/new?file=${encodeURIComponent(fileName)}`);
-      return;
-    }
-    const session = createAnalysisSession(inferred, fileName);
-    navigate(quickWorkspacePath(session));
-  };
-
-  const onFiles = (files: FileList | null) => {
-    const file = files?.[0];
-    if (file) startFromFile(file.name);
-  };
-
-  return (
-    <div
-      onDragOver={(event) => event.preventDefault()}
-      onDrop={(event) => {
-        event.preventDefault();
-        onFiles(event.dataTransfer.files);
-      }}
-      className={cn(
-        'flex flex-col items-center justify-center rounded-lg border border-dashed border-primary/35 bg-blue-50/40 text-center',
-        compact ? 'min-h-[150px] p-4' : 'min-h-[210px] p-6',
-        className,
-      )}
-    >
-      <input
-        ref={inputRef}
-        type="file"
-        className="hidden"
-        accept=".xy,.csv,.txt,.dat,.asc,.xps,.raw"
-        onChange={(event) => onFiles(event.target.files)}
-      />
-      <Upload size={compact ? 24 : 30} className="text-primary" />
-      <button
-        type="button"
-        onClick={() => inputRef.current?.click()}
-        className="mt-3 text-sm font-bold text-text-main hover:text-primary"
-      >
-        Drop file here or click to browse
-      </button>
-      <p className="mt-1 text-xs text-text-muted">Supported: .xy, .csv, .txt, .dat, .asc, .xps, etc.</p>
-      {selectedTechnique && (
-        <p className="mt-2 rounded-full border border-primary/20 bg-white px-2 py-0.5 text-[10px] font-bold uppercase text-primary">
-          Technique selected: {techniqueLabel(selectedTechnique)}
-        </p>
-      )}
-      {unknownFile && (
-        <p className="mt-2 text-[11px] font-semibold text-amber-700">
-          Technique needed for {unknownFile}. Choose XRD, XPS, FTIR, or Raman.
-        </p>
-      )}
-    </div>
-  );
+function FileDropZone({ selectedTechnique, className }: { selectedTechnique?: AnalysisTechnique | null; className?: string; compact?: boolean }) {
+  return <div className={className}><AnalysisFileIntake technique={selectedTechnique ?? undefined} /></div>;
 }
 
 function HistoryActionLink({ to, children, onClick }: { to: string; children: React.ReactNode; onClick?: () => void }) {
@@ -577,19 +546,41 @@ function HistoryActionLink({ to, children, onClick }: { to: string; children: Re
 }
 
 export function AnalysisWorkspaceHome() {
+  const server = import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server';
+  const projectContext = useProjectContext();
+  const { user: catalogUser } = useAuth();
+  const currentProject = React.useRef(projectContext?.selectedProjectId); currentProject.current = projectContext?.selectedProjectId;
+  const sourceOperation = React.useRef<AbortController | null>(null);
+  const acknowledgedSource = React.useRef<UploadedSignalRun | null>(null);
+  const selectingFile = React.useRef(false);
+  React.useEffect(() => {
+    setUploadNotice(''); setUploadError(''); setUploadedFile(null); setCreatedUploadSessionId(null); acknowledgedSource.current = null;
+    return () => sourceOperation.current?.abort();
+  }, [projectContext?.selectedProjectId, projectContext?.organization.activeOrganizationId]);
+  const intakePending = React.useRef(false);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const userUploadMode = searchParams.get('source') === 'user_uploaded';
   const nextIntent = searchParams.get('next');
   const [selectedTechnique, setSelectedTechnique] = React.useState<AnalysisTechnique | null>(null);
   const [sessions, setSessions] = React.useState<AnalysisSession[]>([]);
-  const [uploadedFile, setUploadedFile] = React.useState<{ name: string; sizeLabel: string; extension: string; parsed: ParsedUploadedSignalSuccess } | null>(null);
+  const [catalogError, setCatalogError] = React.useState('');
+  const [catalogLoading, setCatalogLoading] = React.useState(true);
+  const [catalogRevision, retryCatalog] = React.useState(0);
+  const catalogScope = catalogNamespace(catalogUser?.userId, projectContext?.organization.activeOrganizationId);
+  const [uploadedFile, setUploadedFile] = React.useState<{ name: string; sizeLabel: string; extension: string; parsed: ParsedUploadedSignalSuccess; file: File } | null>(null);
   const [uploadError, setUploadError] = React.useState('');
   const [uploadNotice, setUploadNotice] = React.useState('');
   const [createdUploadSessionId, setCreatedUploadSessionId] = React.useState<string | null>(null);
   const [sessionMenuOpen, setSessionMenuOpen] = React.useState<string | null>(null);
+  const [sessionMenuPosition, setSessionMenuPosition] = React.useState({ top: 0, left: 0 });
   const inputRef = React.useRef<HTMLInputElement | null>(null);
   const canBrowseForFile = userUploadMode || Boolean(selectedTechnique);
+  React.useEffect(() => {
+    const close = () => setSessionMenuOpen(null);
+    window.addEventListener('scroll', close, true); window.addEventListener('resize', close);
+    return () => { window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close); };
+  }, []);
 
   const recentSessions = React.useMemo(
     () => [...sessions]
@@ -600,82 +591,86 @@ export function AnalysisWorkspaceHome() {
   );
 
   React.useEffect(() => {
+    setSessions([]); setCatalogError(''); setCatalogLoading(true);
     return runWhenIdle(() => {
-      setSessions(getAnalysisSessions());
+      try {
+        if (catalogScope === 'unavailable') throw new Error('Verified local session ownership is not ready. Select an authorized organization and retry.');
+        setSessions(getAnalysisSessions());
+      }
+      catch (reason) { setCatalogError(reason instanceof Error ? reason.message : 'Local session catalog unavailable'); }
+      finally { setCatalogLoading(false); }
     });
-  }, []);
+  }, [catalogScope, catalogRevision]);
 
-  const createQuickSession = (
+  // DATA-R1B-2: CANONICAL_FULL_RES_WITHOUT_SOURCE_BYTES / VERIFIED when File retained
+  // createQuickSession is async and awaits canonical IDB persistence. Canonical failure is
+  // authoritative: the upload/session is NOT established as persisted scientific evidence
+  // and the successful Quick Analysis flow is aborted (no localStorage fallback).
+  // rawPoints is the pre-binning full-resolution parsed coordinate set (original file row
+  // order; no grouping/binning, sorting, or compaction).
+  const createQuickSession = async (
     technique: AnalysisTechnique,
-    file: { name: string; sizeLabel?: string; parsed?: ParsedUploadedSignalSuccess },
+    file: { name: string; sizeLabel?: string; parsed?: ParsedUploadedSignalSuccess; file?: File },
     options: { navigateAfterCreate?: boolean } = {},
-  ) => {
-    const navigateAfterCreate = options.navigateAfterCreate ?? true;
-    const uploadedTechnique = techniqueToUploadedTechnique(technique);
-    const axisDefaults = AXIS_DEFAULTS_BY_TECHNIQUE[uploadedTechnique];
-    const uploadedRun = file.parsed
-      ? createUploadedSignalRun({
-          fileName: file.parsed.fileName,
-          technique: uploadedTechnique,
-          sampleIdentity: '',
-          xAxisLabel: axisDefaults.xAxisLabel,
-          yAxisLabel: axisDefaults.yAxisLabel,
-          referenceScope: 'User Workspace local upload',
-          points: mapUploadedSignalColumns(file.parsed, file.parsed.columnMapping.xColumn, file.parsed.columnMapping.yColumn),
-        })
-      : null;
-    if (uploadedRun) saveUploadedSignalRun(uploadedRun);
-    const created = createAnalysisSession(technique, file.name);
-    const session = saveAnalysisSession({
-      ...created,
-      fileSizeLabel: file.sizeLabel,
-      source: uploadedRun ? 'user_uploaded' : 'quick_analysis',
-      uploadedRunId: uploadedRun?.id,
-      origin: 'quick-analysis',
-      projectId: undefined,
-      projectName: undefined,
-      status: uploadedRun
-        ? (technique === 'xrd' && uploadedRun.evidenceQuality.canInterpret ? 'completed' : 'needs-review')
-        : 'processing',
-      processingState: uploadedRun
-        ? userUploadedProcessingState(technique, uploadedRun.evidenceQuality.canInterpret)
-        : created.processingState,
-      processingLog: [
-        `${uploadedRun ? 'User-uploaded evidence session' : 'Quick analysis session'} ${created.analysisId} created from ${file.name}`,
-        `Source: ${uploadedRun ? 'user_uploaded' : 'quick_analysis'}`,
-        uploadedRun
-          ? `Upload run: ${uploadedRun.id}`
-          : 'Upload run: not created',
-        uploadedRun
-          ? `Parse status: ${uploadedRun.technique === 'XRD' ? 'XRD parsed/processed' : `${uploadedRun.technique} provenance-only / validation-limited`}`
-          : 'Parse status: filename-only quick session',
-        'Project: No project',
-        ...created.processingLog,
-      ],
-    });
-    const nextSessions = getAnalysisSessions();
-    setSessions(nextSessions);
-    if (navigateAfterCreate) {
-      navigate(userUploadedNextPath(session, nextIntent));
-    }
-    return session;
+  ): Promise<AnalysisSession | null> => {
+    if (intakePending.current) return null;
+    intakePending.current = true;
+    const controller = new AbortController(); sourceOperation.current = controller;
+    const startedProject = projectContext?.selectedProjectId;
+    const current = () => { assertUploadActive(controller.signal); if (currentProject.current !== startedProject) throw new DOMException('Project changed', 'AbortError'); };
+    try {
+      if (!file.file) throw new Error('Select the actual source file. A filename is not scientific data.');
+      const projectId = projectContext?.selectedProject?.id;
+      const progress = (stage: string, run?: UploadedSignalRun) => { current(); if (stage === 'SAVED' && run) acknowledgedSource.current = run; setUploadNotice(stage); };
+      const parsed = acknowledgedSource.current ?? await uploadRawData(file.file, technique, progress, controller.signal);
+      const { run } = await ingestScientificSource(parsed, file.file, projectId, progress, controller.signal);
+      current();
+      const created = createAnalysisSession(technique, file.name);
+      const session = saveAnalysisSession({ ...created, fileSizeLabel: file.sizeLabel,
+        source: 'user_uploaded', uploadedRunId: run.id, origin: 'quick-analysis', projectId,
+        projectName: projectContext?.selectedProject?.title, status: 'draft',
+        processingState: 'Source saved; no persisted Result selected',
+        processingLog: [run.parserExecution?.message ?? 'Parser origin unavailable', `Source dataset: ${run.id}`, 'Scientific validation has not run.'],
+      });
+      setSessions(getAnalysisSessions());
+      setUploadNotice(`${run.parserExecution?.message ?? ''} Source saved${projectId ? ' to project' : ' locally'}.`);
+      if (options.navigateAfterCreate ?? true) navigate(userUploadedNextPath(session, nextIntent));
+      return session;
+    } catch (error) {
+      if (currentProject.current === startedProject) {
+        setUploadError(acknowledgedSource.current ? `Source ${acknowledgedSource.current.id} saved; analysis context did not complete. Retry will reuse the source. ${error instanceof Error ? error.message : ''}` : error instanceof Error ? error.message : 'Source intake failed');
+        setUploadNotice(acknowledgedSource.current ? 'SAVED' : controller.signal.aborted ? 'CANCELLED' : 'FAILED');
+      }
+      return null;
+    } finally { intakePending.current = false; }
   };
 
   const onFiles = async (files: FileList | null) => {
     const file = files?.[0];
     if (!file) return;
+    if (selectingFile.current || intakePending.current) return;
+    selectingFile.current = true;
+    sourceOperation.current?.abort();
+    const controller = new AbortController(); sourceOperation.current = controller;
+    const startedProject = projectContext?.selectedProjectId;
+    acknowledgedSource.current = null;
     setUploadError('');
-    setUploadNotice('');
+    setUploadNotice('READING');
     setUploadedFile(null);
     setCreatedUploadSessionId(null);
 
     try {
-      const parsed = parseUploadedSignalText(file.name, await file.text());
+      const text = await readSignalFileText(file, controller.signal);
+      assertUploadActive(controller.signal);
+      if (currentProject.current !== startedProject) return;
+      setUploadNotice('PARSING');
+      const parsed = parseUploadedSignalText(file.name, text);
       if (parsed.ok === false) {
+        setUploadNotice('FAILED');
         setUploadError(parsed.error);
         return;
       }
-      const fileState = { name: file.name, sizeLabel: formatBytes(file.size), extension: fileExtension(file.name), parsed };
+      const fileState = { name: file.name, sizeLabel: formatBytes(file.size), extension: fileExtension(file.name), parsed, file };
       const inferredTechnique =
         selectedTechnique ||
         inferTechniqueFromFile(file.name) ||
@@ -692,16 +687,20 @@ export function AnalysisWorkspaceHome() {
       }
 
       if (userUploadMode) {
-        const session = createQuickSession(inferredTechnique, fileState, { navigateAfterCreate: false });
+        const session = await createQuickSession(inferredTechnique, fileState, { navigateAfterCreate: false });
+        if (!session) return; // Canonical persistence failed; truthful error already surfaced.
         setCreatedUploadSessionId(session.analysisId);
-        setUploadNotice(`${file.name} saved as user_uploaded evidence. Recent Sessions is ready for handoff.`);
+
       }
-    } catch {
-      setUploadError('DIFARYX could not read the selected file in the browser.');
-    }
+    } catch (error) {
+      if (currentProject.current === startedProject) {
+        setUploadNotice(controller.signal.aborted ? 'CANCELLED' : 'FAILED');
+        setUploadError(error instanceof Error ? error.message : 'DIFARYX could not read the selected file in the browser.');
+      }
+    } finally { selectingFile.current = false; }
   };
 
-  const handleStartProcessing = () => {
+  const handleStartProcessing = async () => {
     if (!selectedTechnique || !uploadedFile) return;
     if (createdUploadSessionId) {
       const existing = getAnalysisSession(createdUploadSessionId);
@@ -710,18 +709,22 @@ export function AnalysisWorkspaceHome() {
         return;
       }
     }
-    const session = createQuickSession(selectedTechnique, uploadedFile);
+    const session = await createQuickSession(selectedTechnique, uploadedFile);
+    if (!session) return; // Canonical persistence failed; truthful error already surfaced.
     setCreatedUploadSessionId(session.analysisId);
   };
 
   const handleSaveSession = (session: AnalysisSession) => {
+    setUploadNotice(''); setUploadError('');
     try {
+      if (recordNamespace() !== catalogScope) throw new Error('Account or organization changed; reload the local catalog.');
       saveAnalysisSession({
         ...session,
         status: 'saved',
-        processingLog: ['Saved quick analysis session', ...session.processingLog],
+        processingLog: ['Saved local presentation session; canonical science unchanged', ...session.processingLog],
       });
       setSessions(getAnalysisSessions());
+      setUploadNotice('Local presentation session saved. Canonical science unchanged.');
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Storage quota exceeded or write failure';
       console.error('Failed to save session:', message);
@@ -731,15 +734,17 @@ export function AnalysisWorkspaceHome() {
 
   const handleDeleteSession = (session: AnalysisSession) => {
     if (session.source !== 'user_uploaded') return;
-    const confirmed = window.confirm(`Delete ${session.fileName} from local uploaded evidence history?`);
+    const confirmed = window.confirm(`Remove local session ${session.fileName}? Server Dataset, source and Result records will remain unchanged.`);
     if (!confirmed) return;
 
-    deleteAnalysisSession(session.analysisId);
-    if (session.uploadedRunId) deleteUploadedSignalRun(session.uploadedRunId);
-    if (createdUploadSessionId === session.analysisId) setCreatedUploadSessionId(null);
-    setSessionMenuOpen(null);
-    setSessions(getAnalysisSessions());
-    setUploadNotice(`${session.fileName} deleted from local uploaded evidence history.`);
+    setUploadNotice(''); setUploadError('');
+    try {
+      if (recordNamespace() !== catalogScope) throw new Error('Account or organization changed; reload the local catalog.');
+      if (!deleteAnalysisSession(session.analysisId)) throw new Error('This local session is already unavailable. No source records were removed.');
+      if (createdUploadSessionId === session.analysisId) setCreatedUploadSessionId(null);
+      setSessionMenuOpen(null); setSessions(getAnalysisSessions());
+      setUploadNotice(`${session.fileName} local session removed. Dataset, source and Result records were not deleted.`);
+    } catch (reason) { setUploadError(reason instanceof Error ? reason.message : 'Local removal failed'); }
   };
 
   return (
@@ -749,45 +754,52 @@ export function AnalysisWorkspaceHome() {
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <h1 className="text-xl font-bold tracking-tight text-text-main">
-                {userUploadMode ? 'User Workspace Upload' : 'Quick Analysis'}
+                Import Data
               </h1>
               <p className="mt-1 text-xs text-text-muted">
-                {userUploadMode
-                  ? 'Upload local evidence into User Workspace, then open the workspace or hand it to Agent, Notebook, or Report.'
-                  : 'Select technique, upload a file, start processing, then save, export, or attach to a project later.'}
+                Import raw analytical data for inspection and processing in a technique workspace.
               </p>
             </div>
-            <div className="hidden items-center gap-1 rounded-full border border-border bg-white px-2.5 py-1 text-[10px] font-semibold text-text-muted lg:flex">
-              <span>Quick Analysis</span>
-              <ArrowRight size={11} />
-              <span>Select technique</span>
-              <ArrowRight size={11} />
-              <span>Upload file</span>
-              <ArrowRight size={11} />
-              <span>Technique Workspace</span>
+          </div>
+
+          <ProjectContextStatus />
+          {catalogLoading && <p role="status">Loading local presentation sessions…</p>}
+          {catalogError && <Card className="p-4"><p role="alert">{catalogError}</p><button onClick={() => retryCatalog(value => value + 1)}>Retry local catalog</button></Card>}
+          <Card className="rounded-lg bg-white p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+              <div className="flex items-center gap-2.5 text-xs">
+                <span className="font-semibold text-text-muted">Technique</span>
+                <div className="inline-flex rounded-md border border-border bg-slate-100 p-0.5 text-xs">
+                  {TECHNIQUES.map((tech) => (
+                    <button
+                      key={tech}
+                      type="button"
+                      onClick={() => {
+                        setSelectedTechnique(tech);
+                        setUploadError('');
+                        if (userUploadMode && uploadedFile && !createdUploadSessionId) {
+                          void createQuickSession(tech, uploadedFile, { navigateAfterCreate: false }).then((session) => {
+                            if (!session) return; // Canonical persistence failed; error already surfaced.
+                            setCreatedUploadSessionId(session.analysisId);
+
+                          });
+                        }
+                      }}
+                      className={cn(
+                        'rounded px-3 py-1 text-xs font-semibold transition-colors',
+                        selectedTechnique === tech
+                          ? 'bg-white text-text-main font-bold shadow-sm'
+                          : 'text-text-muted hover:text-text-main',
+                      )}
+                    >
+                      {techniqueLabel(tech)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <p className="text-[11px] text-text-muted">Accepted: .xy, .csv, .txt, .dat</p>
             </div>
-          </div>
 
-          <div className="grid gap-2 lg:grid-cols-4">
-            {TECHNIQUES.map((technique) => (
-              <TechniqueCard
-                key={technique}
-                technique={technique}
-                selected={selectedTechnique === technique}
-                onClick={() => {
-                  setSelectedTechnique(technique);
-                  setUploadError('');
-                  if (userUploadMode && uploadedFile && !createdUploadSessionId) {
-                    const session = createQuickSession(technique, uploadedFile, { navigateAfterCreate: false });
-                    setCreatedUploadSessionId(session.analysisId);
-                    setUploadNotice(`${uploadedFile.name} saved as user_uploaded evidence. Recent Sessions is ready for handoff.`);
-                  }
-                }}
-              />
-            ))}
-          </div>
-
-          <Card className="rounded-lg bg-white p-3">
             <div className="grid gap-3 lg:grid-cols-[1fr_auto] lg:items-stretch">
               <div
                 onDragOver={(e) => e.preventDefault()}
@@ -806,7 +818,7 @@ export function AnalysisWorkspaceHome() {
                   className="hidden"
                   accept={getAcceptedFiles(selectedTechnique)}
                   disabled={!canBrowseForFile}
-                  onChange={(e) => onFiles(e.target.files)}
+                  onChange={(e) => { void onFiles(e.target.files); e.target.value = ''; }}
                 />
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-white text-primary ring-1 ring-border">
                   <Upload size={22} />
@@ -823,7 +835,7 @@ export function AnalysisWorkspaceHome() {
                   <p className="mt-1 text-[11px] text-text-muted">
                     {selectedTechnique
                       ? `${techniqueLabel(selectedTechnique)} accepted files: ${getAcceptedFiles(selectedTechnique)}`
-                      : 'Select a technique to configure file requirements.'}
+                      : 'Select a technique or drop a file to auto-detect.'}
                   </p>
                   {uploadedFile && (
                     <div className="mt-2 space-y-2 text-[11px]">
@@ -853,6 +865,7 @@ export function AnalysisWorkspaceHome() {
                   {uploadError && (
                     <p className="mt-2 text-[11px] font-semibold text-red-600">{uploadError}</p>
                   )}
+                  {uploadNotice && ['READING','PARSING','UPLOADING','FINALIZING'].includes(uploadNotice) && <button type="button" className="text-xs underline" onClick={() => sourceOperation.current?.abort()}>Cancel intake</button>}
                   {uploadNotice && !uploadError && (
                     <p className="mt-2 text-[11px] font-semibold text-emerald-700">{uploadNotice}</p>
                   )}
@@ -865,8 +878,8 @@ export function AnalysisWorkspaceHome() {
                   <p className="mt-1 text-sm font-bold text-text-main">
                     {selectedTechnique ? `${techniqueLabel(selectedTechnique)} Workspace` : 'No technique selected'}
                   </p>
-                  <p className="mt-1 text-[11px] text-text-muted">Project: No project</p>
-                  <p className="mt-1 text-[11px] text-text-muted">Source: {userUploadMode ? 'user_uploaded' : 'quick_analysis'}</p>
+                  <p className="mt-1 text-[11px] text-text-muted">Project: {server ? projectContext?.selectedProject?.title ?? 'No authorized project selected' : 'Unassigned'}</p>
+                  <p className="mt-1 text-[11px] text-text-muted">Source: {userUploadMode ? server ? 'User-supplied source; server persistence' : 'Local upload' : 'Quick session'}</p>
                   {nextIntent && (
                     <p className="mt-1 text-[11px] text-text-muted">Next: {nextIntent}</p>
                   )}
@@ -881,7 +894,7 @@ export function AnalysisWorkspaceHome() {
                   {createdUploadSessionId
                     ? 'Open Workspace'
                     : uploadedFile && selectedTechnique
-                      ? `Start ${techniqueLabel(selectedTechnique)} Processing`
+                      ? 'Save source and open Workspace'
                       : 'Upload file to continue'}
                 </button>
               </div>
@@ -892,11 +905,11 @@ export function AnalysisWorkspaceHome() {
             <div className="mb-2 flex items-center justify-between gap-3">
               <h2 className="text-xs font-bold uppercase tracking-wider text-text-muted">Recent Sessions</h2>
               <span className="text-[11px] text-text-muted">
-                {userUploadMode ? 'Showing local user_uploaded evidence sessions.' : 'Quick and attached sessions stay visible here.'}
+                Immediate local intake history.
               </span>
             </div>
             <div className="overflow-x-auto rounded-lg border border-border bg-white">
-              <div className="grid min-w-[900px] grid-cols-[70px_minmax(170px,1fr)_110px_94px_72px_330px] gap-2 border-b border-border bg-slate-50 px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-text-muted">
+              <div className="grid min-w-[760px] grid-cols-[70px_minmax(170px,1fr)_110px_94px_72px_190px] gap-2 border-b border-border bg-slate-50 px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-text-muted">
                 <span>Technique</span>
                 <span>File name</span>
                 <span>Project status</span>
@@ -907,7 +920,7 @@ export function AnalysisWorkspaceHome() {
               {recentSessions.map((session) => (
                 <div
                   key={session.analysisId}
-                  className="grid min-w-[900px] grid-cols-[70px_minmax(170px,1fr)_110px_94px_72px_330px] items-center gap-2 border-b border-border px-3 py-2 last:border-b-0"
+                  className="grid min-w-[760px] grid-cols-[70px_minmax(170px,1fr)_110px_94px_72px_190px] items-center gap-2 border-b border-border px-3 py-2 last:border-b-0"
                 >
                   <span className={cn('w-fit rounded border px-1.5 py-0.5 text-[9px] font-bold uppercase', techniqueClass(session.technique))}>
                     {techniqueLabel(session.technique)}
@@ -915,7 +928,7 @@ export function AnalysisWorkspaceHome() {
                   <div className="min-w-0">
                     <p className="truncate text-xs font-bold text-text-main">{session.fileName}</p>
                     <p className="truncate text-[10px] text-text-muted">
-                      {session.analysisId} / {session.source ?? 'quick_analysis'}
+                      {session.analysisId} • {session.source === 'user_uploaded' ? 'Local upload' : 'Quick session'}
                     </p>
                   </div>
                   <p className="truncate text-[11px] font-semibold text-text-muted">{formatProjectStatus(session)}</p>
@@ -924,45 +937,40 @@ export function AnalysisWorkspaceHome() {
                   </span>
                   <p className="text-[11px] text-text-muted">{session.updatedLabel}</p>
                   <div className="flex flex-nowrap items-center gap-1.5 whitespace-nowrap">
-                    <HistoryActionLink to={quickWorkspacePath(session)}>Workspace</HistoryActionLink>
-                    {session.source === 'user_uploaded' && (
-                      <>
-                        <HistoryActionLink to={uploadHandoffPath(session, 'agent')}>Agent</HistoryActionLink>
-                        <HistoryActionLink to={uploadHandoffPath(session, 'notebook')}>Notebook</HistoryActionLink>
-                        <HistoryActionLink to={uploadHandoffPath(session, 'report')}>Report</HistoryActionLink>
-                      </>
-                    )}
+                    <HistoryActionLink to={quickWorkspacePath(session)}>Open Workspace</HistoryActionLink>
                     <div className="relative">
                       <button
                         type="button"
-                        onClick={() => setSessionMenuOpen(sessionMenuOpen === session.analysisId ? null : session.analysisId)}
+                        onClick={event => {
+                          const anchor = event.currentTarget.getBoundingClientRect();
+                          setSessionMenuPosition({ left: Math.max(8, Math.min(anchor.right - 192, window.innerWidth - 200)),
+                            top: anchor.bottom + 204 < window.innerHeight ? anchor.bottom + 4 : Math.max(8, anchor.top - 200) });
+                          setSessionMenuOpen(sessionMenuOpen === session.analysisId ? null : session.analysisId);
+                        }}
                         className="inline-flex h-7 items-center rounded-md border border-border bg-white px-2 text-[10px] font-semibold text-text-main hover:border-primary/40 hover:bg-primary/5 hover:text-primary"
                       >
                         More
                       </button>
                       {sessionMenuOpen === session.analysisId && (
-                        <div className="absolute right-0 top-full mt-1 w-48 bg-white border border-border rounded-lg shadow-lg z-50">
-                          {session.source === 'user_uploaded' && (
-                            <HistoryActionLink to={uploadHandoffPath(session, 'multi')} onClick={() => setSessionMenuOpen(null)}>Multi-Tech</HistoryActionLink>
-                          )}
-                          <HistoryActionLink to={`${quickWorkspacePath(session)}&action=attach`} onClick={() => setSessionMenuOpen(null)}>Attach</HistoryActionLink>
+                        <div className="fixed w-48 bg-white border border-border rounded-lg shadow-lg z-50" style={sessionMenuPosition}>
+                          <HistoryActionLink to={`/analysis/session/${session.analysisId}/attach`} onClick={() => setSessionMenuOpen(null)}>Attach to Project</HistoryActionLink>
                           <button
                             type="button"
-                            onClick={() => { downloadQuickSessionCsv(session, 'raw'); setSessionMenuOpen(null); }}
+                            onClick={() => { void downloadQuickSessionCsv(session, 'raw').catch(error => setUploadError(actionErrorMessage(error, 'Export failed'))); setSessionMenuOpen(null); }}
                             className="w-full px-3 py-2 text-left text-[10px] font-semibold text-text-main hover:bg-surface-hover flex items-center"
                           >
                             Raw CSV
                           </button>
                           <button
                             type="button"
-                            onClick={() => { downloadQuickSessionCsv(session, 'features'); setSessionMenuOpen(null); }}
+                            onClick={() => { void downloadQuickSessionCsv(session, 'features').catch(error => setUploadError(actionErrorMessage(error, 'Export failed'))); setSessionMenuOpen(null); }}
                             className="w-full px-3 py-2 text-left text-[10px] font-semibold text-text-main hover:bg-surface-hover flex items-center"
                           >
                             Features
                           </button>
                           <button
                             type="button"
-                            onClick={() => { downloadQuickSessionCsv(session, 'summary'); setSessionMenuOpen(null); }}
+                            onClick={() => { void downloadQuickSessionCsv(session, 'summary').catch(error => setUploadError(actionErrorMessage(error, 'Export failed'))); setSessionMenuOpen(null); }}
                             className="w-full px-3 py-2 text-left text-[10px] font-semibold text-text-main hover:bg-surface-hover flex items-center"
                           >
                             Summary CSV
@@ -974,10 +982,6 @@ export function AnalysisWorkspaceHome() {
                           >
                             Save
                           </button>
-                          <HistoryActionLink to={session.source === 'user_uploaded' ? uploadHandoffPath(session, 'notebook') : session.projectId ? `/notebook?project=${session.projectId}` : quickWorkspacePath(session)} onClick={() => setSessionMenuOpen(null)}>Notebook</HistoryActionLink>
-                          <HistoryActionLink to={session.source === 'user_uploaded' ? uploadHandoffPath(session, 'report') : session.projectId ? `/reports?project=${session.projectId}` : quickWorkspacePath(session)} onClick={() => setSessionMenuOpen(null)}>
-                            Report Draft
-                          </HistoryActionLink>
                           {session.source === 'user_uploaded' && (
                             <button
                               type="button"
@@ -993,12 +997,12 @@ export function AnalysisWorkspaceHome() {
                   </div>
                 </div>
               ))}
-              {recentSessions.length === 0 && (
+              {recentSessions.length === 0 && !catalogError && !catalogLoading && (
                 <div className="p-4">
                   <EmptyStateCard
                     type="not_executed"
                     title={userUploadMode ? "No Local Evidence Sessions" : "No Quick Sessions"}
-                    description={userUploadMode ? "No user_uploaded evidence sessions yet." : "No quick analysis sessions yet."}
+                    description={userUploadMode ? "No local uploaded evidence sessions yet." : "No quick sessions yet."}
                   />
                 </div>
               )}
@@ -1027,10 +1031,6 @@ export function AnalysisNew() {
     const next = new URLSearchParams(searchParams);
     next.set('technique', technique);
     setSearchParams(next, { replace: false });
-    if (pendingFile) {
-      const session = createAnalysisSession(technique, pendingFile);
-      navigate(quickWorkspacePath(session));
-    }
   };
 
   const startRecent = (fileName: string, fallbackTechnique: AnalysisTechnique) => {
@@ -1047,7 +1047,7 @@ export function AnalysisNew() {
               <ArrowLeft size={13} /> Back to Analysis Workspace
             </Link>
             <h1 className="mt-3 text-2xl font-bold tracking-tight text-text-main">New Analysis — Choose Technique</h1>
-            <p className="mt-1 text-sm text-text-muted">Choose technique to start. No project required. You can attach later.</p>
+            <p className="mt-1 text-sm text-text-muted">{import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server' ? 'Choose a technique and an authorized project to import real source bytes.' : 'Choose a technique for local Demo analysis.'}</p>
             {selectedTechnique && (
               <p className="mt-2 inline-flex rounded-full border border-primary/20 bg-primary/5 px-3 py-1 text-xs font-bold uppercase text-primary">
                 Technique selected: {techniqueLabel(selectedTechnique)}
@@ -1057,7 +1057,7 @@ export function AnalysisNew() {
 
           {pendingFile && !selectedTechnique && (
             <Card className="rounded-lg border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-              Technique is required before processing <span className="font-bold">{pendingFile}</span>.
+              Select the actual file bytes for <span className="font-bold">{pendingFile}</span>. A filename alone cannot be analyzed.
             </Card>
           )}
 
@@ -1083,10 +1083,13 @@ export function AnalysisNew() {
           <Card className="rounded-lg bg-white p-4">
             <div className="mb-3 flex items-center gap-2">
               <Clock size={15} className="text-primary" />
-              <h2 className="text-sm font-bold text-text-main">Recent files</h2>
+              <h2 className="text-sm font-bold text-text-main">{import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server' ? 'Recent local sessions' : 'Demo sample files'}</h2>
             </div>
             <div className="flex flex-wrap gap-2">
-              {recentFiles.map((file) => (
+              {import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server' && (getAnalysisSessions().length
+                ? getAnalysisSessions().slice(0, 6).map(session => <Link className="text-primary text-xs" key={session.analysisId} to={quickWorkspacePath(session)}>{session.fileName} (local session)</Link>)
+                : <p className="text-xs text-text-muted">No local sessions in this account and organization.</p>)}
+              {(import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server' ? [] : recentFiles).map((file) => (
                 <button
                   key={file.name}
                   type="button"
@@ -1685,7 +1688,7 @@ function slugifyProjectName(name: string) {
     .replace(/^-+|-+$/g, '') || 'analysis-project';
 }
 
-function AttachProjectPanel({ session, setSession }: { session: AnalysisSession; setSession: React.Dispatch<React.SetStateAction<AnalysisSession | null>> }) {
+function AttachProjectPanel({ session, onAction }: { session: AnalysisSession; onAction: (operation: () => unknown, message: string) => Promise<void> }) {
   const [projectId, setProjectId] = React.useState(session.projectId || '');
   const [projectName, setProjectName] = React.useState('');
   const [sampleSystem, setSampleSystem] = React.useState('');
@@ -1711,21 +1714,21 @@ function AttachProjectPanel({ session, setSession }: { session: AnalysisSession;
 
   const attachSelected = () => {
     if (!selectedProject) return;
-    const saved = updateSessionProject(session.analysisId, selectedProject.id, selectedProject.name);
-    if (saved) {
-      setSession(saved);
-      setAttachedProject({ id: selectedProject.id, name: selectedProject.name });
-    }
+    void onAction(() => {
+      const saved = updateSessionProject(session.analysisId, selectedProject.id, selectedProject.name);
+      if (saved) setAttachedProject({ id: selectedProject.id, name: selectedProject.name });
+      return saved;
+    }, 'Demo local session project association saved.');
   };
 
   const createProject = () => {
     const name = projectName || `${session.fileName} project`;
     const id = slugifyProjectName(name);
-    const saved = updateSessionProject(session.analysisId, id, name);
-    if (saved) {
-      setSession(saved);
-      setAttachedProject({ id, name });
-    }
+    void onAction(() => {
+      const saved = updateSessionProject(session.analysisId, id, name);
+      if (saved) setAttachedProject({ id, name });
+      return saved;
+    }, 'Demo local project label saved; no server Project was created.');
   };
 
   return (
@@ -1733,6 +1736,7 @@ function AttachProjectPanel({ session, setSession }: { session: AnalysisSession;
       <div className="space-y-4">
         <Card className="rounded-lg bg-white p-4">
           <h2 className="text-lg font-bold text-text-main">Attach this analysis to a project</h2>
+          <p className="text-xs text-text-muted">Demo attachment changes this local session's project association. It does not create or move server Projects or scientific records.</p>
           <div className="mt-3 grid gap-2 text-xs md:grid-cols-5">
             <div className="rounded border border-border bg-slate-50 p-2">
               <p className="text-text-muted">Current project</p>
@@ -2014,16 +2018,90 @@ function VersionHistoryPanel({ session, setSession }: { session: AnalysisSession
 
 export function AnalysisSessionPage() {
   const { analysisId } = useParams<{ analysisId: string }>();
-  const session = getAnalysisSession(analysisId);
-
-  if (session) {
-    return <Navigate to={quickWorkspacePath(session)} replace />;
-  }
-
-  return <Navigate to={`/workspace/xrd?mode=quick&sessionId=${encodeURIComponent(analysisId ?? 'ANL-QUICK')}`} replace />;
+  const location = useLocation();
+  const context = useProjectContext();
+  const { user } = useAuth();
+  const [searchParams] = useSearchParams();
+  const namespace = catalogNamespace(user?.userId, context?.organization.activeOrganizationId);
+  const scope = `${namespace}:${analysisId}`;
+  const [revision, refresh] = React.useState(0);
+  const [notice, setNotice] = React.useState('');
+  const [error, setError] = React.useState('');
+  const loaded = React.useMemo(() => {
+    try {
+      if (namespace === 'unavailable') throw new Error('Verified local session ownership is not ready. Select an authorized organization and retry.');
+      return { session: getAnalysisSession(analysisId), error: '' };
+    }
+    catch (reason) { return { session: null, error: reason instanceof Error ? reason.message : 'Local session catalog unavailable' }; }
+  }, [scope, revision]);
+  const session = loaded.session;
+  const runId = searchParams.get('canonicalRun') || searchParams.get('run') || searchParams.get('runId') || undefined;
+  const runQuery = runId ? `?canonicalRun=${encodeURIComponent(runId)}` : '';
+  const pending = React.useRef(false);
+  const [busy, setBusy] = React.useState(false);
+  const action = location.pathname.split('/').pop();
+  const server = import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server';
+  const perform = async (operation: () => unknown | Promise<unknown>, message: string) => {
+    if (pending.current) return;
+    pending.current = true; setBusy(true);
+    setError(''); setNotice('');
+    try {
+      if (recordNamespace() !== namespace || !getAnalysisSession(analysisId)) throw new Error('Local session is no longer available in this account and organization.');
+      const outcome = await operation();
+      if (outcome === null || outcome === false) throw new Error('Action target is unavailable; no save or restore was acknowledged.');
+      if (recordNamespace() !== namespace) throw new Error('Account or organization changed during this action.');
+      refresh(value => value + 1); setNotice(message);
+    } catch (reason) { setError(actionErrorMessage(reason)); }
+    finally { pending.current = false; setBusy(false); }
+  };
+  React.useEffect(() => { setNotice(''); setError(''); }, [scope, action]);
+  if (loaded.error) return <DashboardLayout><Card className="m-6 p-5"><p role="alert">{loaded.error}</p><button onClick={() => refresh(value => value + 1)}>Retry local catalog</button></Card></DashboardLayout>;
+  if (!session) return <DashboardLayout><Card className="m-6 p-5"><h1>Local session unavailable</h1><p>No session in this account and organization matches this identifier.</p><Link to="/analysis">Return to analysis catalog</Link></Card></DashboardLayout>;
+  if (!['save', 'attach', 'export', 'versions'].includes(action ?? '')) return <Navigate to={quickWorkspacePath(session, runId)} replace />;
+  return <DashboardLayout><div className="p-6 space-y-4 h-full overflow-y-auto">
+    <h1 className="text-xl font-bold">{session.fileName} — {action}</h1>
+    <p className="text-sm">Local presentation session {session.analysisId}. Session saves and versions do not save, overwrite or delete canonical Dataset/Run/Result records.</p>
+    <nav className="flex gap-4 text-primary"><Link to={quickWorkspacePath(session, runId)}>Open Workspace</Link>{['save', 'attach', 'export', 'versions'].map(item => <Link key={item} to={`/analysis/session/${session.analysisId}/${item}${runQuery}`}>{item}</Link>)}</nav>
+    {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
+    {busy && <p role="status">Action in progress…</p>}
+    <fieldset disabled={busy} className="space-y-4">
+    {action === 'save' && <Card className="p-5 space-y-3"><h2>Save local session</h2>
+      <button onClick={() => void perform(() => saveCurrentAnalysisVersion(session.analysisId), 'Local session version saved.')}>Save current session</button>{' '}
+      <button onClick={() => void perform(() => saveCurrentAnalysisVersion(session.analysisId, 'Saved as local presentation version'), 'New local session version saved.')}>Save as new version</button>{' '}
+      <button onClick={() => void perform(() => saveAnalysisSession({ ...session, status: 'draft' }), 'Local draft saved.')}>Preserve as draft</button>
+    </Card>}
+    {action === 'attach' && (server ? <Card className="p-5 space-y-3"><h2>Attach local session to source project</h2>
+      <p>The server dataset already belongs to its authorized project. This action records that association on this local session; it does not move the dataset or create independent EvidenceObjects.</p>
+      <button onClick={() => void perform(async () => {
+        if (!session.uploadedRunId) throw new Error('No server dataset is linked to this local session. Import the actual source into an authorized project first.');
+        const dataset = await getAuthorizedServerDataset(session.uploadedRunId);
+        const project = context?.projects.find(item => item.id === dataset.projectId);
+        if (!project) throw new Error('The source project is unavailable in the current authorized catalog.');
+        if (recordNamespace() !== namespace) throw new Error('Account or organization changed during attachment.');
+        return updateSessionProject(session.analysisId, project.id, project.title);
+      }, 'Local session linked to its authorized source project.')}>Attach to source project</button>
+    </Card> : <AttachProjectPanel session={session} onAction={perform} />)}
+    {action === 'export' && <Card className="p-5 space-y-3"><h2>{server ? 'Authoritative source and Result CSV' : 'Demo session CSV'}</h2>
+      <p>{server ? `Exports recover the authorized source and ${runId ? `selected Run ${runId}` : 'latest saved Result'}. No processing is rerun.` : 'Demo exports may contain intentionally seeded scientific examples.'}</p>
+      {(['raw', 'features', 'summary'] as const).map(kind => <button className="mr-4" key={kind} onClick={() => void perform(() => downloadQuickSessionCsv(session, kind, runId), `${kind} CSV download requested.`)}>{kind} CSV</button>)}
+    </Card>}
+    {action === 'versions' && <Card className="p-5"><h2>Local presentation versions</h2><p>Restoring a version changes local presentation fields only. Historical canonical Results remain unchanged.</p>
+      {!session.versions.length && <p>No local versions saved.</p>}
+      {session.versions.map(version => <div className="border-t py-3" key={version.versionId}><p>{version.versionLabel} · {version.timestamp} · {version.note}</p>
+        <button onClick={() => void perform(() => restoreAnalysisVersion(session.analysisId, version.versionId), 'Local presentation version restored; canonical science unchanged.')}>Restore local version</button>
+      </div>)}
+    </Card>}
+    </fieldset>
+  </div></DashboardLayout>;
 }
 
 export function ProjectEvidenceRegistry() {
+  const { projectId } = useParams<{ projectId: string }>();
+  return import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server'
+    ? <ServerProjectRecords projectId={projectId} evidence /> : <DemoProjectEvidenceRegistry />;
+}
+
+function DemoProjectEvidenceRegistry() {
   const { projectId } = useParams<{ projectId: string }>();
   const [entries, setEntries] = React.useState(() => getProjectEvidenceEntries(projectId));
   const sessions = getAnalysisSessions();
@@ -2052,6 +2130,7 @@ export function ProjectEvidenceRegistry() {
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-text-muted">Project</p>
+              <p className="text-xs text-text-muted">Demo / browser-local evidence. Seeded examples may be shown; these records are not User server authority.</p>
               <h1 className="mt-1 text-2xl font-bold tracking-tight text-text-main">{projectName}</h1>
             </div>
             <Link to="/analysis" className="inline-flex h-9 items-center gap-2 rounded-md border border-border bg-white px-3 text-xs font-bold text-text-main hover:bg-surface-hover">

@@ -70,7 +70,6 @@ export default function SettingsPage() {
   // Connect X7E Enterprise Hook
   const {
     gmailConnected,
-    connectGmail,
     disconnectGmail,
     uploadToDrive,
     scanGmail,
@@ -84,11 +83,11 @@ export default function SettingsPage() {
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
   // Synchronize Google Profile email dynamically via OAuth token if connected
-  const isGoogleAuthenticated = user?.provider === 'google';
-  const isCloudConnected = isGoogleAuthenticated || gmailConnected;
+  const isGoogleAuthenticated = false; // Google login is not a connected Drive/Gmail account.
+  const isCloudConnected = gmailConnected;
 
   const profileName = user?.name || currentSession?.userName || 'Scientific Researcher';
-  const profileEmail = (isGoogleAuthenticated ? user?.email : null) || (gmailConnected ? connectedEmail : null) || currentSession?.userEmail || 'Not Connected';
+  const profileEmail = user?.email || (gmailConnected ? connectedEmail : null) || 'Not Connected';
   const profileOrg = user?.organization || currentSession?.organization || 'Independent Research / Affiliated Institution';
 
   // Synchronize Google Profile details dynamically to the session context if active
@@ -240,13 +239,14 @@ Payload details: ${firstEmail?.body || 'No description'}`;
                 <Link2 size={32} className="text-text-muted mb-3" />
                 <h3 className="text-sm font-semibold text-text-main">No Connected Cloud Accounts</h3>
                 <p className="text-xs text-text-muted mt-1 mb-4 max-w-sm">
-                  Connect to your cloud account to sync active sessions, export research records, and run scientific workflows.
+                  Drive and Gmail connections require a separate secure authorization adapter. DIFARYX login does not connect these services.
                 </p>
                 <button
-                  onClick={connectGmail}
+                  disabled
+                  aria-disabled="true"
                   className="inline-flex h-8 items-center rounded-md bg-blue-600 px-4 text-xs font-bold text-white hover:bg-blue-700 shadow-sm transition-colors"
                 >
-                  Connect Cloud Account (OAuth)
+                  Drive / Gmail authorization unavailable
                 </button>
               </div>
             ) : (

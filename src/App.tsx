@@ -2,7 +2,7 @@ import { lazy, Suspense, type ReactElement } from "react";
 import { BrowserRouter as Router, Routes, Route } from "react-router-dom";
 import { SpeedInsights } from "@vercel/speed-insights/react";
 
-import { AuthProvider } from "./contexts/AuthContext";
+import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { ProtectedRoute } from "./components/auth/ProtectedRoute";
 import { XrdWorkflowRuntimeProvider } from "./context/XrdWorkflowRuntimeContext";
 
@@ -85,7 +85,17 @@ function PageLoadingIndicator({ message }: { message: string }) {
 
 import { resolveRuntimeConfig } from "./config/runtimeConfig";
 import { ConfigurationErrorScreen } from "./components/ui/ConfigurationErrorScreen";
-import { OrganizationProvider } from "./contexts/OrganizationContext";
+import { OrganizationProvider, useOrganization } from "./contexts/OrganizationContext";
+import { ScientificRecordBoundary } from './components/workspace/ScientificRecordBoundary';
+import { ProjectContextProvider } from './contexts/ProjectContext';
+
+function AccountRecordRuntime({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  const { activeOrganizationId } = useOrganization();
+  const key = import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server'
+    ? `${user?.userId ?? 'signed-out'}:${activeOrganizationId ?? 'no-org'}` : 'demo';
+  return <ProjectContextProvider key={key}><XrdWorkflowRuntimeProvider><ScientificRecordBoundary key={key}>{children}</ScientificRecordBoundary></XrdWorkflowRuntimeProvider></ProjectContextProvider>;
+}
 
 function App() {
   const { error } = resolveRuntimeConfig();
@@ -97,7 +107,7 @@ function App() {
     <AuthProvider>
       <OrganizationProvider>
         <Router>
-        <XrdWorkflowRuntimeProvider>
+        <AccountRecordRuntime>
           <Suspense fallback={null}>
             <Routes>
               <Route path="/" element={<Landing />} />
@@ -219,7 +229,7 @@ function App() {
               />
             </Routes>
           </Suspense>
-        </XrdWorkflowRuntimeProvider>
+        </AccountRecordRuntime>
       </Router>
       </OrganizationProvider>
     </AuthProvider>
