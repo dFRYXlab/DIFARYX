@@ -1,7 +1,11 @@
+import { getRecordStorage } from '../utils/recordNamespace';
 export type Technique = 'XRD' | 'XPS' | 'FTIR' | 'Raman' | 'Unknown';
 
-import { identifyMaterialFeatures } from '../hooks/useX7UniversalHook';
-import { safeGetItem, safeSetRuns } from '../utils/localStorageSafe';
+import { safeSetRuns } from '../utils/localStorageSafe';
+import { cacheCompleteUploadedRun, cachedUploadedRuns, evictCanonicalReadCache, type CanonicalResultReference } from './canonicalScientificCache';
+import { clearLastUploadedContext, readLastUploadedContext } from '../utils/uploadedContextStore';
+import { getCanonicalDatasetRecord, saveCanonicalDatasetRecord, listAllCanonicalDatasetRecords } from '../utils/indexedDbStorage';
+import { computeSha256FromBlob, computeSha256FromArrayBuffer } from '../utils/cryptoSha256';
 // Note: safeSetRuns signature is (key, runs, maxRuns?, maxEvictions?)
 
 export type EvidenceQualityState =
@@ -25,6 +29,7 @@ export interface TechniqueFeature {
   intensity: number;
   relativeIntensity: number;
   prominence: number;
+  fwhm?: number;
   context: string;
 }
 
@@ -47,6 +52,11 @@ export interface UploadedLockedContext {
 }
 
 export interface UploadedSignalRun {
+  parserExecution?: { origin: 'local' | 'backend' | 'local_fallback'; message: string };
+  projectId?: string;
+  canonicalResult?: CanonicalResultReference;
+  featureCount?: number;
+  parameterSnapshot?: Record<string, unknown>;
   id: string;
   sourceType: 'uploaded';
   fileName: string;
@@ -60,6 +70,429 @@ export interface UploadedSignalRun {
   claimBoundary: string[];
   lockedContext: UploadedLockedContext;
   createdAt: string;
+  datasetSha256?: string | null;
+}
+
+export type ContentIdentityStatus =
+  | 'VERIFIED_SOURCE_BYTES'
+  | 'SOURCE_BYTES_UNAVAILABLE';
+
+export type DatasetFidelity =
+  | 'FULL_RESOLUTION'
+  | 'LEGACY_COMPACTED';
+
+export type DatasetAvailability =
+  | 'AVAILABLE'
+  | 'RAW_UNAVAILABLE';
+
+export const PARSER_CONTRACT_VERSION = 'DATA-R1B-v1';
+
+export interface CanonicalDatasetRecord {
+  readonly canonicalResult?: CanonicalResultReference;
+  readonly datasetInstanceId: string;
+  readonly contentSha256: string | null;
+  readonly contentIdentityStatus: ContentIdentityStatus;
+  readonly fidelity: DatasetFidelity;
+  readonly availability: DatasetAvailability;
+  readonly parserContractVersion: string;
+  readonly fileName: string;
+  readonly byteLength: number;
+  readonly technique: Technique;
+  readonly sourceBytesRetained: boolean;
+  readonly originalSourceBlob?: Blob | ArrayBuffer | null;
+  readonly rawPoints: ReadonlyArray<UploadedSignalPoint> | null;
+  readonly projectId: string | null;
+  readonly sampleId: string | null;
+  readonly sampleName: string | null;
+  readonly lockedContext: UploadedLockedContext;
+  readonly extractedFeatures: TechniqueFeature[];
+  readonly evidenceQuality: EvidenceQuality;
+  readonly claimBoundary: string[];
+  readonly processingLog?: string[];
+  readonly parameterSnapshot?: Record<string, unknown>;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface IngestCanonicalDatasetInput {
+  readonly fileName: string;
+  readonly technique: Technique;
+  readonly file?: File | Blob;
+  readonly arrayBuffer?: ArrayBuffer;
+  readonly textContent?: string;
+  readonly rawPoints?: UploadedSignalPoint[];
+  readonly sampleId?: string | null;
+  readonly sampleName?: string | null;
+  readonly projectId?: string | null;
+  readonly lockedContext?: Partial<UploadedLockedContext>;
+}
+
+export interface IngestCanonicalDatasetResult {
+  readonly ok: boolean;
+  readonly record?: CanonicalDatasetRecord;
+  readonly error?: string;
+}
+
+export interface UpdateDatasetDerivedStateInput {
+  readonly datasetInstanceId: string;
+  readonly extractedFeatures?: TechniqueFeature[];
+  readonly evidenceQuality?: EvidenceQuality;
+  readonly processingLog?: string[];
+  readonly parameterSnapshot?: Record<string, unknown>;
+  readonly sampleName?: string | null;
+  readonly projectId?: string | null;
+}
+
+/**
+ * Updates derived state (extractedFeatures, evidenceQuality, processingLog, parameterSnapshot, sampleName, projectId)
+ * for a canonical dataset record in IndexedDB.
+ * 
+ * INVARIANT: Strictly prohibited from mutating originalSourceBlob, contentSha256,
+ * contentIdentityStatus, or canonical rawPoints coordinates.
+ */
+export async function updateUploadedDatasetDerivedState(
+  input: UpdateDatasetDerivedStateInput
+): Promise<boolean> {
+  try {
+    const existing = await getCanonicalDatasetRecord(input.datasetInstanceId);
+    if (!existing) {
+      return false;
+    }
+
+    const updated: CanonicalDatasetRecord = {
+      ...existing,
+      ...(input.extractedFeatures && { extractedFeatures: input.extractedFeatures }),
+      ...(input.evidenceQuality && { evidenceQuality: input.evidenceQuality }),
+      ...(input.processingLog && { processingLog: input.processingLog }),
+      ...(input.parameterSnapshot && { parameterSnapshot: input.parameterSnapshot }),
+      ...(input.sampleName !== undefined && { sampleName: input.sampleName }),
+      ...(input.projectId !== undefined && { projectId: input.projectId }),
+      // Strictly immutable empirical fields:
+      datasetInstanceId: existing.datasetInstanceId,
+      originalSourceBlob: existing.originalSourceBlob,
+      contentSha256: existing.contentSha256,
+      contentIdentityStatus: existing.contentIdentityStatus,
+      rawPoints: existing.rawPoints,
+      parserContractVersion: existing.parserContractVersion,
+      fidelity: existing.fidelity,
+      sourceBytesRetained: existing.sourceBytesRetained,
+      createdAt: existing.createdAt,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const { ok } = await saveCanonicalDatasetRecord(updated);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Canonical IndexedDB persistence API — DATA-R1B contract
+// ---------------------------------------------------------------------------
+
+/**
+ * Key for the localStorage secondary index (metadata-only, no coordinate arrays).
+ * Canonical scientific coordinates live in IndexedDB only.
+ */
+export const DATASET_INDEX_KEY = 'difaryx.uploadedSignalIndex.v1';
+
+/**
+ * Metadata-only index entry stored in localStorage under DATASET_INDEX_KEY.
+ * Never contains rawPoints, originalSourceBlob, or any coordinate arrays.
+ */
+export interface DatasetIndexEntry {
+  readonly datasetInstanceId: string;
+  readonly fileName: string;
+  readonly technique: Technique;
+  readonly fidelity: DatasetFidelity;
+  readonly availability: DatasetAvailability;
+  readonly contentIdentityStatus: ContentIdentityStatus;
+  readonly projectId: string | null;
+  readonly sampleId: string | null;
+  readonly createdAt: string;
+}
+
+/** Read the dataset index from localStorage. Returns [] if unavailable or corrupt. */
+export function readDatasetIndex(): DatasetIndexEntry[] {
+  try {
+    const raw = typeof window !== 'undefined'
+      ? getRecordStorage().getItem(DATASET_INDEX_KEY)
+      : null;
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed as DatasetIndexEntry[];
+  } catch {
+    return [];
+  }
+}
+
+/** Write the dataset index to localStorage. */
+function writeDatasetIndex(entries: DatasetIndexEntry[]): void {
+  try {
+    if (typeof window === 'undefined') return;
+    getRecordStorage().setItem(DATASET_INDEX_KEY, JSON.stringify(entries));
+  } catch {
+    // localStorage full or unavailable — index write is best-effort
+  }
+}
+
+/** Upsert a single entry into the localStorage dataset index. */
+function upsertDatasetIndexEntry(entry: DatasetIndexEntry): void {
+  const existing = readDatasetIndex();
+  const next = [
+    entry,
+    ...existing.filter((e) => e.datasetInstanceId !== entry.datasetInstanceId),
+  ].slice(0, 50); // cap secondary index size
+  writeDatasetIndex(next);
+}
+
+/**
+ * Canonical ingest API — DATA-R1B-2.
+ *
+ * Guarantees:
+ * 1. If exact source bytes (File | Blob | ArrayBuffer) are provided, SHA-256 is computed
+ *    over those bytes → contentIdentityStatus: 'VERIFIED_SOURCE_BYTES'.
+ * 2. If only rawPoints or text are provided → contentIdentityStatus: 'SOURCE_BYTES_UNAVAILABLE',
+ *    contentSha256: null.  NO fabricated hash.
+ * 3. IndexedDB transaction must COMMIT before localStorage index is updated.
+ * 4. Returns { ok: false, error } on any IDB failure.  localStorage index is NOT updated on failure.
+ */
+export async function persistCanonicalUploadedDataset(
+  input: IngestCanonicalDatasetInput & {
+    readonly run: UploadedSignalRun;
+    readonly rawPoints?: UploadedSignalPoint[];
+  }
+): Promise<IngestCanonicalDatasetResult> {
+  try {
+    const now = new Date().toISOString();
+    const run = input.run;
+
+    // --- Determine content identity ---
+    let contentSha256: string | null = null;
+    let contentIdentityStatus: ContentIdentityStatus = 'SOURCE_BYTES_UNAVAILABLE';
+    let byteLength = 0;
+    let originalSourceBlob: Blob | ArrayBuffer | null = null;
+    let sourceBytesRetained = false;
+
+    if (input.file) {
+      try {
+        const ab = await (input.file as File | Blob).arrayBuffer();
+        contentSha256 = await computeSha256FromArrayBuffer(ab);
+        contentIdentityStatus = 'VERIFIED_SOURCE_BYTES';
+        byteLength = ab.byteLength;
+        originalSourceBlob = input.file;
+        sourceBytesRetained = true;
+      } catch {
+        // Byte access failed — fall back to SOURCE_BYTES_UNAVAILABLE
+        contentIdentityStatus = 'SOURCE_BYTES_UNAVAILABLE';
+        contentSha256 = null;
+      }
+    } else if (input.arrayBuffer) {
+      try {
+        contentSha256 = await computeSha256FromArrayBuffer(input.arrayBuffer);
+        contentIdentityStatus = 'VERIFIED_SOURCE_BYTES';
+        byteLength = input.arrayBuffer.byteLength;
+        originalSourceBlob = input.arrayBuffer;
+        sourceBytesRetained = true;
+      } catch {
+        contentIdentityStatus = 'SOURCE_BYTES_UNAVAILABLE';
+        contentSha256 = null;
+      }
+    }
+
+    // --- Build rawPoints: prefer explicit pre-binning rawPoints, fall back to run.points ---
+    const canonicalRawPoints: ReadonlyArray<UploadedSignalPoint> | null =
+      input.rawPoints && input.rawPoints.length > 0
+        ? input.rawPoints
+        : run.points.length > 0
+          ? run.points
+          : null;
+
+    // --- Build CanonicalDatasetRecord ---
+    const record: CanonicalDatasetRecord = {
+      datasetInstanceId: run.id,
+      contentSha256,
+      contentIdentityStatus,
+      fidelity: 'FULL_RESOLUTION',
+      availability: 'AVAILABLE',
+      parserContractVersion: PARSER_CONTRACT_VERSION,
+      fileName: run.fileName,
+      byteLength,
+      technique: run.technique,
+      sourceBytesRetained,
+      originalSourceBlob: originalSourceBlob ?? null,
+      rawPoints: canonicalRawPoints,
+      projectId: input.projectId ?? null,
+      sampleId: input.sampleId ?? null,
+      sampleName: input.sampleName ?? (run.sampleIdentity || null),
+      lockedContext: {
+        sampleIdentity: run.lockedContext.sampleIdentity,
+        technique: run.technique,
+        sourceDataset: run.fileName,
+        xAxisLabel: run.xAxisLabel,
+        yAxisLabel: run.yAxisLabel,
+        referenceScope: run.lockedContext.referenceScope,
+        claimBoundary: run.claimBoundary[0] ?? '',
+        confirmedAt: run.createdAt,
+        ...(input.lockedContext ?? {}),
+      },
+      extractedFeatures: run.extractedFeatures,
+      evidenceQuality: run.evidenceQuality,
+      claimBoundary: run.claimBoundary,
+      createdAt: run.createdAt,
+      updatedAt: now,
+    };
+
+    // --- Commit to IndexedDB first ---
+    const idbResult = await saveCanonicalDatasetRecord(record);
+    if (!idbResult.ok) {
+      return { ok: false, record: undefined, error: idbResult.error ?? 'IndexedDB commit failed.' };
+    }
+
+    // --- Only update localStorage index after IDB success ---
+    const indexEntry: DatasetIndexEntry = {
+      datasetInstanceId: record.datasetInstanceId,
+      fileName: record.fileName,
+      technique: record.technique,
+      fidelity: record.fidelity,
+      availability: record.availability,
+      contentIdentityStatus: record.contentIdentityStatus,
+      projectId: record.projectId,
+      sampleId: record.sampleId,
+      createdAt: record.createdAt,
+    };
+    upsertDatasetIndexEntry(indexEntry);
+
+    return { ok: true, record };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unknown error during canonical ingest.',
+    };
+  }
+}
+
+/**
+ * Idempotent legacy migration — DATA-R1B-2.
+ *
+ * Reads existing UploadedSignalRun records from localStorage and commits
+ * them to IndexedDB tagged as LEGACY_COMPACTED + SOURCE_BYTES_UNAVAILABLE.
+ *
+ * Invariants:
+ * - Preserves existing run.id as datasetInstanceId.
+ * - Never generates a fabricated SHA-256.
+ * - Reads back from IDB to verify commit before marking migrated.
+ * - Leaves legacy localStorage records intact on failure.
+ */
+export async function migrateLegacyCompactedRunsToIdb(): Promise<{
+  migrated: number;
+  skipped: number;
+  failed: number;
+}> {
+  const result = { migrated: 0, skipped: 0, failed: 0 };
+  let runs: UploadedSignalRun[];
+  try {
+    runs = readUploadedSignalRuns();
+  } catch {
+    return result;
+  }
+
+  for (const run of runs) {
+    try {
+      // Idempotency: skip if already in IDB
+      const existing = await getCanonicalDatasetRecord(run.id);
+      if (existing) {
+        result.skipped += 1;
+        continue;
+      }
+
+      const now = new Date().toISOString();
+      const record: CanonicalDatasetRecord = {
+        datasetInstanceId: run.id,
+        contentSha256: null,                              // Zero synthetic hashing
+        contentIdentityStatus: 'SOURCE_BYTES_UNAVAILABLE',
+        fidelity: 'LEGACY_COMPACTED',
+        availability: 'AVAILABLE',
+        parserContractVersion: PARSER_CONTRACT_VERSION,
+        fileName: run.fileName,
+        byteLength: 0,
+        technique: run.technique,
+        sourceBytesRetained: false,
+        originalSourceBlob: null,
+        rawPoints: run.points.length > 0 ? [...run.points] : null,
+        projectId: null,
+        sampleId: null,
+        sampleName: run.sampleIdentity || null,
+        lockedContext: run.lockedContext,
+        extractedFeatures: run.extractedFeatures,
+        evidenceQuality: run.evidenceQuality,
+        claimBoundary: run.claimBoundary,
+        createdAt: run.createdAt,
+        updatedAt: now,
+      };
+
+      const idbResult = await saveCanonicalDatasetRecord(record);
+      if (!idbResult.ok) {
+        result.failed += 1;
+        continue;
+      }
+
+      // Read-back verification
+      const readBack = await getCanonicalDatasetRecord(run.id);
+      if (!readBack || readBack.datasetInstanceId !== run.id) {
+        result.failed += 1;
+        continue;
+      }
+
+      // Update localStorage index only after read-back confirms IDB commit
+      upsertDatasetIndexEntry({
+        datasetInstanceId: record.datasetInstanceId,
+        fileName: record.fileName,
+        technique: record.technique,
+        fidelity: record.fidelity,
+        availability: record.availability,
+        contentIdentityStatus: record.contentIdentityStatus,
+        projectId: record.projectId,
+        sampleId: record.sampleId,
+        createdAt: record.createdAt,
+      });
+
+      result.migrated += 1;
+    } catch {
+      result.failed += 1;
+      // Legacy localStorage source is NOT touched on failure
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Rebuilds the localStorage dataset index from IndexedDB records.
+ * Used to restore the index if localStorage was wiped.
+ * Does NOT alter dataset instance IDs.
+ */
+export async function rebuildDatasetIndexFromIdb(): Promise<number> {
+  try {
+    const allRecords = await listAllCanonicalDatasetRecords();
+    const entries: DatasetIndexEntry[] = allRecords.map((record) => ({
+      datasetInstanceId: record.datasetInstanceId,
+      fileName: record.fileName,
+      technique: record.technique,
+      fidelity: record.fidelity,
+      availability: record.availability,
+      contentIdentityStatus: record.contentIdentityStatus,
+      projectId: record.projectId,
+      sampleId: record.sampleId,
+      createdAt: record.createdAt,
+    }));
+    writeDatasetIndex(entries);
+    return entries.length;
+  } catch {
+    return 0;
+  }
 }
 
 export interface UploadStorageStatus {
@@ -168,19 +601,15 @@ function getExtension(fileName: string) {
 
 function parseNumericToken(token: string): number | null {
   const cleaned = token.trim().replace(/^["']|["']$/g, '');
-  if (!cleaned) return null;
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(cleaned)) return null;
   const value = Number(cleaned);
   return Number.isFinite(value) ? value : null;
 }
 
 function tokenizeLine(line: string): string[] {
-  return line
-    .replace(/,/g, ' ')
-    .replace(/;/g, ' ')
-    .replace(/\t/g, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
+  // Delimited empty cells retain their positions; never shift a later column into Y.
+  if (/[,;\t]/.test(line)) return line.split(/[,;\t]/).map((cell) => cell.trim());
+  return line.trim().split(/\s+/);
 }
 
 export function inferTechniqueFromFileName(fileName: string): Technique {
@@ -289,52 +718,15 @@ export function checkTechniqueCompatibility(
   return { compatible: true };
 }
 
-function generateMockFtirFileContent(): string {
-  const points = [];
-  for (let x = 400; x <= 4000; x += 4) {
-    let y = 0.05;
-    y += 0.6 * Math.exp(-Math.pow((x - 585) / 40, 2));
-    y += 0.4 * Math.exp(-Math.pow((x - 410) / 30, 2));
-    y += 0.15 * Math.exp(-Math.pow((x - 3420) / 200, 2));
-    y += 0.08 * Math.exp(-Math.pow((x - 1625) / 45, 2));
-    const noise = Math.sin(x * 12.3) * 0.002 + Math.cos(x * 7.7) * 0.001;
-    y += noise;
-    points.push(`${x},${y.toFixed(4)}`);
-  }
-  return `Wavenumber (cm-1), Absorbance\n` + points.join('\n');
-}
-
-function generateMockRamanFileContent(): string {
-  const points = [];
-  for (let x = 200; x <= 1800; x += 2) {
-    let y = 15.0 + (x - 200) * 0.01;
-    y += 180 * Math.exp(-Math.pow((x - 688) / 15, 2));
-    y += 55 * Math.exp(-Math.pow((x - 565) / 18, 2));
-    y += 70 * Math.exp(-Math.pow((x - 480) / 12, 2));
-    y += 45 * Math.exp(-Math.pow((x - 335) / 20, 2));
-    y += 40 * Math.exp(-Math.pow((x - 1352) / 35, 2));
-    y += 50 * Math.exp(-Math.pow((x - 1585) / 25, 2));
-    if (x === 950) {
-      y += 850;
-    }
-    const noise = Math.sin(x * 5.5) * 0.5 + Math.cos(x * 13.1) * 0.3;
-    y += noise;
-    points.push(`${x},${y.toFixed(2)}`);
-  }
-  return `Raman Shift (cm-1), Intensity\n` + points.join('\n');
-}
-
 export function parseUploadedSignalText(fileName: string, text: string): ParsedUploadedSignal {
-  let fileText = text;
-  if (!text || text.trim().length < 10) {
-    if (fileName.includes('04_CoFe2O4_FTIR')) {
-      fileText = generateMockFtirFileContent();
-    } else if (fileName.includes('03_CoFe2O4_Raman')) {
-      fileText = generateMockRamanFileContent();
-    }
-  }
-
+  const fileText = text;
   const extension = getExtension(fileName);
+
+  if (text.includes('\uFFFD') || text.includes('\0')) {
+    return { ok: false, fileName, evidenceQuality: makeEvidenceQuality('unsupported_format', [
+      'Export a UTF-8 text file without binary content.',
+    ]), error: 'The source contains invalid text encoding or binary content.' };
+  }
 
   if (!SUPPORTED_UPLOAD_EXTENSIONS.includes(extension as typeof SUPPORTED_UPLOAD_EXTENSIONS[number])) {
     return {
@@ -353,8 +745,9 @@ export function parseUploadedSignalText(fileName: string, text: string): ParsedU
   let ignoredRows = 0;
   let rowsWithOneNumericColumn = 0;
   let numericColumnCount = 0;
+  let malformedRow: number | undefined;
 
-  fileText.split(/\r?\n/).forEach((rawLine) => {
+  fileText.split(/\r?\n/).forEach((rawLine, rowIndex) => {
 
     const line = rawLine.trim();
     if (!line) return;
@@ -363,9 +756,28 @@ export function parseUploadedSignalText(fileName: string, text: string): ParsedU
       return;
     }
 
-    const numericValues = tokenizeLine(line)
-      .map(parseNumericToken)
-      .filter((value): value is number => value !== null);
+    const tokens = tokenizeLine(line);
+    const values = tokens.map(parseNumericToken);
+    const hasNumeric = values.some((value) => value !== null);
+    if (tokens.some((token) => {
+      const cleaned = token.trim().replace(/^["']|["']$/g, '');
+      return /^[+-]?(?:nan|inf(?:inity)?)$/i.test(cleaned) ||
+        (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(cleaned) && !Number.isFinite(Number(cleaned)));
+    })) {
+      malformedRow ??= rowIndex + 1;
+      return;
+    }
+    if (!hasNumeric && numericRows > 0) {
+      malformedRow ??= rowIndex + 1;
+      return;
+    }
+    if (hasNumeric && values.some((value) => value === null)) {
+      // Text headers before the data are allowed. Mixed/missing cells in data are not.
+      malformedRow ??= rowIndex + 1;
+      ignoredRows += 1;
+      return;
+    }
+    const numericValues = values.filter((value): value is number => value !== null);
 
     numericColumnCount = Math.max(numericColumnCount, numericValues.length);
 
@@ -381,6 +793,14 @@ export function parseUploadedSignalText(fileName: string, text: string): ParsedU
     ignoredRows += 1;
   });
 
+  if (malformedRow !== undefined || (points.length > 0 && rowsWithOneNumericColumn > 0)) {
+    return { ok: false, fileName, evidenceQuality: makeEvidenceQuality('needs_mapping', [
+      'Numeric rows must contain complete numeric columns. No values were shifted or substituted.',
+    ]), error: malformedRow !== undefined
+      ? `Malformed numeric row ${malformedRow}. Check missing or nonnumeric cells.`
+      : 'Inconsistent numeric row shape: an X/Y pair is missing.' };
+  }
+
   if (points.length === 0 && rowsWithOneNumericColumn > 0) {
     return {
       ok: false,
@@ -392,14 +812,14 @@ export function parseUploadedSignalText(fileName: string, text: string): ParsedU
     };
   }
 
-  if (points.length === 0) {
+  if (points.length < 10) {
     return {
       ok: false,
       fileName,
       evidenceQuality: makeEvidenceQuality('insufficient_numeric_data', [
-        'No rows with at least two numeric columns were detected.',
+        'Insufficient valid data points after parsing. At least 10 valid coordinate pairs required.',
       ]),
-      error: 'No usable numeric signal rows were detected.',
+      error: `Insufficient valid data points after parsing: ${points.length}. At least 10 required.`,
     };
   }
 
@@ -634,6 +1054,7 @@ export function createUploadedSignalRun(input: {
   yAxisLabel: string;
   referenceScope?: string;
   points: UploadedSignalPoint[];
+  datasetSha256?: string | null;
 }): UploadedSignalRun {
   const createdAt = new Date().toISOString();
   
@@ -706,6 +1127,7 @@ export function createUploadedSignalRun(input: {
       confirmedAt: createdAt,
     },
     createdAt,
+    datasetSha256: input.datasetSha256 ?? null,
   };
 }
 
@@ -729,17 +1151,27 @@ function compactUploadedSignalRunForStorage(run: UploadedSignalRun): UploadedSig
   return {
     ...run,
     points: compactSignalPoints(run.points),
-    extractedFeatures: run.extractedFeatures.slice(0, 12),
+    // Metadata-only compatibility index. Complete evidence lives in IDB/server result,
+    // never in a presentation subset masquerading as scientific authority.
+    featureCount: run.featureCount ?? run.extractedFeatures.length,
+    extractedFeatures: [],
   };
 }
 
 export function readUploadedSignalRuns(): UploadedSignalRun[] {
-  const raw = safeGetItem<unknown[]>(UPLOADED_SIGNAL_RUNS_KEY, []);
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter(isUploadedSignalRun)
-    .map(compactUploadedSignalRunForStorage)
-    .slice(0, MAX_PERSISTED_RUNS);
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server') return cachedUploadedRuns();
+  let raw: unknown;
+  try {
+    const serialized = getRecordStorage().getItem(UPLOADED_SIGNAL_RUNS_KEY);
+    raw = serialized === null ? [] : JSON.parse(serialized);
+    if (!Array.isArray(raw) || !raw.every(isUploadedSignalRun)) throw new Error('Invalid uploaded catalog');
+  } catch {
+    throw new Error('Uploaded dataset catalog is unavailable or corrupt. Existing records were not replaced.');
+  }
+  const stored = raw
+    .map(compactUploadedSignalRunForStorage);
+  const complete = cachedUploadedRuns();
+  return [...complete, ...stored.filter((run) => !complete.some((item) => item.id === run.id))];
 }
 
 export function getUploadedSignalStorageStatus(): UploadStorageStatus {
@@ -753,7 +1185,7 @@ export function getUploadedSignalStorageStatus(): UploadStorageStatus {
   }
 
   try {
-    const raw = window.localStorage.getItem(UPLOADED_SIGNAL_RUNS_KEY);
+    const raw = getRecordStorage().getItem(UPLOADED_SIGNAL_RUNS_KEY);
     if (!raw) {
       return {
         available: true,
@@ -792,10 +1224,29 @@ export function getUploadedSignalStorageStatus(): UploadStorageStatus {
   }
 }
 
+/**
+ * LEGACY_ONLY — DATA-R1B-2
+ *
+ * Writes a compacted UploadedSignalRun to the localStorage legacy store
+ * (difaryx.uploadedSignalRuns.v1) for backward-compatibility with the
+ * pre-DATA-R1B runtime.
+ *
+ * This function MUST NOT be used as canonical scientific persistence.
+ * Canonical persistence requires `persistCanonicalUploadedDataset(...)`,
+ * which commits to IndexedDB and confirms the IDB transaction before
+ * updating the localStorage secondary index.
+ *
+ * Allowed callers:
+ *   - Legacy migration shims only
+ *   - Tests that verify backward-compat behaviour
+ *
+ * @deprecated Use `persistCanonicalUploadedDataset` for all user uploads.
+ */
 export function saveUploadedSignalRun(run: UploadedSignalRun): boolean {
   if (typeof window === 'undefined' || !window.localStorage) return false;
 
   try {
+    cacheCompleteUploadedRun(run);
     const existing = readUploadedSignalRuns();
     const storedRun = compactUploadedSignalRunForStorage(run);
     const next = [storedRun, ...existing.filter((item) => item.id !== storedRun.id)];
@@ -814,6 +1265,13 @@ export function deleteUploadedSignalRun(runId: string): boolean {
     const next = existing.filter((run) => run.id !== runId);
     if (next.length === existing.length) return false;
     const { ok } = safeSetRuns(UPLOADED_SIGNAL_RUNS_KEY, next);
+    if (ok) {
+      evictCanonicalReadCache(runId);
+      const lastCtx = readLastUploadedContext();
+      if (lastCtx?.uploadedRunId === runId) {
+        clearLastUploadedContext();
+      }
+    }
     return ok;
   } catch {
     return false;
@@ -843,6 +1301,11 @@ export function updateUploadedRunProcessingResults(
       return false;
     }
 
+    // Server Results are immutable authority; only the acknowledged server-save path updates their cache.
+    if (existing[runIndex].canonicalResult) return false;
+    if (updates.extractedFeatures?.some(feature => feature.technique !== existing[runIndex].technique
+      || !Number.isFinite(feature.position) || !Number.isFinite(feature.intensity))) return false;
+
     const updatedRun: UploadedSignalRun = {
       ...existing[runIndex],
       ...(updates.extractedFeatures && { extractedFeatures: updates.extractedFeatures }),
@@ -859,7 +1322,9 @@ export function updateUploadedRunProcessingResults(
       ...existing.filter((item, idx) => idx !== runIndex),
     ];
 
-    const { ok } = safeSetRuns(UPLOADED_SIGNAL_RUNS_KEY, next);
+    // Updating a scientific record must never evict another record to make space.
+    const { ok } = safeSetRuns(UPLOADED_SIGNAL_RUNS_KEY, next, Number.MAX_SAFE_INTEGER, 0);
+    if (ok) cacheCompleteUploadedRun({ ...updatedRun, featureCount: updatedRun.extractedFeatures.length });
     return ok;
   } catch (error) {
     console.error('Failed to update uploaded run:', error);
@@ -871,40 +1336,6 @@ export function getUploadedRunById(runId: string): UploadedSignalRun | null {
   const runs = readUploadedSignalRuns();
   const run = runs.find((r) => r.id === runId) || null;
   if (!run) return null;
-
-  if (run.technique === 'FTIR' && typeof window !== 'undefined') {
-    const manualKey = `difaryx-manual-peaks:ftir:${run.id}`;
-    const stored = window.localStorage.getItem(manualKey);
-    if (stored) {
-      try {
-        const config = JSON.parse(stored);
-        if (config.isManual && Array.isArray(config.peaks)) {
-          const industryFilter = window.localStorage.getItem('difaryx_selected_industry_mode') || 'All';
-          const matched = identifyMaterialFeatures(
-            config.peaks.map((p: any) => ({ position: p.position, intensity: p.intensity })),
-            'FTIR',
-            industryFilter
-          );
-
-          run.extractedFeatures = config.peaks.map((p: any, idx: number) => {
-            const match = matched[idx];
-            const label = (match && match.assignment !== 'Unassigned') ? match.assignment : (p.label || 'Manual Peak');
-            return {
-              id: `ftir-manual-${idx}`,
-              technique: 'FTIR' as const,
-              label: `${label} (${match?.confidence ?? 100}%)`,
-              position: p.position,
-              intensity: p.intensity,
-              relativeIntensity: p.intensity,
-              context: label,
-            };
-          });
-        }
-      } catch (err) {
-        console.warn('Failed to parse manual peaks in getUploadedRunById:', err);
-      }
-    }
-  }
 
   return run;
 }

@@ -141,9 +141,9 @@ describe('canonical parameter registry', () => {
     const context = createCanonicalParameterContext('xps', {
       datasetId: 'xps-inactive',
       sourceFiles: [{ filename: 'xps.csv', sha256: 'd'.repeat(64) }],
-      values: { smoothingMethod: 'Savitzky-Golay' },
+      values: { chargeCorrectionMethod: 'Reference peak shift' },
     });
-    expect(getCanonicalParameter(context, 'smoothingMethod')).toMatchObject({
+    expect(getCanonicalParameter(context, 'chargeCorrectionMethod')).toMatchObject({
       active: false,
       stored: true,
       status: 'stored_but_not_active',
@@ -156,7 +156,7 @@ describe('canonical parameter registry', () => {
       datasetId: 'xps-survey',
       values: { regionSelection: 'Survey' },
     });
-    expect(getCanonicalParameter(survey, 'surveyPeakProminence')).toMatchObject({ active: true, status: 'active_and_applied' });
+    expect(getCanonicalParameter(survey, 'surveyPeakProminence')).toMatchObject({ active: false, status: 'stored_but_not_active' });
     expect(getCanonicalParameter(survey, 'referencePeak')).toMatchObject({ active: false, status: 'stored_but_not_active' });
     expect(getCanonicalParameter(survey, 'peakModel')).toMatchObject({ active: false, status: 'stored_but_not_active' });
 
@@ -214,7 +214,6 @@ describe('canonical parameter registry', () => {
     const surveyValues = { ...getCanonicalDefaultValues('xps'), regionSelection: 'Survey' };
     const surveyPlan = buildAgentProcessingPlan('xps', getWorkspaceParameterControls('xps', surveyValues), surveyValues);
     expect(surveyPlan.find((step) => step.id === 'detect')?.controls.map((control) => control.id)).toEqual([
-      'surveyPeakProminence',
       'surveyPeakMinDistance',
     ]);
     expect(surveyPlan.flatMap((step) => step.controls).some((control) => control.id === 'referencePeak')).toBe(false);

@@ -72,12 +72,13 @@ describe('API Client Request Boundaries & Headers', () => {
   });
 
   afterEach(() => {
+    tokenProvider.setDevelopmentBearer(null);
     vi.unstubAllEnvs();
     localStorage.clear();
   });
 
-  it('injects mock token based on logged-in user profile', async () => {
-    localStorage.setItem('demoProfile', JSON.stringify({ email: 'a1@test.com', name: 'User A1' }));
+  it('injects only an explicitly supplied ephemeral development bearer', async () => {
+    tokenProvider.setDevelopmentBearer('mock:firebase|sub-a1|a1@test.com');
     
     mockFetch.mockResolvedValueOnce({
       ok: true,
@@ -101,8 +102,15 @@ describe('API Client Request Boundaries & Headers', () => {
     );
   });
 
+  it('cannot derive server authentication from a demo profile, including development mode', async () => {
+    tokenProvider.setDevelopmentBearer(null);
+    localStorage.setItem('demoAuth', 'true');
+    localStorage.setItem('demoProfile', JSON.stringify({ email: 'a1@test.com', provider: 'google' }));
+    expect(await tokenProvider.getAccessToken()).toBeNull();
+  });
+
   it('attaches Active-Organization header for tenant-scoped calls only', async () => {
-    localStorage.setItem('demoProfile', JSON.stringify({ email: 'a1@test.com' }));
+    tokenProvider.setDevelopmentBearer('mock:firebase|sub-a1|a1@test.com');
     
     // 1. Bootstrap request (/me)
     mockFetch.mockResolvedValueOnce({
@@ -142,7 +150,7 @@ describe('API Client Request Boundaries & Headers', () => {
   });
 
   it('handles and parses structured JSON API errors correctly', async () => {
-    localStorage.setItem('demoProfile', JSON.stringify({ email: 'a1@test.com' }));
+    tokenProvider.setDevelopmentBearer('mock:firebase|sub-a1|a1@test.com');
     
     mockFetch.mockResolvedValueOnce({
       ok: false,

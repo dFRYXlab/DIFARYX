@@ -122,19 +122,19 @@ const XPS_PTS_DESC = [
 const XPS_PTS_ASC = [...XPS_PTS_DESC].reverse();
 
 test('maps x → bindingEnergy and y → intensity', () => {
-  const result = demoDatasetToXpsDataset(makeDataset(XPS_PTS_DESC));
+  const result = demoDatasetToXpsDataset(makeDataset(XPS_PTS_DESC, { technique: 'XPS', xLabel: 'Binding energy (eV)', yLabel: 'Counts (a.u.)' }));
   assert.deepEqual(result.signal.bindingEnergy, [965, 940, 925]);
   assert.deepEqual(result.signal.intensity, [1200, 5000, 1400]);
 });
 
 test('region is always "Survey"', () => {
-  const result = demoDatasetToXpsDataset(makeDataset(XPS_PTS_DESC));
+  const result = demoDatasetToXpsDataset(makeDataset(XPS_PTS_DESC, { technique: 'XPS', xLabel: 'Binding energy (eV)', yLabel: 'Counts (a.u.)' }));
   assert.equal(result.region, 'Survey');
 });
 
 // Q2: axis ordering guard — descending order preserved
 test('descending input: bindingEnergy stays high→low (XPS convention)', () => {
-  const result = demoDatasetToXpsDataset(makeDataset(XPS_PTS_DESC));
+  const result = demoDatasetToXpsDataset(makeDataset(XPS_PTS_DESC, { technique: 'XPS', xLabel: 'Binding energy (eV)', yLabel: 'Counts (a.u.)' }));
   const be = result.signal.bindingEnergy;
   assert.ok(
     be.every((v, i) => i === 0 || v <= be[i - 1]),
@@ -143,27 +143,27 @@ test('descending input: bindingEnergy stays high→low (XPS convention)', () => 
 });
 
 // Q2: axis ordering guard — ascending input is silently corrected
-test('ascending input: silently sorted to descending (XPS convention)', () => {
-  const result = demoDatasetToXpsDataset(makeDataset(XPS_PTS_ASC));
+test('ascending input: acquisition order preserved independently of display convention', () => {
+  const result = demoDatasetToXpsDataset(makeDataset(XPS_PTS_ASC, { technique: 'XPS', xLabel: 'Binding energy (eV)', yLabel: 'Counts (a.u.)' }));
   const be = result.signal.bindingEnergy;
   assert.ok(
-    be.every((v, i) => i === 0 || v <= be[i - 1]),
-    'ascending input must be corrected to descending',
+    be.every((v, i) => i === 0 || v >= be[i - 1]),
+    'ascending acquisition order must be preserved',
   );
   // Values should be identical after sorting
-  const sortedX = [...XPS_PTS_ASC].sort((a, b) => b.x - a.x).map((p) => p.x);
+  const sortedX = XPS_PTS_ASC.map((p) => p.x);
   assert.deepEqual(be, sortedX);
 });
 
 // Q1: empty dataPoints guard
 test('empty dataPoints → empty signal arrays', () => {
-  const result = demoDatasetToXpsDataset(makeDataset([]));
+  const result = demoDatasetToXpsDataset(makeDataset([], { technique: 'XPS', xLabel: 'Binding energy (eV)', yLabel: 'Counts (a.u.)' }));
   assert.deepEqual(result.signal.bindingEnergy, []);
   assert.deepEqual(result.signal.intensity, []);
 });
 
 test('peaks and matches are empty arrays', () => {
-  const result = demoDatasetToXpsDataset(makeDataset(XPS_PTS_DESC));
+  const result = demoDatasetToXpsDataset(makeDataset(XPS_PTS_DESC, { technique: 'XPS', xLabel: 'Binding energy (eV)', yLabel: 'Counts (a.u.)' }));
   assert.deepEqual(result.peaks, []);
   assert.deepEqual(result.matches, []);
 });
@@ -181,27 +181,27 @@ const FTIR_PTS = [
 ];
 
 test('maps x → wavenumber and y → absorbance', () => {
-  const result = demoDatasetToFtirDataset(makeDataset(FTIR_PTS));
+  const result = demoDatasetToFtirDataset(makeDataset(FTIR_PTS, { technique: 'FTIR', yLabel: 'Absorbance' }));
   assert.deepEqual(result.signal.wavenumber, [3400, 1630, 550]);
   assert.deepEqual(result.signal.absorbance, [0.45, 0.25, 0.30]);
 });
 
 test('baseline, bands, and matches are empty arrays', () => {
-  const result = demoDatasetToFtirDataset(makeDataset(FTIR_PTS));
+  const result = demoDatasetToFtirDataset(makeDataset(FTIR_PTS, { technique: 'FTIR', yLabel: 'Absorbance' }));
   assert.deepEqual(result.baseline, []);
   assert.deepEqual(result.bands, []);
   assert.deepEqual(result.matches, []);
 });
 
 test('preserves id and fileName', () => {
-  const result = demoDatasetToFtirDataset(makeDataset(FTIR_PTS));
+  const result = demoDatasetToFtirDataset(makeDataset(FTIR_PTS, { technique: 'FTIR', yLabel: 'Absorbance' }));
   assert.equal(result.id, 'ds-test');
   assert.equal(result.fileName, 'test.csv');
 });
 
 // Q1: empty dataPoints guard
 test('empty dataPoints → empty signal arrays', () => {
-  const result = demoDatasetToFtirDataset(makeDataset([]));
+  const result = demoDatasetToFtirDataset(makeDataset([], { technique: 'FTIR', yLabel: 'Absorbance' }));
   assert.deepEqual(result.signal.wavenumber, []);
   assert.deepEqual(result.signal.absorbance, []);
 });
