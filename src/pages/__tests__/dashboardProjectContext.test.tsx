@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import Dashboard from '../Dashboard';
+import { setRecordScope } from '../../utils/recordNamespace';
 import { ExperimentModal } from '../../components/workspace/ExperimentModal';
 import { ProjectContextStatus } from '../../components/workspace/ProjectContextStatus';
 const state = vi.hoisted(() => ({ context: null as any }));
@@ -13,11 +14,12 @@ const project = { id: 'project-a', title: 'Authorized research A', description: 
 function render(node: React.ReactNode) { return renderToStaticMarkup(<MemoryRouter>{node}</MemoryRouter>); }
 beforeEach(() => {
   vi.stubEnv('VITE_WORKSPACE_DATA_MODE', 'server'); localStorage.clear();
+  setRecordScope({ userId: 'user-a', organizationId: 'org-a' });
   state.context = { server: true, status: 'NO_PROJECTS', projects: [], selectedProject: null, selectedProjectId: null,
     error: null, scienceError: null, scienceLoading: false, datasets: [], selectProject: vi.fn(), switchOrganization: vi.fn(), retry: vi.fn(), retryScience: vi.fn(),
     organization: { activeOrganizationId: 'org-a', organizations: [{ id: 'org-a', displayName: 'Local A' }] } };
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { setRecordScope(null); vi.unstubAllEnvs(); });
 describe('Dashboard and modal use nullable authorized context', () => {
   it('closed ExperimentModal never dereferences a missing project', () => {
     expect(render(<ExperimentModal open={false} defaultProjectId="missing" onClose={() => {}} onCreated={() => {}} />)).toBe('');
@@ -44,6 +46,15 @@ describe('Dashboard and modal use nullable authorized context', () => {
     Object.assign(state.context, { status: 'PROJECT_SELECTED', projects: [project], selectedProject: project, selectedProjectId: project.id });
     const html = render(<ExperimentModal open defaultProjectId={project.id} onClose={() => {}} onCreated={() => {}} />);
     expect(html).toContain(project.title); expect(html).toContain('Experiment title');
+  });
+  it.each([null, { userId: 'user-a', organizationId: 'foreign-org' }])('missing/foreign record scope cannot open or write an experiment', scope => {
+    Object.assign(state.context, { status: 'PROJECT_SELECTED', projects: [project], selectedProject: project, selectedProjectId: project.id });
+    setRecordScope(scope);
+    const before = localStorage.length;
+    const html = render(<ExperimentModal open defaultProjectId={project.id} onClose={() => {}} onCreated={() => {}} />);
+    expect(html).toContain('Project required');
+    expect(html).not.toContain('Experiment title');
+    expect(localStorage.length).toBe(before);
   });
   it('result count requires a persisted result and respects the selected project', () => {
     Object.assign(state.context, { status: 'PROJECT_SELECTED', projects: [project], selectedProject: project, selectedProjectId: project.id,

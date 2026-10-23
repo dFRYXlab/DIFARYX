@@ -280,7 +280,14 @@ function OpenExperimentModal(props: ExperimentModalProps) {
   const selected = id ? (context?.server
     ? context.projects.find(project => project.id === id)
     : getProject(id)) : null;
-  if (!selected || (props.initialExperiment && props.initialExperiment.projectId!==id)
+  let ownershipReady = !usesServerScientificAuthority();
+  if (usesServerScientificAuthority() && context?.server && selected) {
+    try {
+      ownershipReady = scientificOrganizationId() === context.organization.activeOrganizationId
+        && (selected as ProjectResponse).organizationId === context.organization.activeOrganizationId;
+    } catch { /* Missing verified scope remains unavailable, never Demo authority. */ }
+  }
+  if (!ownershipReady || !selected || (props.initialExperiment && props.initialExperiment.projectId!==id)
     || (props.serverExperiment && (props.serverExperiment.projectId !== id || props.serverExperiment.organizationId !== scientificOrganizationId()))
     || (usesServerScientificAuthority() && (!context?.server || context.status !== 'PROJECT_SELECTED'))) return <div role="dialog" aria-modal="true" aria-label="Experiment project required" className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center">
     <div className="bg-white rounded-lg p-6 max-w-lg"><h2>Project required for this experiment</h2>
