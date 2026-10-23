@@ -1,8 +1,12 @@
+import { formatScientificTimestamp } from './scientificPresentation';
+
 export type DemoExportFormat = 'pdf' | 'docx' | 'csv' | 'txt' | 'png' | 'md';
 
 export type DemoExportSection = {
   heading: string;
   lines: Array<string | number | boolean | undefined | null>;
+  /** Display layout only. Original section lines and scientific records retain their values. */
+  table?: { headers: string[]; rows: string[][]; note?: string };
 };
 
 type DemoExportOptions = {
@@ -39,15 +43,21 @@ function downloadBlob(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 400);
 }
 
-function buildTextReport(options: DemoExportOptions) {
+export function buildTextReport(options: DemoExportOptions) {
   const body = options.sections
     .map((section) => {
       const lines = section.lines.filter((line) => line !== undefined && line !== null && String(line).trim() !== '');
-      return [`## ${section.heading}`, ...lines.map((line) => String(line))].join('\n');
+      const escape = (value: string) => value.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>');
+      return [`## ${section.heading}`, '', ...(section.table ? [
+        ...(section.table.note ? [section.table.note, ''] : []),
+        `| ${section.table.headers.map(escape).join(' | ')} |`,
+        `| ${section.table.headers.map(() => '---').join(' | ')} |`,
+        ...section.table.rows.map(row => `| ${row.map(escape).join(' | ')} |`),
+      ] : lines.flatMap(line => [String(line), '']))].join('\n');
     })
     .join('\n\n');
 
-  return `${options.title}\nDIFARYX Notebook Report\n${new Date().toLocaleString()}\n\n${body}\n`;
+  return `# ${options.title}\n\nDIFARYX report export\n\nGenerated ${formatScientificTimestamp(new Date().toISOString())}\n\n${body}\n`;
 }
 
 function buildCsv(options: DemoExportOptions) {
@@ -73,14 +83,161 @@ export async function exportDemoArtifact(format: DemoExportFormat, options: Demo
     return;
   }
 
+  if (format === 'docx') {
+    await exportDemoDocx(filenameBase, options.title, options.sections);
+    return;
+  }
+
   const content = format === 'csv' ? buildCsv(options) : buildTextReport(options);
   const blob = new Blob([content], { type: mimeByFormat[format] });
   downloadBlob(blob, `${filenameBase}.${format}`);
 }
 
+export async function buildDemoDocxBlob(title: string, sections: DemoExportSection[]): Promise<Blob> {
+  const {
+    Document,
+    Packer,
+    Paragraph,
+    TextRun,
+    HeadingLevel,
+    BorderStyle,
+    AlignmentType,
+    Table, TableRow, TableCell, WidthType,
+  } = await import('docx');
+
+  const children: Array<InstanceType<typeof Paragraph> | InstanceType<typeof Table>> = [];
+
+  children.push(
+    new Paragraph({
+      children: [
+        new TextRun({ text: 'DIFARYX', bold: true, size: 28, color: '1E40AF', font: 'Calibri' }),
+      ],
+      alignment: AlignmentType.LEFT,
+      spacing: { after: 40 },
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({ text: 'Scientific Workflow Intelligence', size: 18, color: '64748B', font: 'Calibri' }),
+      ],
+      alignment: AlignmentType.LEFT,
+      spacing: { after: 160 },
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({ text: title, bold: true, size: 30, color: '0F172A', font: 'Calibri' }),
+      ],
+      heading: HeadingLevel.TITLE,
+      spacing: { after: 60 },
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({ text: `Generated ${formatScientificTimestamp(new Date().toISOString())}`, size: 18, color: '475569', font: 'Calibri' }),
+      ],
+      spacing: { after: 180 },
+    }),
+  );
+
+  sections.forEach((section) => {
+    children.push(
+      new Paragraph({
+        children: [
+          new TextRun({ text: section.heading, bold: true, size: 22, color: '1E40AF', font: 'Calibri' }),
+        ],
+        heading: HeadingLevel.HEADING_1,
+        keepNext: true,
+        spacing: { before: 200, after: 80 },
+      }),
+    );
+
+    if (section.table) {
+      const table = section.table;
+      if (table.note) children.push(new Paragraph({ children: [new TextRun({ text: table.note, size: 20, font: 'Calibri' })], spacing: { after: 120 }, keepNext: true }));
+      const widths = table.headers.map((_, index) => Math.floor(9638 * (index === 0 ? 0.4 : 0.6 / (table.headers.length - 1))));
+      children.push(new Table({
+        width: { size: 9638, type: WidthType.DXA }, columnWidths: widths,
+        rows: [table.headers, ...table.rows].map((row, index) => new TableRow({ tableHeader: index === 0, cantSplit: true,
+          children: row.map((cell, column) => new TableCell({ width: { size: widths[column], type: WidthType.DXA },
+            margins: { top: 90, bottom: 90, left: 100, right: 100 },
+            shading: index === 0 ? { fill: 'EFF6FF' } : undefined,
+            children: [new Paragraph({ children: [new TextRun({ text: cell, bold: index === 0, size: 20, font: 'Calibri' })] })],
+          })),
+        })),
+      }));
+      return;
+    }
+
+    const validLines = section.lines.filter(
+      (line) => line !== undefined && line !== null && String(line).trim() !== '',
+    );
+
+    if (validLines.length === 0) {
+      children.push(
+        new Paragraph({
+          children: [new TextRun({ text: '—', size: 20, color: '94A3B8', font: 'Calibri' })],
+          spacing: { after: 60 },
+        }),
+      );
+    } else {
+      validLines.forEach((line) => {
+        children.push(
+          new Paragraph({
+            children: [new TextRun({ text: String(line), size: 22, font: 'Calibri' })],
+            spacing: { after: 80 }, widowControl: true,
+          }),
+        );
+      });
+    }
+  });
+
+  children.push(
+    new Paragraph({
+      spacing: { before: 280 },
+      border: { bottom: { style: BorderStyle.SINGLE, size: 1, color: 'CBD5E1' } },
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: 'Generated by DIFARYX — Scientific Workflow Intelligence',
+          italics: true,
+          size: 16,
+          color: '94A3B8',
+          font: 'Calibri',
+        }),
+      ],
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 120 },
+    }),
+  );
+
+  const doc = new Document({
+    styles: { default: { document: { run: { font: 'Calibri', size: 22 } } } },
+    sections: [{ properties: { page: { size: { width: 11906, height: 16838 }, margin: { top: 1134, bottom: 1134, left: 1134, right: 1134 } } }, children }],
+  });
+
+  return await Packer.toBlob(doc);
+}
+
+async function exportDemoDocx(filenameBase: string, title: string, sections: DemoExportSection[]): Promise<void> {
+  const blob = await buildDemoDocxBlob(title, sections);
+  downloadBlob(blob, `${filenameBase}.docx`);
+}
+
 async function exportDemoPdf(filenameBase: string, title: string, sections: DemoExportSection[]): Promise<void> {
+  const pdf = await buildDemoPdf(title, sections);
+  pdf.save(`${filenameBase}.pdf`);
+}
+
+export async function buildDemoPdf(title: string, sections: DemoExportSection[]) {
   const { jsPDF } = await import('jspdf');
   const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
+  const response = await fetch(`${import.meta.env.BASE_URL ?? '/'}fonts/Inter-variable.ttf`);
+  if (!response.ok) throw new Error('The report font could not be loaded. Retry the export.');
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  let font = '';
+  for (let offset = 0; offset < bytes.length; offset += 8192) font += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+  pdf.addFileToVFS('Inter.ttf', btoa(font));
+  pdf.addFont('Inter.ttf', 'Inter', 'normal');
+  pdf.addFont('Inter.ttf', 'Inter', 'bold');
   const margin = 18;
   const pageWidth = 210;
   const pageHeight = 297;
@@ -97,46 +254,71 @@ async function exportDemoPdf(filenameBase: string, title: string, sections: Demo
   pdf.setFillColor(15, 23, 42);
   pdf.rect(0, 0, pageWidth, 24, 'F');
   pdf.setTextColor(255, 255, 255);
-  pdf.setFont('helvetica', 'bold');
+  pdf.setFont('Inter', 'bold');
   pdf.setFontSize(15);
   pdf.text('DIFARYX', margin, 15);
-  pdf.setFont('helvetica', 'normal');
+  pdf.setFont('Inter', 'normal');
   pdf.setFontSize(8);
   pdf.text('Scientific Workflow Intelligence', pageWidth - margin, 15, { align: 'right' });
 
   y = 38;
   pdf.setTextColor(15, 23, 42);
-  pdf.setFont('helvetica', 'bold');
+  pdf.setFont('Inter', 'bold');
   pdf.setFontSize(17);
-  pdf.text(title, margin, y);
-  y += 7;
+  const titleLines = pdf.splitTextToSize(title, contentWidth);
+  pdf.text(titleLines, margin, y);
+  y += titleLines.length * 7;
   pdf.setTextColor(100, 116, 139);
-  pdf.setFont('helvetica', 'normal');
+  pdf.setFont('Inter', 'normal');
   pdf.setFontSize(8);
-  pdf.text(`Generated ${new Date().toLocaleString('en-GB')}`, margin, y);
+  pdf.text(`Generated ${formatScientificTimestamp(new Date().toISOString())}`, margin, y);
   y += 11;
 
   sections.forEach((section) => {
+    pdf.setFont('Inter', 'normal'); pdf.setFontSize(10);
     const lines = section.lines
       .filter((line) => line !== undefined && line !== null && String(line).trim() !== '')
       .flatMap((line) => pdf.splitTextToSize(String(line), contentWidth - 4));
-    addPageIfNeeded(12 + lines.length * 4.4);
+    addPageIfNeeded(18);
 
     pdf.setFillColor(239, 246, 255);
     pdf.rect(margin, y - 4.5, contentWidth, 7, 'F');
     pdf.setTextColor(30, 64, 175);
-    pdf.setFont('helvetica', 'bold');
+    pdf.setFont('Inter', 'bold');
     pdf.setFontSize(10);
     pdf.text(section.heading, margin + 3, y);
     y += 7;
 
     pdf.setTextColor(51, 65, 85);
-    pdf.setFont('helvetica', 'normal');
-    pdf.setFontSize(9);
+    pdf.setFont('Inter', 'normal');
+    pdf.setFontSize(10);
+    if (section.table) {
+      const table = section.table;
+      const widths = table.headers.map((_, index) => contentWidth * (index === 0 ? 0.4 : 0.6 / (table.headers.length - 1)));
+      if (table.note) {
+        const noteLines = pdf.splitTextToSize(table.note, contentWidth - 4);
+        noteLines.forEach((line: string) => { addPageIfNeeded(5); pdf.text(line, margin + 2, y); y += 5; });
+        y += 3;
+      }
+      const drawRow = (row: string[], header: boolean) => {
+        pdf.setFont('Inter', header ? 'bold' : 'normal'); pdf.setFontSize(9);
+        const cells = row.map((cell, index) => pdf.splitTextToSize(cell, widths[index] - 4) as string[]);
+        const height = Math.max(...cells.map(cell => cell.length)) * 4.5 + 4;
+        if (y + height > bottom) { pdf.addPage(); y = margin; if (!header) drawRow(table.headers, true); }
+        pdf.setFont('Inter', header ? 'bold' : 'normal');
+        if (header) { pdf.setFillColor(239, 246, 255); pdf.rect(margin, y - 3, contentWidth, height, 'F'); }
+        let x = margin;
+        cells.forEach((cell, index) => { pdf.text(cell, x + 2, y + 1); x += widths[index]; });
+        y += height; pdf.setDrawColor(203, 213, 225); pdf.line(margin, y - 3, margin + contentWidth, y - 3);
+      };
+      drawRow(table.headers, true); table.rows.forEach(row => drawRow(row, false));
+      y += 6;
+      return;
+    }
     lines.forEach((line) => {
-      addPageIfNeeded(4.4);
+      addPageIfNeeded(5);
       pdf.text(line, margin + 2, y);
-      y += 4.4;
+      y += 5;
     });
     y += 6;
   });
@@ -147,13 +329,13 @@ async function exportDemoPdf(filenameBase: string, title: string, sections: Demo
     pdf.setDrawColor(226, 232, 240);
     pdf.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
     pdf.setTextColor(148, 163, 184);
-    pdf.setFont('helvetica', 'normal');
+    pdf.setFont('Inter', 'normal');
     pdf.setFontSize(7);
     pdf.text('DIFARYX - Local report export', margin, pageHeight - 7);
     pdf.text(`${page} / ${pageCount}`, pageWidth - margin, pageHeight - 7, { align: 'right' });
   }
 
-  pdf.save(`${filenameBase}.pdf`);
+  return pdf;
 }
 
 function wrapText(

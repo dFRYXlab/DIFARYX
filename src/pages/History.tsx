@@ -8,8 +8,6 @@ import { ApprovalLedgerPanel } from '../components/runtime/ApprovalLedgerPanel';
 import { useAuth } from '../contexts/AuthContext';
 import { formatChemicalFormula } from '../utils';
 import {
-  claimStatusColorClass,
-  claimStatusLabel,
   demoProjectRegistry,
   getAllExperimentHistoryEvents,
   normalizeRegistryProjectId,
@@ -26,6 +24,24 @@ import { getApprovalLedgerEntries, type ApprovalLedgerEntry } from '../runtime/a
 import { deleteAnalysisSession, getAnalysisSessions, getStatusLabel, type AnalysisSession } from '../data/analysisSessions';
 import { deleteUploadedSignalRun } from '../data/uploadedSignalRuns';
 import { runWhenIdle } from '../utils/idle';
+import {
+  listCanonicalAgentInvestigations,
+  listLegacyAgentRunSummaries,
+  resolveAgentProjectLabel,
+} from '../data/agentInvestigationRepository';
+import { objectiveLabel as agentObjectiveLabel } from '../components/agent-demo/investigationModel';
+import { getDataset, getProcessingRuns, type ProcessingRun } from '../data/demoProjects';
+import { getNotebookEntry, getTechniqueRunNotebookEntryId } from '../data/workflowPipeline';
+
+export function filterProcessingHistory(runs: ProcessingRun[], filters: {
+  project: string; technique: string; dataset: string; eventType: string;
+}) {
+  return runs.filter(run => (!filters.project || run.projectId === filters.project)
+    && (!filters.technique || run.technique.toLowerCase() === filters.technique)
+    && (!filters.dataset || run.datasetId === filters.dataset)
+    && (!filters.eventType || filters.eventType === 'evidence_processed'))
+    .sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0) || a.id.localeCompare(b.id));
+}
 
 const EVENT_TYPES: ExperimentEventType[] = [
   'dataset_loaded',
@@ -78,15 +94,36 @@ export default function HistoryPage() {
   const projectFilter = normalizeRegistryProjectId(searchParams.get('project')) || '';
   const techniqueFilter = (searchParams.get('technique') || '') as TechniqueId | '';
   const eventTypeFilter = (searchParams.get('eventType') || '') as ExperimentEventType | '';
+  const datasetFilter = searchParams.get('dataset') || '';
+  const localCatalog = React.useMemo(() => {
+    try { return { runs: showUserHistory ? [] : getProcessingRuns(undefined, { strict: true }), error: false }; }
+    catch { return { runs: [] as ProcessingRun[], error: true }; }
+  }, [showUserHistory]);
+  const localRuns = localCatalog.runs;
+  const processingRuns = React.useMemo(() => filterProcessingHistory(localRuns, {
+    project: projectFilter, technique: techniqueFilter, dataset: datasetFilter, eventType: eventTypeFilter,
+  }), [localRuns, projectFilter, techniqueFilter, datasetFilter, eventTypeFilter]);
 
   const events = React.useMemo<DemoExperimentHistoryEvent[]>(() => {
     if (showUserHistory) return [];
+    // Sample events have no exact dataset or processing-record identity.
+    if (datasetFilter) return [];
     let next = getAllExperimentHistoryEvents();
     if (projectFilter) next = next.filter((event) => event.projectId === projectFilter);
     if (techniqueFilter) next = next.filter((event) => event.techniqueId === techniqueFilter);
     if (eventTypeFilter) next = next.filter((event) => event.eventType === eventTypeFilter);
     return next;
-  }, [projectFilter, techniqueFilter, eventTypeFilter, showUserHistory]);
+  }, [projectFilter, techniqueFilter, eventTypeFilter, showUserHistory, datasetFilter]);
+  const canonicalAgentInvestigations = React.useMemo(() => (showUserHistory && import.meta.env.VITE_WORKSPACE_DATA_MODE !== 'server' ? [] : listCanonicalAgentInvestigations()).filter((record) =>
+    (!projectFilter || record.projectId === projectFilter)
+    && (!techniqueFilter || record.technique.toLowerCase() === techniqueFilter)
+    && (!datasetFilter || record.datasetId === datasetFilter)
+    && (!eventTypeFilter || eventTypeFilter === 'agent_run')
+  ), [projectFilter, techniqueFilter, eventTypeFilter, datasetFilter, showUserHistory]);
+  const legacyAgentSummaries = React.useMemo(() => listLegacyAgentRunSummaries().filter((record) =>
+    !showUserHistory && (!projectFilter || record.projectId === projectFilter)
+    && !techniqueFilter && !datasetFilter && (!eventTypeFilter || eventTypeFilter === 'agent_run')
+  ), [projectFilter, techniqueFilter, datasetFilter, eventTypeFilter, showUserHistory]);
 
   const [userLedgerEntryCount, setUserLedgerEntryCount] = React.useState(0);
   const [userUploadedSessions, setUserUploadedSessions] = React.useState<AnalysisSession[]>([]);
@@ -139,12 +176,12 @@ export default function HistoryPage() {
       <div className="h-full overflow-y-auto p-6">
         <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">DIFARYX records</p>
-            <h1 className="mt-1 text-2xl font-bold tracking-tight">Experiment History</h1>
+            <p className="text-xs font-semibold text-text-muted">DIFARYX records</p>
+            <h1 className="mt-1 text-2xl font-bold tracking-tight">Experiment history</h1>
             <p className="mt-1 text-sm text-text-muted">
               {showUserHistory
                 ? 'User Workspace history shows uploaded and connected evidence activity only.'
-                : 'Registry-backed event history for datasets, parameters, evidence processing, validation gaps, notebook memory, and report drafts.'}
+                : 'Saved Demo processing runs and investigations are local to this browser. The preloaded sample timeline and local approval previews are separate; they do not establish scientific execution or validation.'}
             </p>
             {user?.provider === 'google' && user.email && (
               <p className="mt-1 text-xs text-text-muted">Signed in as <span className="font-semibold text-text-main">{user.email}</span></p>
@@ -152,7 +189,7 @@ export default function HistoryPage() {
           </div>
           <div className="flex flex-wrap gap-2">
             <span className="rounded-full border border-primary/20 bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
-              {showUserHistory ? userUploadedSessions.length + userLedgerEntryCount : events.length} visible events
+              {showUserHistory ? userUploadedSessions.length + userLedgerEntryCount : processingRuns.length + canonicalAgentInvestigations.length} saved records
             </span>
             <span className="rounded-full border border-border bg-surface px-3 py-1 text-xs font-semibold text-text-muted">
               {showUserHistory ? 'User Workspace' : `${demoProjectRegistry.length} projects`}
@@ -172,7 +209,7 @@ export default function HistoryPage() {
         {!showUserHistory && (
         <Card className="mb-5 p-4">
           <div className="flex flex-wrap items-center gap-3">
-            <span className="text-xs font-semibold uppercase tracking-wider text-text-muted">Filters</span>
+            <span className="text-xs font-semibold text-text-muted">Filters</span>
             <select
               aria-label="Project"
               value={projectFilter}
@@ -183,6 +220,14 @@ export default function HistoryPage() {
               {demoProjectRegistry.map((project) => (
                 <option key={project.id} value={project.id}>{project.title}</option>
               ))}
+            </select>
+            <select aria-label="Dataset" value={datasetFilter} onChange={event => updateFilter('dataset', event.target.value)}
+              className="h-9 max-w-xs rounded-md border border-border bg-background px-3 text-xs font-semibold text-text-main">
+              <option value="">Dataset: All</option>
+              {Array.from(new Set(localRuns.filter(run => (!projectFilter || run.projectId === projectFilter)
+                && (!techniqueFilter || run.technique.toLowerCase() === techniqueFilter)).map(run => run.datasetId))).map(id =>
+                <option key={id} value={id}>{getDataset(id)?.fileName ?? id}</option>)}
+              {datasetFilter && !localRuns.some(run => run.datasetId === datasetFilter) && <option value={datasetFilter}>{datasetFilter} (unavailable)</option>}
             </select>
             <select
               aria-label="Technique"
@@ -206,10 +251,10 @@ export default function HistoryPage() {
                 <option key={type} value={type}>{eventLabel(type)}</option>
               ))}
             </select>
-            {(projectFilter || techniqueFilter || eventTypeFilter) && (
+            {(projectFilter || techniqueFilter || eventTypeFilter || datasetFilter) && (
               <button
                 type="button"
-                onClick={() => setSearchParams(new URLSearchParams(), { replace: false })}
+                onClick={() => setSearchParams(new URLSearchParams({ mode: 'demo' }), { replace: false })}
                 className="h-9 rounded-md border border-border bg-background px-3 text-xs font-semibold text-text-muted hover:bg-surface-hover"
               >
                 Clear filters
@@ -225,17 +270,42 @@ export default function HistoryPage() {
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">Selected project</p>
                 <h2 className="mt-1 text-lg font-bold text-text-main">{formatChemicalFormula(selectedProject.title)}</h2>
-                <p className="mt-1 text-sm text-text-muted">{selectedProject.evidenceSummary}</p>
+                <p className="mt-1 text-sm text-text-muted">Preloaded project context. The sample summary is not a result of a saved investigation.</p>
               </div>
               <div className="text-right text-xs">
-                <p className={`font-bold ${claimStatusColorClass(selectedProject.claimStatus)}`}>
-                  {claimStatusLabel(selectedProject.claimStatus)}
-                </p>
-                <p className="mt-1 text-text-muted">Readiness {selectedProject.reportReadiness}%</p>
+                <p className="text-text-muted">Demo sample context</p>
               </div>
             </div>
           </Card>
         )}
+
+        {!showUserHistory && <Card className="mb-5 overflow-hidden bg-white">
+          <div className="border-b border-border bg-slate-50 px-4 py-3">
+            <h2 className="text-sm font-semibold">Saved processing results</h2>
+            <p className="mt-1 text-xs text-slate-700">Actual browser-local ProcessingRuns, newest first. Saving a run does not create a notebook entry or validate its science.</p>
+          </div>
+          {localCatalog.error ? <p role="alert" className="p-4 text-sm text-amber-900">Saved processing history could not be read. Browser storage may be unavailable or contain an invalid catalog. Existing records were not replaced. Reload to retry.</p>
+            : processingRuns.length === 0 && <p className="p-4 text-sm text-slate-700">No saved processing results match these filters in this browser. Preloaded sample activities below are not saved results.</p>}
+          {processingRuns.map(run => {
+            const dataset = getDataset(run.datasetId);
+            const available = dataset?.projectId === run.projectId && dataset.technique === run.technique;
+            const entry = getNotebookEntry(getTechniqueRunNotebookEntryId(run.id));
+            const eligibleEntry = entry?.projectId === run.projectId && entry.processingResultId === run.id ? entry : null;
+            const query = new URLSearchParams({ mode: 'demo', project: run.projectId, dataset: run.datasetId, run: run.id });
+            if (eligibleEntry) { query.set('entry', eligibleEntry.id); query.set('template', eligibleEntry.templateMode); }
+            return <article key={run.id} className="space-y-2 border-b border-border px-4 py-3 last:border-b-0">
+              <h3 className="break-words text-sm font-semibold">{run.technique} · {dataset?.fileName ?? run.datasetId}</h3>
+              <p className="break-words text-xs text-slate-700">Project: {run.projectId} · Dataset: {run.datasetId} · Run: {run.id}</p>
+              <p className="text-xs text-slate-700">{Number.isFinite(Date.parse(run.timestamp)) ? new Date(run.timestamp).toLocaleString() : 'Processing time unavailable'} · {run.detectedFeatures.length} recorded features · Scientific validation not established</p>
+              {available ? <div className="flex flex-wrap gap-3 text-sm">
+                <Link className="text-primary underline" to={`/workspace/${run.technique.toLowerCase()}?${query}`}>Open exact result</Link>
+                <Link className="text-primary underline" to={`/notebook?${query}`}>{eligibleEntry ? 'Open linked notebook' : 'Inspect notebook eligibility'}</Link>
+                {eligibleEntry && <Link className="text-primary underline" to={`/reports?${query}`}>Open report preview</Link>}
+                {!eligibleEntry && <span className="text-slate-700">Report requires a matching notebook entry.</span>}
+              </div> : <p className="text-sm text-amber-800">Source dataset unavailable or mismatched. Exact reopen is unavailable; the saved run has not been replaced.</p>}
+            </article>;
+          })}
+        </Card>}
 
         {showUserHistory && userLedgerEntryCount === 0 && userUploadedSessions.length === 0 && (
           <EmptyStateCard
@@ -307,18 +377,60 @@ export default function HistoryPage() {
           </Card>
         )}
 
-        <div className="mb-5">
+        {(canonicalAgentInvestigations.length > 0 || legacyAgentSummaries.length > 0) && (
+          <Card className="mb-5 overflow-hidden bg-white">
+            <div className="border-b border-border bg-slate-50 px-4 py-3">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-text-muted">Agent investigations</p>
+              <p className="mt-1 text-xs text-text-muted">Saved canonical investigations reopen without rerunning scientific tools.</p>
+            </div>
+            {canonicalAgentInvestigations.map((record) => (
+              <div key={record.investigationId} className="grid gap-3 border-b border-border px-4 py-3 text-sm md:grid-cols-[minmax(0,1fr)_minmax(220px,0.8fr)_auto] md:items-center">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Bot size={14} className="text-primary" />
+                    <strong className="truncate text-text-main">{resolveAgentProjectLabel(record.projectId, record.projectLabel)} · {record.sampleIdentity}</strong>
+                    <span className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">BOUNDED</span>
+                  </div>
+                  <p className="mt-1 truncate text-xs text-text-muted">{record.sourceLabel} · {record.datasetId}</p>
+                </div>
+                <div className="text-xs text-text-muted">
+                  <p className="font-semibold text-text-main">{agentObjectiveLabel(record.objective)}</p>
+                  <p className="mt-1">Saved {new Date(record.savedAt).toLocaleString()}</p>
+                </div>
+                <Link to={record.sourceInvestigationRoute} className="inline-flex h-8 items-center gap-1 rounded-md border border-primary bg-primary/10 px-3 text-xs font-semibold text-primary hover:bg-primary/20">
+                  Reopen investigation <ArrowRight size={12} />
+                </Link>
+              </div>
+            ))}
+            {legacyAgentSummaries.length > 0 && (
+              <div className="bg-slate-50/60 px-4 py-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-text-muted">Legacy summary records</p>
+                <p className="mt-1 text-xs text-text-muted">These records do not contain a canonical AgentRunSession and cannot reconstruct the Linked Investigation Map.</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {legacyAgentSummaries.slice(0, 8).map((record) => (
+                    <Link key={record.runId} to={`/notebook?project=${encodeURIComponent(record.projectId)}&mode=demo&run=${encodeURIComponent(record.runId)}`} className="inline-flex items-center gap-1 rounded border border-border bg-white px-2 py-1 text-[10px] font-semibold text-text-muted hover:bg-surface-hover">
+                      <History size={11} /> Open legacy summary {record.runId}
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
+          </Card>
+        )}
+
+        {!techniqueFilter && !datasetFilter && !eventTypeFilter && <div className="mb-5">
           <ApprovalLedgerPanel
             projectId={!showUserHistory ? projectFilter || undefined : undefined}
             sourceModes={showUserHistory ? USER_HISTORY_SOURCE_MODES : undefined}
             description={showUserHistory ? 'User Workspace preview trail for uploaded or read-only connected evidence. Demo-preloaded entries are hidden by default.' : undefined}
             limit={6}
           />
-        </div>
+        </div>}
 
         {!showUserHistory && (
-        <Card className="overflow-hidden">
-          <div className="grid grid-cols-[1.3fr_1fr_0.7fr_0.8fr_0.8fr_1fr_0.9fr] gap-3 border-b border-border bg-surface-hover/40 px-5 py-3 text-xs font-semibold uppercase tracking-wider text-text-muted">
+        <Card className="overflow-x-auto">
+          <div className="border-b border-border px-5 py-3"><h2 className="text-sm font-semibold">Preloaded sample timeline</h2><p className="mt-1 text-xs text-slate-700">{events.length} illustrative sample events. Relative times are sample labels, not execution timestamps. Links open project context, not exact saved results.</p></div>
+          <div className="grid min-w-[960px] grid-cols-[1.3fr_1fr_0.7fr_0.8fr_0.8fr_1fr_0.9fr] gap-3 border-b border-border bg-surface-hover/40 px-5 py-3 text-xs font-semibold text-text-muted">
             <div>Event</div>
             <div>Project</div>
             <div>Technique</div>
@@ -330,7 +442,7 @@ export default function HistoryPage() {
           {events.map((event) => (
             <div
               key={event.id}
-              className="grid grid-cols-[1.3fr_1fr_0.7fr_0.8fr_0.8fr_1fr_0.9fr] gap-3 border-b border-border px-5 py-3 text-sm last:border-b-0"
+              className="grid min-w-[960px] grid-cols-[1.3fr_1fr_0.7fr_0.8fr_0.8fr_1fr_0.9fr] gap-3 border-b border-border px-5 py-3 text-sm last:border-b-0"
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-2 font-semibold text-text-main">
@@ -357,13 +469,13 @@ export default function HistoryPage() {
                   to={`/workspace/analysis?project=${event.projectId}&mode=demo`}
                   className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[10px] font-semibold text-text-main hover:bg-surface-hover"
                 >
-                  <FolderOpen size={12} /> Workspace
+                  <FolderOpen size={12} /> Project workspace
                 </Link>
                 <Link
                   to={`/demo/agent?project=${event.projectId}&mode=demo`}
                   className="inline-flex h-7 items-center gap-1 rounded-md border border-primary bg-primary/10 px-2 text-[10px] font-semibold text-primary hover:bg-primary/20"
                 >
-                  <Bot size={12} /> Agent
+                  <Bot size={12} /> Project agent
                 </Link>
               </div>
             </div>
