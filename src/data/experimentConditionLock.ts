@@ -1,4 +1,5 @@
-import { DEFAULT_PROJECT_ID, getLocalExperiments, type Technique } from './demoProjects';
+import { DEFAULT_PROJECT_ID, LOCAL_EXPERIMENTS_KEY, saveExperiment, type DemoExperiment, type Technique } from './demoProjects';
+import { recordNamespace, scopedRecordKey } from '../utils/recordNamespace';
 import {
   PARAMETER_SCHEMA_VERSION,
   lockCanonicalParameterContext,
@@ -102,7 +103,8 @@ export const PRIMARY_DEMO_CONDITION_LOCK: ExperimentConditionLock = {
 export const getPrimaryDemoConditionLock = (
   projectId?: string,
 ): ExperimentConditionLock | null => (
-  projectId === DEFAULT_PROJECT_ID ? PRIMARY_DEMO_CONDITION_LOCK : null
+  import.meta.env.VITE_WORKSPACE_DATA_MODE !== 'server' && projectId === DEFAULT_PROJECT_ID
+    ? PRIMARY_DEMO_CONDITION_LOCK : null
 );
 
 const REQUIRED_MEASUREMENT_FIELDS: Array<keyof MeasurementConditions> = [
@@ -213,6 +215,7 @@ export const unlockExperimentConditions = (
   return {
     ...lock,
     userConfirmed: false,
+    lockedAt: undefined,
     completenessStatus: 'draft',
   };
 };
@@ -387,15 +390,60 @@ export const getConditionLockSectionLines = (
   ];
 };
 
+export type LocalConditionRecords =
+  | { status: 'missing'; experiments: DemoExperiment[] }
+  | { status: 'available'; experiments: DemoExperiment[] }
+  | { status: 'unavailable'; experiments: DemoExperiment[]; error: string };
+
+/** Read the existing local Experiment records without substituting corrupt state. */
+export function readLocalConditionRecords(projectId?: string): LocalConditionRecords {
+  try {
+    if (typeof localStorage === 'undefined') throw new Error('Browser storage is unavailable');
+    const raw = localStorage.getItem(scopedRecordKey(LOCAL_EXPERIMENTS_KEY));
+    if (raw === null) return { status: 'missing', experiments: [] };
+    const records: unknown = JSON.parse(raw);
+    if (!Array.isArray(records) || records.some(record => !record || typeof record.id !== 'string'
+      || typeof record.projectId !== 'string' || !Array.isArray(record.datasetIds)
+      || (record.conditionLock !== undefined && (!record.conditionLock || typeof record.conditionLock.userConfirmed !== 'boolean'
+        || ['synthesisConditions', 'measurementConditions', 'processingConditions', 'validationConditions'].some(group => {
+          const value = record.conditionLock[group];
+          return value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value));
+        }))))) {
+      throw new Error('Local experiment/condition records are corrupt');
+    }
+    return { status: 'available', experiments: records.filter(record => !projectId || record.projectId === projectId) };
+  } catch (error) {
+    return { status: 'unavailable', experiments: [], error: error instanceof Error ? error.message : 'Local condition records are unavailable' };
+  }
+}
+
+/** Persist through the existing local Experiment writer, then verify its acknowledgement. */
+export function saveLocalConditionExperiment(input: Omit<DemoExperiment, 'id'> & { id?: string }) {
+  const owner = recordNamespace();
+  const before = readLocalConditionRecords();
+  if (before.status === 'unavailable') throw new Error(before.error);
+  const saved = saveExperiment(input);
+  if (recordNamespace() !== owner) throw new Error('Condition save belongs to a previous account or organization');
+  const after = readLocalConditionRecords(input.projectId);
+  const record = after.experiments.find(item => item.id === saved.id);
+  if (after.status !== 'available' || JSON.stringify(record) !== JSON.stringify(saved)) {
+    throw new Error('The local condition record was not saved. No condition-save success was acknowledged.');
+  }
+  return saved;
+}
+
 export const getLatestExperimentConditionLock = (
   projectId?: string,
 ): ExperimentConditionLock | null => {
   if (typeof window === 'undefined') return getPrimaryDemoConditionLock(projectId);
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server' && !projectId) return null;
 
-  const experiments = getLocalExperiments(projectId);
+  const state = readLocalConditionRecords(projectId);
+  if (state.status === 'unavailable') return null;
+  const experiments = state.experiments;
   const lockedExperiment = [...experiments]
     .reverse()
-    .find((experiment) => experiment.conditionLock?.userConfirmed);
+    .find((experiment) => experiment.conditionLock);
 
   return lockedExperiment?.conditionLock ?? getPrimaryDemoConditionLock(projectId);
 };
@@ -405,13 +453,16 @@ export const getExperimentConditionLock = (
   experimentId?: string | null,
 ): ExperimentConditionLock | null => {
   if (typeof window === 'undefined') return getPrimaryDemoConditionLock(projectId);
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server' && !projectId) return null;
 
-  const experiments = getLocalExperiments(projectId);
+  const state = readLocalConditionRecords(projectId);
+  if (state.status === 'unavailable') return null;
+  const experiments = state.experiments;
   const experiment = experimentId
     ? experiments.find((item) => item.id === experimentId)
     : [...experiments].reverse().find((item) => item.conditionLock);
 
-  return experiment?.conditionLock ?? getPrimaryDemoConditionLock(projectId);
+  return experiment?.conditionLock ?? (experimentId ? null : getPrimaryDemoConditionLock(projectId));
 };
 
 export const getConditionAwareClaimBoundary = (
