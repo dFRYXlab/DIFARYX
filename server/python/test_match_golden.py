@@ -18,6 +18,9 @@ import sys
 import sqlite3
 from pathlib import Path
 
+import os
+os.environ["DIFARYX_TESTING"] = "1"
+
 # Add server/python directory to path
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:

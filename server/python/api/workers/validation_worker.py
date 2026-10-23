@@ -597,7 +597,7 @@ async def mark_failed_with_retry(
                 WHERE science.datasets.organization_id = CAST(:org_id AS uuid)
                   AND science.datasets.id = (SELECT dataset_id FROM updated)
                   AND dataset_status = CAST('validating' AS science.dataset_status)
-                RETURNING id
+                RETURNING science.datasets.id
             )
             SELECT 1
             FROM updated
@@ -1413,25 +1413,25 @@ class ValidationWorker:
                         reclaimed = await reclaim_stale_across_orgs(
                             session, self.worker_id, self.lease,
                         )
-                        await session.commit()
-                        if reclaimed:
-                            counters.reclaimed += 1
-                            logger.info(
-                                "reclaimed attempt=%s from_crashed_worker",
-                                str(reclaimed["id"]),
-                            )
                     else:
-                        # Single-org mode: reclaim and potentially process
                         reclaimed = await reclaim_stale(
                             session, self.org_id, self.user_id, self.worker_id, self.lease,
                         )
-                        await session.commit()
-                        if reclaimed:
-                            counters.reclaimed += 1
-                            logger.info(
-                                "reclaimed attempt=%s from_crashed_worker",
-                                str(reclaimed["id"]),
-                            )
+                    if reclaimed:
+                        # The polling loop processes queued work. Return this
+                        # fenced claim to that queue in the same transaction,
+                        # rather than strand it until its new lease expires.
+                        released = await release_claim(
+                            session, str(reclaimed.get("organization_id") or self.org_id),
+                            self.user_id, self.worker_id, str(reclaimed["id"]),
+                        )
+                        if not released:
+                            await session.rollback()
+                            return
+                    await session.commit()
+                    if reclaimed:
+                        counters.reclaimed += 1
+                        logger.info("requeued stale attempt=%s from_crashed_worker", str(reclaimed["id"]))
                 finally:
                     await session.close()
         except Exception:

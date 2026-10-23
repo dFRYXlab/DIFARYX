@@ -6,6 +6,7 @@ from typing import Optional, List
 
 
 class ProjectCreateRequest(BaseModel):
+    create_key: Optional[UUID] = Field(default=None, validation_alias="createKey")
     title: str = Field(..., min_length=1, max_length=200)
     description: Optional[str] = Field(default=None, max_length=1000)
 
@@ -49,6 +50,8 @@ class ProjectPatchRequest(BaseModel):
 
 class ProjectResponse(BaseModel):
     id: UUID = Field(..., serialization_alias="id")
+    organization_id: UUID = Field(..., serialization_alias="organizationId")
+    owner_user_id: UUID = Field(..., serialization_alias="ownerUserId")
     title: str = Field(..., serialization_alias="title")
     description: Optional[str] = Field(None, serialization_alias="description")
     status: str = Field("active", serialization_alias="status")

@@ -1,5 +1,6 @@
 import { resolveRuntimeConfig } from '../../config/runtimeConfig';
 import { tokenProvider } from './tokenProvider';
+import { getSessionCsrf, getSessionGeneration, restoreWebSession, invalidateWebSession } from './webSession';
 import type {
   CurrentUserResponse,
   OrganizationResponse,
@@ -71,6 +72,14 @@ export function validateProjectResponse(data: any): ProjectResponse {
 }
 
 export function validateProjectListResponse(data: any): PaginatedProjectsResponse {
+  // Current FastAPI pagination uses items. Normalize the transport envelope,
+  // retaining server ownership fields and never inventing a correlation ID.
+  if (data && Array.isArray(data.items) && (data.nextCursor === null || typeof data.nextCursor === 'string')
+      && typeof data.hasMore === 'boolean') {
+    const projects = data.items.map(validateProjectResponse);
+    return { projects, nextCursor: data.nextCursor,
+      ...(typeof data.requestId === 'string' ? { requestId: data.requestId } : {}) };
+  }
   if (
     !data ||
     typeof data !== 'object' ||
@@ -90,7 +99,7 @@ export function validateProjectListResponse(data: any): PaginatedProjectsRespons
 function getApiBaseUrl(): string {
   const { config, error } = resolveRuntimeConfig();
   if (error || !config || !config.apiBaseUrl) {
-    return 'http://localhost:8000';
+    throw new Error(error || 'API configuration is unavailable');
   }
   return config.apiBaseUrl;
 }
@@ -98,14 +107,15 @@ function getApiBaseUrl(): string {
 export async function makeRequest(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: any;
     signal?: AbortSignal;
     organizationId?: string;
+    responseType?: 'binary';
   } = {}
 ): Promise<any> {
   const baseUrl = getApiBaseUrl();
-  const url = `${baseUrl}${path}`;
+  const url = `${baseUrl === '/' ? '' : baseUrl}${path}`;
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -117,11 +127,8 @@ export async function makeRequest(
   } else {
     const mode = import.meta.env.VITE_WORKSPACE_DATA_MODE;
     if (mode === 'server') {
-      const authErr: ApiError = {
-        errorCode: 'AUTH_REQUIRED',
-        message: 'Authentication token is required',
-      };
-      throw authErr;
+      if (!await restoreWebSession()) throw { errorCode: 'AUTH_REQUIRED', message: 'DIFARYX sign-in is required' };
+      if (options.method && options.method !== 'GET') headers['X-CSRF-Token'] = getSessionCsrf()!;
     }
   }
 
@@ -131,15 +138,20 @@ export async function makeRequest(
 
   const fetchOptions: RequestInit = {
     method: options.method || 'GET',
+    credentials: 'include',
     headers,
     signal: options.signal,
   };
 
   if (options.body && options.method !== 'GET') {
-    fetchOptions.body = JSON.stringify(options.body);
+    if (options.body instanceof Blob) {
+      fetchOptions.body = options.body;
+      headers['Content-Type'] = options.body.type || 'application/octet-stream';
+    } else fetchOptions.body = JSON.stringify(options.body);
   }
 
   let res: Response;
+  const authGeneration = getSessionGeneration();
   try {
     res = await fetch(url, fetchOptions);
   } catch (err: any) {
@@ -152,6 +164,9 @@ export async function makeRequest(
     };
     throw networkErr;
   }
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server' && getSessionGeneration() !== authGeneration) {
+    throw { errorCode: 'AUTH_CONTEXT_CHANGED', message: 'Discarded response from a previous account/session' };
+  }
 
   if (res.status === 204) {
     return null;
@@ -160,7 +175,9 @@ export async function makeRequest(
   const contentType = res.headers.get('Content-Type') || '';
   let responseData: any;
 
-  if (contentType.includes('application/json')) {
+  if (res.ok && options.responseType === 'binary') {
+    responseData = await res.arrayBuffer();
+  } else if (contentType.includes('application/json')) {
     try {
       responseData = await res.json();
     } catch {
@@ -175,7 +192,12 @@ export async function makeRequest(
     responseData = { message: text };
   }
 
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server' && getSessionGeneration() !== authGeneration) {
+    throw { errorCode: 'AUTH_CONTEXT_CHANGED', message: 'Discarded response from a previous account/session' };
+  }
+
   if (!res.ok) {
+    if (res.status === 401 && import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server') invalidateWebSession();
     let errorCode = 'INTERNAL_ERROR';
     let message = 'An unexpected server error occurred';
     let details: any = undefined;

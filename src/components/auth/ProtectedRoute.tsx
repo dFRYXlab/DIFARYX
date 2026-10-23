@@ -8,11 +8,12 @@ interface ProtectedRouteProps {
 
 export function ProtectedRoute({ children }: ProtectedRouteProps) {
   const { status, isAuthenticated, error } = useAuth();
+  const demoEntry = import.meta.env.VITE_WORKSPACE_DATA_MODE !== 'server' && status === 'guest';
   const location = useLocation();
   const decision =
     status === 'initializing'
       ? 'wait'
-      : isAuthenticated
+      : isAuthenticated || demoEntry
         ? 'allow'
         : 'redirect';
 
@@ -49,7 +50,7 @@ export function ProtectedRoute({ children }: ProtectedRouteProps) {
     );
   }
 
-  if (!isAuthenticated) {
+  if (!isAuthenticated && !demoEntry) {
     return <Navigate to="/signin" state={{ from: location }} replace />;
   }
 

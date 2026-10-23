@@ -19,15 +19,19 @@ Author: DIFARYX Core Team
 from __future__ import annotations
 
 import io
+import re
 import logging
 import uuid
+import hashlib
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile, Request, Response, Depends
 
+from api.auth.dependencies import check_session_upload_quota
+from api.auth.session_manager import EphemeralSession, session_registry
 from api.schemas import UploadAnalysisResponse
 from api.universal_schemas import (
     ConfidenceLevel,
@@ -36,6 +40,7 @@ from api.universal_schemas import (
 )
 from ftir_engine.services.ftir_reference_service import FtirObservedBand, match_ftir_bands
 from xps_engine.services.xps_reference_service import XpsObservedPeak, match_xps_peaks
+from raman_engine.services.raman_reference_service import RamanObservedPeak, match_raman_peaks
 
 logger = logging.getLogger("difaryx.analysis_router")
 
@@ -49,7 +54,7 @@ router = APIRouter(prefix="/api/v1/analysis", tags=["Analysis Upload"])
 # Allowed file extensions
 # ============================================================================
 
-ALLOWED_EXTENSIONS = {".csv", ".txt", ".raw"}
+ALLOWED_EXTENSIONS = {".csv", ".txt", ".raw", ".xy", ".dat"}
 
 
 def _validate_file_extension(filename: str) -> None:
@@ -74,68 +79,73 @@ def _validate_technique(technique: str) -> str:
         "ftir": "FTIR",
         "raman": "Raman"
     }
-    normalized = technique.strip().lower()
-    if normalized not in valid_map:
+    key = technique.strip().lower()
+    if key not in valid_map:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Unsupported technique '{technique}'. "
-                f"Allowed: {', '.join(sorted(valid_map.values()))}"
+                f"Unknown technique '{technique}'. "
+                f"Supported: {', '.join(valid_map.values())}"
             ),
         )
-    return valid_map[normalized]
+    return valid_map[key]
 
 
 # ============================================================================
-# CSV Parsing Utilities
+# Helpers
 # ============================================================================
 
-def _parse_csv_two_columns(raw_bytes: bytes) -> tuple:
+
+def _parse_csv_two_columns(raw_bytes: bytes) -> tuple[List[float], List[float]]:
     """
-    Parse a CSV/TXT file into two numeric columns (x, y).
+    Parse uploaded file bytes into (x, y) float lists.
 
-    Returns:
-        (x_list, y_list) as lists of floats.
+    Supports comma, whitespace, and tab delimited data, ignoring comment lines.
+    Expects at least 2 columns: column 0 -> x, column 1 -> y.
 
     Raises:
         HTTPException(400) if parsing fails.
     """
     try:
-        text = raw_bytes.decode("utf-8", errors="replace")
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Failed to decode file: {exc}")
-
-    try:
-        # Try with header first
-        df = pd.read_csv(io.StringIO(text))
-        if df.shape[1] < 2:
-            # Retry without header
-            df = pd.read_csv(io.StringIO(text), header=None)
-    except Exception:
-        try:
-            df = pd.read_csv(io.StringIO(text), header=None)
-        except Exception as exc:
-            raise HTTPException(
-                status_code=400, detail=f"Failed to parse CSV: {exc}"
-            )
-
-    if df.shape[1] < 2:
-        raise HTTPException(
-            status_code=400,
-            detail=f"CSV must have at least 2 columns. Got {df.shape[1]}.",
-        )
-
-    x = pd.to_numeric(df.iloc[:, 0], errors="coerce").dropna().tolist()
-    y = pd.to_numeric(df.iloc[:, 1], errors="coerce").dropna().tolist()
-
-    min_len = min(len(x), len(y))
-    if min_len < 10:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Insufficient valid data points after parsing: {min_len}. Minimum 10 required.",
-        )
-
-    return x[:min_len], y[:min_len]
+        text = raw_bytes.decode("utf-8-sig", errors="strict")
+    except UnicodeError as exc:
+        raise HTTPException(status_code=400, detail="Source must be UTF-8 text") from exc
+    if "\x00" in text or "\ufffd" in text:
+        raise HTTPException(status_code=400, detail="Invalid text encoding or binary content")
+    x, y = [], []
+    one_column = False
+    for number, raw_line in enumerate(text.split("\n"), 1):
+        line = raw_line.strip()
+        if not line or line.startswith(("#", "//")):
+            continue
+        tokens = re.split(r"[,;\t]", line) if re.search(r"[,;\t]", line) else re.split(r"\s+", line)
+        values = []
+        for token in tokens:
+            token = token.strip().strip("\"'")
+            if re.fullmatch(r"[+-]?(?:nan|inf(?:inity)?)", token, re.IGNORECASE):
+                raise HTTPException(status_code=400, detail=f"Malformed numeric row {number}")
+            try:
+                value = float(token) if re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", token) else None
+            except ValueError:
+                value = None
+            if value is not None and not np.isfinite(value):
+                raise HTTPException(status_code=400, detail=f"Malformed numeric row {number}")
+            values.append(value)
+        if all(value is None for value in values):
+            if x:
+                raise HTTPException(status_code=400, detail=f"Malformed numeric row {number}")
+            continue  # Leading text headers, matching the existing browser contract.
+        if any(value is None for value in values):
+            raise HTTPException(status_code=400, detail=f"Malformed numeric row {number}")
+        if len(values) < 2:
+            one_column = True
+            continue
+        x.append(values[0]); y.append(values[1])
+    if one_column:
+        raise HTTPException(status_code=400, detail="Missing X/Y coordinate pair")
+    if len(x) < 10:
+        raise HTTPException(status_code=400, detail=f"Insufficient numeric pairs: {len(x)}. Minimum 10 required")
+    return x, y
 
 
 def _find_peaks_in_signal(x: List[float], y: List[float], technique: str) -> List[dict]:
@@ -580,12 +590,12 @@ def _handle_ftir_upload(file_bytes: bytes, filename: str) -> dict:
     }
 
 
-# --- Raman Stub Handler ---
+# --- Raman Handler ---
 
-def _handle_raman_upload_stub(file_bytes: bytes, filename: str) -> dict:
+def _handle_raman_upload(file_bytes: bytes, filename: str) -> dict:
     """
     Raman Handler: Parse CSV (raman_shift, intensity), detect modes,
-    and return real coordinate arrays and evidence-bound features.
+    execute Layer-2 reference search match, and return real coordinate arrays.
     """
     x_data, y_data = _parse_csv_two_columns(file_bytes)
     point_count = len(x_data)
@@ -593,6 +603,7 @@ def _handle_raman_upload_stub(file_bytes: bytes, filename: str) -> dict:
     detected_modes = _find_peaks_in_signal(x_data, y_data, "Raman")
 
     parsed_features = []
+    observed_modes_for_match = []
     for i, mode in enumerate(detected_modes):
         label, conf = _get_raman_mode_label(mode["position"])
         full_label = f"{label} ({mode['relative_intensity']:.1f}% rel)"
@@ -608,6 +619,26 @@ def _handle_raman_upload_stub(file_bytes: bytes, filename: str) -> dict:
             confidence=conf,
         )
         parsed_features.append(node.model_dump())
+        observed_modes_for_match.append(
+            RamanObservedPeak(
+                position=mode["position"],
+                intensity=mode["intensity"],
+            )
+        )
+
+    match_response = match_raman_peaks(observed_modes_for_match)
+    candidates_data = [
+        {
+            "phase_id": c.phase_id,
+            "phase_label": c.phase_label,
+            "formula": c.formula,
+            "db_source": c.db_source,
+            "match_score": round(c.match_score * 100, 1),
+            "confidence_level": c.confidence_level,
+            "caveat": c.caveat,
+        }
+        for c in match_response.candidates
+    ]
 
     return {
         "point_count": point_count,
@@ -617,8 +648,12 @@ def _handle_raman_upload_stub(file_bytes: bytes, filename: str) -> dict:
         "axis_unit": "cm⁻¹",
         "value_unit": "a.u.",
         "parsed_features": parsed_features,
+        "layer2_match": {
+            "status_summary": match_response.status_summary,
+            "candidates": candidates_data,
+        },
         "stub": False,
-        "message": f"Raman analysis completed. Extracted {len(detected_modes)} mode regions from raw data.",
+        "message": f"Raman analysis completed. Extracted {len(detected_modes)} mode regions. {match_response.status_summary}.",
     }
 
 
@@ -631,7 +666,7 @@ TECHNIQUE_HANDLERS: Dict[str, Callable] = {
     "XRD": _handle_xrd_upload,
     "XPS": _handle_xps_upload,
     "FTIR": _handle_ftir_upload,
-    "Raman": _handle_raman_upload_stub,
+    "Raman": _handle_raman_upload,
 }
 
 
@@ -643,34 +678,36 @@ TECHNIQUE_HANDLERS: Dict[str, Callable] = {
 @router.post(
     "/upload",
     response_model=UploadAnalysisResponse,
-    responses={400: {"model": dict}, 422: {"model": dict}},
+    responses={400: {"model": dict}, 422: {"model": dict}, 429: {"model": dict}},
     summary="Upload raw data for multi-technique analysis",
     description=(
-        "Accepts a raw data file (.csv, .txt, .raw) and a technique identifier. "
-        "Routes to the appropriate analysis handler. XRD runs the full signal "
-        "processing pipeline; XPS, FTIR, and Raman return stub features."
+        "Accepts a raw data file (.csv, .txt, .xy, .dat, .raw) and a technique identifier. "
+        "Routes to the appropriate analysis handler with session-isolated execution and quotas."
     ),
 )
 async def upload_analysis(
+    request: Request,
+    response: Response,
     file: UploadFile = File(
         ...,
-        description="Raw data file (.csv, .txt, .raw) with 2+ numeric columns.",
+        description="Raw data file (.csv, .txt, .xy, .dat, .raw) with 2+ numeric columns.",
     ),
     technique: str = Form(
         ...,
         description="Characterization technique: XRD, XPS, FTIR, or Raman.",
     ),
+    session: EphemeralSession = Depends(check_session_upload_quota),
 ):
     """
     Upload raw experimental data for technique-specific analysis.
 
     **Supported techniques:**
-    - `XRD`  — Full XRD signal processing pipeline (peak detection, fitting, phase matching)
-    - `XPS`  — Stub: returns mock surface-state photoemission features
-    - `FTIR` — Stub: returns mock vibrational band features
-    - `Raman` — Stub: returns mock vibrational mode features
+    - `XRD`   — Full XRD signal processing pipeline (peak detection, fitting, phase matching)
+    - `XPS`   — C 1s charge calibration and core-level peak extraction
+    - `FTIR`  — Transmittance dip inversion and vibrational band detection
+    - `Raman` — Background removal, mode extraction, and phonon matching
 
-    **File formats:** .csv, .txt, .raw (2+ numeric columns)
+    **File formats:** .csv, .txt, .xy, .dat, .raw (2+ numeric columns)
     """
     # ── Validate inputs ────────────────────────────────────────────────
     filename = file.filename or "unnamed"
@@ -686,6 +723,16 @@ async def upload_analysis(
         )
 
     file_size = len(file_bytes)
+    dataset_sha256 = hashlib.sha256(file_bytes).hexdigest()
+
+    # Register upload in active session
+    session_registry.register_upload(
+        session_id=session.session_id,
+        content_hash=dataset_sha256,
+        filename=filename,
+        byte_size=file_size,
+        technique=technique,
+    )
 
     # ── Dispatch to technique handler ──────────────────────────────────
     handler = TECHNIQUE_HANDLERS.get(technique)
@@ -697,8 +744,8 @@ async def upload_analysis(
 
     file_id = str(uuid.uuid4())
     logger.info(
-        "Processing upload: file=%s, technique=%s, size=%d, fileId=%s",
-        filename, technique, file_size, file_id,
+        "Processing upload: file=%s, technique=%s, size=%d, fileId=%s, session=%s",
+        filename, technique, file_size, file_id, session.session_id,
     )
 
     try:
@@ -712,20 +759,30 @@ async def upload_analysis(
             detail=f"Internal error during {technique} analysis: {exc}",
         )
 
+    # Register parsed evidence nodes in active session
+    parsed_features = result.get("parsed_features", [])
+    for node in parsed_features:
+        if isinstance(node, dict):
+            node["session_id"] = session.session_id
+            node["dataset_sha256"] = dataset_sha256
+            session_registry.add_evidence(session.session_id, node)
+
     # ── Build response ─────────────────────────────────────────────────
     metadata = {
         "fileName": filename,
         "fileSize": file_size,
         "contentType": file.content_type or "application/octet-stream",
         "pointCount": result.get("point_count") or (len(result.get("x")) if result.get("x") else 0),
+        "datasetSha256": dataset_sha256,
+        "sessionId": session.session_id,
     }
 
-    response = UploadAnalysisResponse(
+    response_obj = UploadAnalysisResponse(
         success=True,
         fileId=file_id,
         technique=technique,
         metadata=metadata,
-        parsed_features=result.get("parsed_features", []),
+        parsed_features=parsed_features,
         message=result.get("message", f"{technique} analysis completed successfully."),
         x=result.get("x"),
         y=result.get("y"),
@@ -733,10 +790,12 @@ async def upload_analysis(
     )
 
     # Attach additional analysis details as extra fields
-    response_dict = response.model_dump()
+    response_dict = response_obj.model_dump()
+    response_dict["sessionId"] = session.session_id
+    response_dict["datasetSha256"] = dataset_sha256
     response_dict["analysis"] = {
         k: v for k, v in result.items()
         if k not in ("parsed_features", "message", "x", "y", "calibration_metadata")
     }
 
-    return response_dict
+    return response_dict

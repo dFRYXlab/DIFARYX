@@ -1,3 +1,4 @@
+from fastapi import HTTPException
 import os
 import sys
 import asyncio
@@ -33,7 +34,8 @@ from api.db.engine import verify_database_readiness
 from api.db.uow import UnitOfWork
 from api.db.bootstrap_identity import BootstrapIdentityRepository
 from api.auth.models import VerifiedExternalIdentity, UserMapping, AuthenticatedUserContext
-from api.auth.verifier import get_token_verifier as verifier_factory, FirebaseTokenVerifier, TestTokenVerifier
+from api.auth.verifier import get_token_verifier as verifier_factory, TestTokenVerifier
+from api.auth.firebase_verifier import FirebaseTokenVerifier
 from api.auth.dependencies import get_verified_identity, get_user_context, get_active_organization, get_token_verifier as get_token_verifier_dependency
 from api.errors import (
     DIFARYXException,
@@ -111,7 +113,7 @@ class TestDatabaseRuntimeAndAuth(unittest.IsolatedAsyncioTestCase):
 
         # Seed auth mappings
         self.su_cur.execute(
-            "INSERT INTO identity.auth_identities (provider_name, provider_subject, organization_id, user_id) VALUES ('firebase', 'sub-1', %s, %s)",
+            "INSERT INTO identity.auth_identities (provider_name, issuer, provider_subject, organization_id, user_id) VALUES ('firebase', 'urn:difaryx:test', 'sub-1', %s, %s)",
             (self.org_id_1, self.user_id_1)
         )
 
@@ -167,16 +169,16 @@ class TestDatabaseRuntimeAndAuth(unittest.IsolatedAsyncioTestCase):
             await async_eng.dispose()
 
     async def test_engine_verify_database_readiness_rejects_mismatched_revision(self):
-        """Verify that readiness check rejects versions other than 0016."""
+        """Verify that readiness check rejects versions other than 0022."""
         # Temporarily mock alembic version
         self.su_cur.execute("UPDATE public.alembic_version SET version_num = '0008'")
         async_eng = create_async_engine(make_async_url(API_TEST_URL))
         try:
             with self.assertRaises(RuntimeError) as ctx:
                 await verify_database_readiness(async_eng)
-            self.assertIn("expected revision '0016'", str(ctx.exception))
+            self.assertIn("expected revision '0022'", str(ctx.exception))
         finally:
-            self.su_cur.execute("UPDATE public.alembic_version SET version_num = '0016'")
+            self.su_cur.execute("UPDATE public.alembic_version SET version_num = '0022'")
             await async_eng.dispose()
 
     # ─────────────────────────────────────────────────────────────────────────
@@ -237,30 +239,30 @@ class TestDatabaseRuntimeAndAuth(unittest.IsolatedAsyncioTestCase):
 
     async def test_resolver_valid_one_org_mapping(self):
         """Verify resolver returns the expected organization mapping data."""
-        mappings = await BootstrapIdentityRepository.resolve("firebase", "sub-1")
+        mappings = await BootstrapIdentityRepository.resolve("firebase", "sub-1", "urn:difaryx:test")
         self.assertEqual(len(mappings), 1)
         self.assertEqual(mappings[0]["organization_id"], UUID(self.org_id_1))
         self.assertEqual(mappings[0]["email"], "user1@test.com")
 
     async def test_resolver_unknown_identity(self):
         """Verify resolver returns empty list for unregistered external subjects."""
-        mappings = await BootstrapIdentityRepository.resolve("firebase", "unknown-sub")
+        mappings = await BootstrapIdentityRepository.resolve("firebase", "unknown-sub", "urn:difaryx:test")
         self.assertEqual(mappings, [])
 
     async def test_resolver_inactive_user_omitted(self):
         """Verify resolver omits mappings for users flagged as inactive."""
         # Deactivate user
         self.su_cur.execute("UPDATE identity.users SET is_active = false WHERE id = %s", (self.user_id_1,))
-        mappings = await BootstrapIdentityRepository.resolve("firebase", "sub-1")
+        mappings = await BootstrapIdentityRepository.resolve("firebase", "sub-1", "urn:difaryx:test")
         self.assertEqual(mappings, [])
 
     async def test_resolver_malformed_input(self):
         """Verify resolver rejects empty or overlength inputs."""
         with self.assertRaises(ValueError):
-            await BootstrapIdentityRepository.resolve("", "sub-1")
+            await BootstrapIdentityRepository.resolve("", "sub-1", "urn:difaryx:test")
 
         with self.assertRaises(ValueError):
-            await BootstrapIdentityRepository.resolve("firebase", "x" * 513)
+            await BootstrapIdentityRepository.resolve("firebase", "x" * 513, "urn:difaryx:test")
 
     # ─────────────────────────────────────────────────────────────────────────
     # 5. Authentication Dependencies Tests
@@ -268,8 +270,8 @@ class TestDatabaseRuntimeAndAuth(unittest.IsolatedAsyncioTestCase):
 
     async def test_dependency_get_verified_identity_missing_token(self):
         """Verify that get_verified_identity raises 401 when token is missing."""
-        with self.assertRaises(AuthenticationRequiredException):
-            await get_verified_identity(credentials=None)
+        with self.assertRaises(HTTPException):
+            await get_verified_identity(request=MagicMock(cookies={}, method="GET"), credentials=None)
 
     async def test_dependency_get_verified_identity_invalid_token(self):
         """Verify that get_verified_identity raises 401 on bad mock formats."""
@@ -279,11 +281,11 @@ class TestDatabaseRuntimeAndAuth(unittest.IsolatedAsyncioTestCase):
         # Force a test verifier
         verifier = get_token_verifier_dependency()
         with self.assertRaises(AuthenticationRequiredException):
-            await get_verified_identity(credentials=credentials, verifier=verifier)
+            await get_verified_identity(request=MagicMock(cookies={}, method="GET"), credentials=credentials, verifier=verifier)
 
     async def test_dependency_get_user_context_unprovisioned(self):
         """Verify get_user_context throws ACCOUNT_NOT_PROVISIONED for unmapped identities."""
-        identity = VerifiedExternalIdentity(provider="firebase", subject="unprovisioned-sub", email="test@test.com")
+        identity = VerifiedExternalIdentity(provider="firebase", issuer="urn:difaryx:test", subject="unprovisioned-sub", email="test@test.com")
         with self.assertRaises(DIFARYXException) as ctx:
             await get_user_context(identity=identity)
         self.assertEqual(ctx.exception.detail["errorCode"], "ACCOUNT_NOT_PROVISIONED")
@@ -293,7 +295,7 @@ class TestDatabaseRuntimeAndAuth(unittest.IsolatedAsyncioTestCase):
         request = MagicMock()
         request.headers = {}
         context = AuthenticatedUserContext(
-            provider="firebase",
+            provider="firebase", issuer="urn:difaryx:test",
             subject="sub-1",
             email="user1@test.com",
             mappings=[]
@@ -309,7 +311,7 @@ class TestDatabaseRuntimeAndAuth(unittest.IsolatedAsyncioTestCase):
         
         from api.auth.models import UserMapping
         context = AuthenticatedUserContext(
-            provider="firebase",
+            provider="firebase", issuer="urn:difaryx:test",
             subject="sub-1",
             email="user1@test.com",
             mappings=[
@@ -332,7 +334,7 @@ class TestDatabaseRuntimeAndAuth(unittest.IsolatedAsyncioTestCase):
 
         from api.auth.models import UserMapping
         context = AuthenticatedUserContext(
-            provider="firebase",
+            provider="firebase", issuer="urn:difaryx:test",
             subject="sub-1",
             email="user1@test.com",
             mappings=[
@@ -376,7 +378,7 @@ class TestDatabaseRuntimeAndAuth(unittest.IsolatedAsyncioTestCase):
     async def test_health_readiness_mismatch_revision_returns_503(self):
         """Verify readiness endpoint returns generic 503 on revision mismatch."""
         response = MagicMock()
-        with patch("api.routes.health.verify_database_readiness", side_effect=RuntimeError("Database Migration Mismatch: expected revision '0016', got '0008'")):
+        with patch("api.routes.health.verify_database_readiness", side_effect=RuntimeError("Database Migration Mismatch: expected revision '0022', got '0008'")):
             res = await readiness_check(response=response)
             self.assertEqual(res, {"status": "unavailable", "detail": "Database readiness checks failed"})
             self.assertEqual(response.status_code, 503)
@@ -445,7 +447,7 @@ class TestDatabaseRuntimeAndAuth(unittest.IsolatedAsyncioTestCase):
 
     async def test_resolver_transaction_isolation(self):
         """Verify that resolver queries do not leak RLS variables or session parameters."""
-        mappings = await BootstrapIdentityRepository.resolve("firebase", "sub-1")
+        mappings = await BootstrapIdentityRepository.resolve("firebase", "sub-1", "urn:difaryx:test")
         self.assertEqual(len(mappings), 1)
 
         async_eng = create_async_engine(make_async_url(API_TEST_URL))
@@ -529,6 +531,45 @@ class TestDatabaseRuntimeAndAuth(unittest.IsolatedAsyncioTestCase):
                 with patch("api.auth.dependencies._verifier_instance", None):
                     with self.assertRaises(RuntimeError):
                         get_token_verifier_dependency()
+
+    async def test_r1_issuer_bootstrap_owner_and_concurrent_restoration(self):
+        identities = [VerifiedExternalIdentity(provider='test',issuer='urn:difaryx:test:'+str(uuid4()),
+                        subject='same-subject',email='same-email@example.test',email_verified=True) for _ in range(2)]
+        created=[]
+        try:
+            for identity in identities:
+                await asyncio.gather(*[BootstrapIdentityRepository.provision(identity,'Empty Owned Workspace') for _ in range(2)])
+                rows=await BootstrapIdentityRepository.resolve(identity.provider,identity.subject,identity.issuer)
+                self.assertEqual(len(rows),1)
+                created.append(rows[0])
+                self.assertEqual(rows[0]['role'],'owner')
+                self.su_cur.execute('SELECT count(*) FROM science.projects WHERE organization_id=%s',(rows[0]['organization_id'],))
+                self.assertEqual(self.su_cur.fetchone()[0],0)
+            self.assertNotEqual(created[0]['organization_id'],created[1]['organization_id'])
+            self.assertNotEqual(created[0]['user_id'],created[1]['user_id'])
+        finally:
+            for row in created:
+                org=row['organization_id']
+                self.su_cur.execute('DELETE FROM governance.audit_log WHERE organization_id=%s',(org,))
+                self.su_cur.execute('DELETE FROM identity.auth_identities WHERE organization_id=%s',(org,))
+                self.su_cur.execute('DELETE FROM identity.memberships WHERE organization_id=%s',(org,))
+                self.su_cur.execute('DELETE FROM identity.users WHERE organization_id=%s',(org,))
+                self.su_cur.execute('DELETE FROM identity.organizations WHERE id=%s',(org,))
+
+    async def test_r1_database_session_expiry_and_invalidation(self):
+        from api.auth.web_session import WebSessionRepository, digest
+        identity=VerifiedExternalIdentity(provider='firebase',issuer='urn:difaryx:test',subject='sub-1')
+        repository=WebSessionRepository()
+        token,csrf=await repository.create(identity)
+        try:
+            row=await repository.read(token)
+            self.assertEqual(row['issuer'],identity.issuer)
+            self.assertEqual(row['csrf_token'],csrf)
+            self.su_cur.execute("UPDATE identity.web_sessions SET expires_at=now()-interval '1 second' WHERE token_hash=%s",(digest(token),))
+            self.assertIsNone(await repository.read(token))
+        finally:
+            await repository.delete(token)
+        self.assertIsNone(await repository.read(token))
 
 
 if __name__ == "__main__":

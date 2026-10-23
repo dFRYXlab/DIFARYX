@@ -21,7 +21,8 @@ function validateApiBaseUrl(urlStr: string | undefined, isProduction: boolean): 
     throw new ConfigurationError('API base URL must not contain credentials');
   }
   if (urlStr.startsWith('/')) {
-    return urlStr.replace(/\/+$/, '');
+    if (urlStr.startsWith('//')) throw new ConfigurationError('API base URL must not be protocol-relative');
+    return urlStr === '/' ? '/' : urlStr.replace(/\/+$/, '');
   }
   try {
     const parsed = new URL(urlStr);
@@ -38,10 +39,18 @@ function validateApiBaseUrl(urlStr: string | undefined, isProduction: boolean): 
   }
 }
 
-export function resolveRuntimeConfig(): { config: RuntimeConfig | null; error: string | null } {
+export interface RuntimeEnvironment {
+  VITE_WORKSPACE_DATA_MODE?: string;
+  VITE_API_BASE_URL?: string;
+  VITE_XRD_API_URL?: string;
+  VITE_XRD_BACKEND_URL?: string;
+  VITE_AUTH_PROVIDER?: string;
+}
+
+// Shared by the build gate and browser startup: neither may choose a fallback mode.
+export function resolveRuntimeConfigFromEnv(env: RuntimeEnvironment, isProd: boolean): { config: RuntimeConfig | null; error: string | null } {
   try {
-    const rawMode = import.meta.env.VITE_WORKSPACE_DATA_MODE;
-    const isProd = import.meta.env.PROD || (typeof process !== 'undefined' && process.env.NODE_ENV === 'production');
+    const rawMode = env.VITE_WORKSPACE_DATA_MODE;
     const isDev = !isProd;
 
     let mode: WorkspaceDataMode;
@@ -57,13 +66,13 @@ export function resolveRuntimeConfig(): { config: RuntimeConfig | null; error: s
       throw new ConfigurationError(`Unsupported workspace data mode: ${rawMode}`);
     }
 
-    const rawApiUrl = import.meta.env.VITE_API_BASE_URL;
+    const rawApiUrl = env.VITE_API_BASE_URL;
     let apiBaseUrl: string | null = null;
     if (mode === 'server') {
-      apiBaseUrl = validateApiUrlWithBackends(rawApiUrl, isProd);
+      apiBaseUrl = validateApiBaseUrl(rawApiUrl || env.VITE_XRD_API_URL || env.VITE_XRD_BACKEND_URL, isProd);
     }
 
-    const authProvider = import.meta.env.VITE_AUTH_PROVIDER || null;
+    const authProvider = env.VITE_AUTH_PROVIDER || null;
     if (isProd && authProvider === 'test') {
       throw new ConfigurationError('Production/staging builds must not use VITE_AUTH_PROVIDER=test');
     }
@@ -84,8 +93,13 @@ export function resolveRuntimeConfig(): { config: RuntimeConfig | null; error: s
   }
 }
 
-function validateApiUrlWithBackends(urlStr: string | undefined, isProduction: boolean): string {
-  const fallback = import.meta.env.VITE_XRD_API_URL || import.meta.env.VITE_XRD_BACKEND_URL;
-  const targetUrl = urlStr || fallback;
-  return validateApiBaseUrl(targetUrl, isProduction);
+export function resolveRuntimeConfig(): { config: RuntimeConfig | null; error: string | null } {
+  const isProd = import.meta.env.PROD || (typeof process !== 'undefined' && process.env.NODE_ENV === 'production');
+  return resolveRuntimeConfigFromEnv({
+    VITE_WORKSPACE_DATA_MODE: import.meta.env.VITE_WORKSPACE_DATA_MODE,
+    VITE_API_BASE_URL: import.meta.env.VITE_API_BASE_URL,
+    VITE_XRD_API_URL: import.meta.env.VITE_XRD_API_URL,
+    VITE_XRD_BACKEND_URL: import.meta.env.VITE_XRD_BACKEND_URL,
+    VITE_AUTH_PROVIDER: import.meta.env.VITE_AUTH_PROVIDER,
+  }, isProd);
 }

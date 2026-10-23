@@ -6,8 +6,11 @@ from uuid import UUID
 class VerifiedExternalIdentity(BaseModel):
     """Normalized payload containing verified claims extracted from an authentication token."""
     provider: str
+    issuer: str
     subject: str
     email: Optional[str] = None
+    email_verified: bool = False
+    display_name: Optional[str] = None
 
 
 class UserMapping(BaseModel):
@@ -23,6 +26,7 @@ class UserMapping(BaseModel):
 class AuthenticatedUserContext(BaseModel):
     """The fully resolved authentication context containing all organization memberships."""
     provider: str
+    issuer: str
     subject: str
     email: str
     display_name: Optional[str] = None
