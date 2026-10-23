@@ -31,7 +31,8 @@ import pandas as pd
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, Request, Response, Depends
 
 from api.auth.dependencies import check_session_upload_quota
-from api.auth.session_manager import EphemeralSession, session_registry
+from api.auth.session_manager import EphemeralSession, session_registry, MAX_BODY_SIZE_BYTES
+from api.errors import DIFARYXException
 from api.schemas import UploadAnalysisResponse
 from api.universal_schemas import (
     ConfidenceLevel,
@@ -678,7 +679,7 @@ TECHNIQUE_HANDLERS: Dict[str, Callable] = {
 @router.post(
     "/upload",
     response_model=UploadAnalysisResponse,
-    responses={400: {"model": dict}, 422: {"model": dict}, 429: {"model": dict}},
+    responses={400: {"model": dict}, 413: {"model": dict}, 422: {"model": dict}, 429: {"model": dict}},
     summary="Upload raw data for multi-technique analysis",
     description=(
         "Accepts a raw data file (.csv, .txt, .xy, .dat, .raw) and a technique identifier. "
@@ -716,7 +717,19 @@ async def upload_analysis(
 
     # ── Read file ──────────────────────────────────────────────────────
     try:
-        file_bytes = await file.read()
+        # Bound the endpoint allocation independently of client metadata.
+        # Multipart parsing/spooling happens before this endpoint.
+        content = bytearray()
+        while True:
+            chunk = await file.read(min(65536, MAX_BODY_SIZE_BYTES + 1 - len(content)))
+            if not chunk:
+                break
+            content.extend(chunk)
+            if len(content) > MAX_BODY_SIZE_BYTES:
+                raise HTTPException(status_code=413, detail="Uploaded file exceeds the size limit.")
+        file_bytes = bytes(content)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(
             status_code=400, detail=f"Failed to read uploaded file: {exc}"
@@ -725,14 +738,20 @@ async def upload_analysis(
     file_size = len(file_bytes)
     dataset_sha256 = hashlib.sha256(file_bytes).hexdigest()
 
-    # Register upload in active session
-    session_registry.register_upload(
+    # Admission can change during the awaited read. Registration atomically
+    # checks the current quota/expiry before any handler or evidence is used.
+    if not session_registry.register_upload(
         session_id=session.session_id,
         content_hash=dataset_sha256,
         filename=filename,
         byte_size=file_size,
         technique=technique,
-    )
+    ):
+        raise DIFARYXException(
+            status_code=429,
+            error_code="SESSION_UPLOAD_QUOTA_EXCEEDED",
+            message="Upload session expired or upload limit reached. Start a new session before retrying.",
+        )
 
     # ── Dispatch to technique handler ──────────────────────────────────
     handler = TECHNIQUE_HANDLERS.get(technique)
