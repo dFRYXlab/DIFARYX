@@ -53,14 +53,14 @@ export interface SaveSessionResult {
  *     Reprocess is the single owner of clearing it, and only on success.
  *   - The log message reflects the actual output state:
  *       * if pendingRecalculation=true  → parameters saved but output is still stale
- *       * if pendingRecalculation=false → processing result saved successfully
+ *       * if pendingRecalculation=false → browser settings saved, science unchanged
  */
 export function computeSaveSessionUpdate(prev: SaveSessionInput): SaveSessionResult {
   return {
     nextDirty: false,
     nextPendingRecalculation: prev.pendingRecalculation,
     logMessage: prev.pendingRecalculation
-      ? 'Parameters saved. Output is still pending recalculation — click Apply Parameters to refresh processed peaks/features.'
-      : 'Processing result saved to local session state.',
+      ? 'Session settings saved on this browser. Output is still pending recalculation; apply supported processing to update it.'
+      : 'Session settings saved on this browser. Scientific results have not been changed.',
   };
 }

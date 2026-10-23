@@ -16,37 +16,12 @@ export function convertToRamanProcessingParams(
   effectiveValues: Record<string, TechniqueParameterValue>
 ): RamanProcessingParams | undefined {
   const params: RamanProcessingParams = {};
-  let hasAnyParams = false;
-
-  // Baseline correction
-  const baselineMethod = effectiveValues['baselineMethod'];
-  if (baselineMethod === 'Polynomial' || baselineMethod === 'Rubberband' || baselineMethod === 'Linear') {
-    params.baselineMethod = baselineMethod as 'Polynomial' | 'Rubberband' | 'Linear';
-    hasAnyParams = true;
+  const mapping = {"baselineMethod": "baselineMethod", "smoothingMethod": "smoothingMethod", "smoothingWindow": "smoothingWindowSize", "peakThreshold": "peakProminence", "minimumDistance": "peakMinDistance", "polynomialOrder": "polynomialOrder"} as const;
+  for (const [control, target] of Object.entries(mapping)) {
+    const value = effectiveValues[control];
+    if (value !== undefined && value !== null) Object.assign(params, { [target]: value });
   }
-
-  const polynomialOrder = effectiveValues['polynomialOrder'];
-  if (typeof polynomialOrder === 'number' && polynomialOrder >= 1 && polynomialOrder <= 8) {
-    params.polynomialOrder = polynomialOrder;
-    hasAnyParams = true;
-  }
-
-  // Smoothing
-  const smoothingMethod = effectiveValues['smoothingMethod'];
-  if (smoothingMethod === 'Moving Average' || smoothingMethod === 'Savitzky-Golay') {
-    params.smoothingMethod = smoothingMethod as 'Moving Average' | 'Savitzky-Golay';
-    hasAnyParams = true;
-  }
-
-  // Peak detection
-  const peakThreshold = effectiveValues['peakThreshold'];
-  if (typeof peakThreshold === 'number' && peakThreshold >= 0.01 && peakThreshold <= 1) {
-    params.peakMinHeight = peakThreshold;
-    hasAnyParams = true;
-  }
-
-  // Return undefined if no parameters were set (use defaults)
-  return hasAnyParams ? params : undefined;
+  return Object.keys(params).length ? params : undefined;
 }
 
 /**

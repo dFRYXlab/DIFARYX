@@ -30,15 +30,18 @@ import { RAMAN_STARTER_DATABASE } from '../../data/ramanReferenceData';
 
 const RAMAN_MODE_DATABASE: RamanModeReference[] = RAMAN_STARTER_DATABASE;
 
+import { validateSpectralInput, validateSpectralParameters, measuredFwhm, localProminence } from '../../utils/vibrationalProcessing';
+
 // ============================================================================
 // Processing Functions
 // ============================================================================
 
 function correctBaseline(
   dataPoints: RamanPoint[],
-  method: 'Polynomial' | 'Rubberband' | 'Linear' | 'ALS' | 'Rolling Ball'
+  method: 'Polynomial' | 'Rubberband' | 'Linear' | 'ALS' | 'Rolling Ball' | 'None',
+  polynomialOrder: number, iterations: number
 ): { corrected: RamanPoint[]; baseline: number[] } {
-  const corrected = applyBaseline(dataPoints, method as any);
+  const corrected = applyBaseline(dataPoints, method as any, { polynomialOrder, iterations });
   const baseline = dataPoints.map((p, i) => p.y - corrected[i].y);
   return { corrected, baseline };
 }
@@ -46,9 +49,9 @@ function correctBaseline(
 
 function smoothData(
   dataPoints: RamanPoint[],
-  windowSize: number
+  windowSize: number, method: 'Savitzky-Golay' | 'Moving Average' | 'None', polynomialOrder: number
 ): RamanPoint[] {
-  return applySmoothing(dataPoints, 'Savitzky-Golay');
+  return method === 'None' ? dataPoints.map(p => ({ ...p })) : applySmoothing(dataPoints, method, windowSize, polynomialOrder);
 }
 
 
@@ -58,94 +61,31 @@ function detectPeaks(
   minDistance: number,
   minHeight: number
 ): RamanDetectedPeak[] {
-  const candidatePeaks: RamanDetectedPeak[] = [];
+  const candidates: RamanDetectedPeak[] = [];
   const maxIntensity = Math.max(...dataPoints.map(p => p.y));
-  const prominenceThreshold = prominence * maxIntensity;
-  const heightThreshold = minHeight * maxIntensity;
-  
+  if (maxIntensity <= 0) return [];
   for (let i = 1; i < dataPoints.length - 1; i++) {
-    const curr = dataPoints[i];
-    const prev = dataPoints[i - 1];
-    const next = dataPoints[i + 1];
-    
-    if (curr.y > prev.y && curr.y > next.y) {
-      if (curr.y >= prominenceThreshold && curr.y >= heightThreshold) {
-        const tooClose = candidatePeaks.some(peak => 
-          Math.abs(curr.x - peak.ramanShift) < minDistance
-        );
-        
-        if (!tooClose) {
-          const halfMax = curr.y / 2;
-          let leftIdx = i;
-          let rightIdx = i;
-          
-          while (leftIdx > 0 && dataPoints[leftIdx].y > halfMax) leftIdx--;
-          while (rightIdx < dataPoints.length - 1 && dataPoints[rightIdx].y > halfMax) rightIdx++;
-          
-          const fwhm = Math.abs(dataPoints[leftIdx].x - dataPoints[rightIdx].x);
-          
-          let classification: 'sharp' | 'medium' | 'broad';
-          if (fwhm < 30) {
-            classification = 'sharp';
-          } else if (fwhm <= 60) {
-            classification = 'medium';
-          } else {
-            classification = 'broad';
-          }
-          
-          const area = curr.y * fwhm * 0.8;
-          
-          const windowSize = 50;
-          const startIdx = Math.max(0, i - windowSize);
-          const endIdx = Math.min(dataPoints.length - 1, i + windowSize);
-          const localMin = Math.min(...dataPoints.slice(startIdx, endIdx + 1).map(p => p.y));
-          const localProminence = curr.y - localMin;
-          
-          candidatePeaks.push({
-            id: `peak-${candidatePeaks.length + 1}`,
-            ramanShift: curr.x,
-            intensity: curr.y,
-            rawIntensity: curr.y,
-            prominence: localProminence,
-            fwhm: fwhm,
-            area: area,
-            classification: classification,
-          });
-        }
-      }
+    const point = dataPoints[i];
+    const measuredProminence = localProminence(dataPoints, i);
+    if (point.y > dataPoints[i - 1].y && point.y > dataPoints[i + 1].y &&
+        point.y >= minHeight * maxIntensity && measuredProminence >= prominence * maxIntensity) {
+      const fwhm = measuredFwhm(dataPoints, i);
+      candidates.push({
+        id: '', ramanShift: point.x, intensity: point.y, rawIntensity: point.y,
+        prominence: measuredProminence, fwhm,
+        // Integrated area is unavailable: no integration or peak fit was executed.
+        classification: fwhm === undefined ? 'unavailable' : fwhm < 30 ? 'sharp' : fwhm <= 60 ? 'medium' : 'broad',
+      });
     }
   }
-  
-  // Filter meaningful peaks
-  const meaningfulPeaks = candidatePeaks.filter(peak => {
-    if (peak.intensity < 0.10) return false;
-    if (peak.fwhm > 200) return false;
-    if (peak.prominence < 0.08) return false;
-    if (peak.area < 3.0) return false;
-    return true;
-  });
-  
-  // Remove near-duplicates
-  const filteredPeaks: RamanDetectedPeak[] = [];
-  const sortedByIntensity = [...meaningfulPeaks].sort((a, b) => b.intensity - a.intensity);
-  
-  for (const peak of sortedByIntensity) {
-    const tooClose = filteredPeaks.some(existing => 
-      Math.abs(peak.ramanShift - existing.ramanShift) < 30
-    );
-    
-    if (!tooClose) {
-      filteredPeaks.push(peak);
-    }
+  // Suppress weaker neighbours using the requested distance in cm⁻¹.
+  const peaks: RamanDetectedPeak[] = [];
+  for (const candidate of candidates.sort((a, b) => b.intensity - a.intensity)) {
+    if (!peaks.some(other => Math.abs(other.ramanShift - candidate.ramanShift) < minDistance)) peaks.push(candidate);
   }
-  
-  filteredPeaks.sort((a, b) => a.ramanShift - b.ramanShift);
-  
-  filteredPeaks.forEach((peak, index) => {
-    peak.id = `peak-${index + 1}`;
-  });
-  
-  return filteredPeaks;
+  peaks.sort((a, b) => a.ramanShift - b.ramanShift);
+  peaks.forEach((feature, i) => { feature.id = `peak-${i + 1}`; });
+  return peaks;
 }
 
 function assignModes(
@@ -463,15 +403,22 @@ export function runRamanProcessing(
   const executionLog: any[] = [];
   
   const baselineMethod = params?.baselineMethod ?? 'Polynomial';
+  const polynomialOrder = params?.polynomialOrder ?? 3;
+  const baselineIterations = params?.baselineIterations ?? 10;
+  const smoothingMethod = params?.smoothingMethod ?? 'Moving Average';
+  const smoothingPolynomialOrder = params?.smoothingPolynomialOrder ?? 2;
   const smoothingWindowSize = params?.smoothingWindowSize ?? 9;
   const peakProminence = params?.peakProminence ?? 0.12;
   const peakMinDistance = params?.peakMinDistance ?? 25;
   const peakMinHeight = params?.peakMinHeight ?? 0.10;
   
+  validateSpectralInput(dataset.signal.ramanShift, dataset.signal.intensity, 'Raman');
   let dataPoints: RamanPoint[] = dataset.signal.ramanShift.map((rs, i) => ({
     x: rs,
     y: dataset.signal.intensity[i],
   }));
+
+  validateSpectralParameters({ baselineMethod, polynomialOrder, baselineIterations, smoothingMethod, smoothingWindowSize, smoothingPolynomialOrder, prominence: peakProminence, minHeight: peakMinHeight, minDistance: peakMinDistance }, dataPoints);
 
   // Cosmic Ray Removal using Median Filter
   dataPoints = removeCosmicRays(dataPoints);
@@ -479,14 +426,16 @@ export function runRamanProcessing(
   
   const { corrected: baselineCorrected, baseline } = correctBaseline(
     dataPoints,
-    baselineMethod
+    baselineMethod, polynomialOrder, baselineIterations
   );
-  executionLog.push({ step: 'Baseline Correction', message: `${baselineMethod} method applied` });
+  executionLog.push({ step: 'Baseline Correction', message: baselineMethod === 'None' ? 'Skipped (None)' : `${baselineMethod} method applied` });
   
-  const smoothed = smoothData(baselineCorrected, smoothingWindowSize);
-  executionLog.push({ step: 'Smoothing', message: `Window size=${smoothingWindowSize}` });
+  const smoothed = smoothData(baselineCorrected, smoothingWindowSize, smoothingMethod, smoothingPolynomialOrder);
+  executionLog.push({ step: 'Smoothing', message: smoothingMethod === 'None' ? 'Skipped (None)' : `${smoothingMethod} (window=${smoothingWindowSize})` });
   
   const peaks = detectPeaks(smoothed, peakProminence, peakMinDistance, peakMinHeight);
+
+  for (const peak of peaks) peak.rawIntensity = dataset.signal.intensity[dataset.signal.ramanShift.indexOf(peak.ramanShift)];
 
   // Apply Scientific Dictionary mapping
   const dictAssignments = identifyFunctionalGroups(peaks, 'RAMAN');
@@ -494,7 +443,7 @@ export function runRamanProcessing(
     const match = dictAssignments.find(a => Math.abs(a.position - peak.ramanShift) < 1e-3);
     if (match) {
       peak.assignment = match.assignment;
-      peak.label = `${match.assignment} (${match.confidence}%)`;
+      peak.label = `Candidate: ${match.assignment}`;
     }
   }
 
@@ -512,7 +461,7 @@ export function runRamanProcessing(
   const validation = {
     ok: true,
     errors: [],
-    warnings: [],
+    warnings: ['Input/computation checks only; scientific validation not run. FWHM is a processed-trace half-height estimate, not a fit. Integrated area is unavailable. Candidate scores are heuristic matching scores, not identification probabilities. Cosmic-ray filtering uses the existing single-spectrum five-point spike filter, not multiple accumulations.'],
     pointCount: dataPoints.length,
     ramanShiftRange: [
       Math.min(...dataset.signal.ramanShift),
@@ -521,6 +470,7 @@ export function runRamanProcessing(
   };
   
   return {
+    processingAlgorithmVersion: 'raman-processing-v2',
     signal: {
       ramanShift: smoothed.map(p => p.x),
       intensity: smoothed.map(p => p.y),
@@ -533,8 +483,10 @@ export function runRamanProcessing(
     validation: validation,
     executionLog: executionLog,
     parametersUsed: {
-      baselineMethod,
-      smoothingWindowSize,
+      baselineMethod, smoothingMethod,
+      ...(baselineMethod === 'Polynomial' ? { polynomialOrder, baselineIterations } : {}),
+      ...(smoothingMethod !== 'None' ? { smoothingWindowSize } : {}),
+      ...(smoothingMethod === 'Savitzky-Golay' ? { smoothingPolynomialOrder } : {}),
       peakProminence,
       peakMinDistance,
       peakMinHeight,

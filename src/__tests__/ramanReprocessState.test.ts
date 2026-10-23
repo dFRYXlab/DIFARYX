@@ -81,7 +81,7 @@ describe('Phase 7 — Raman Reprocess Wiring', () => {
       });
       expect(result.nextDirty).toBe(false);
       expect(result.nextPendingRecalculation).toBe(false);
-      expect(result.logMessage).toBe('Processing result saved to local session state.');
+      expect(result.logMessage).toBe('Session settings saved on this browser. Scientific results have not been changed.');
     });
 
     it('never writes pendingRecalculation=false when prev was true (the Blocker 1 invariant)', () => {
