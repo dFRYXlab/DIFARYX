@@ -2,7 +2,9 @@ import { createAnalysisSession, saveAnalysisSession, type AnalysisTechnique } fr
 import {
   SUPPORTED_UPLOAD_EXTENSIONS,
   parseUploadedSignalText,
-  saveUploadedSignalRun,
+  mapUploadedSignalColumns,
+  persistCanonicalUploadedDataset,
+  updateUploadedDatasetDerivedState,
   type ParsedUploadedSignalSuccess,
   type Technique as UploadedTechnique,
   type UploadedSignalRun,
@@ -45,6 +47,8 @@ export function isSupportedEvidenceFile(fileName: string): boolean {
   return SUPPORTED_UPLOAD_EXTENSIONS.includes(extension as typeof SUPPORTED_UPLOAD_EXTENSIONS[number]);
 }
 
+// DATA-R1B-2: CANONICAL_RAW_INGEST
+// validateEvidenceFile now persists the canonical record to IndexedDB using exact File bytes.
 export async function validateEvidenceFile(
   file: File,
   selectedTechnique?: UploadedTechnique,
@@ -108,6 +112,35 @@ export async function validateEvidenceFile(
         message: run.evidenceQuality.messages[run.evidenceQuality.messages.length - 1] ?? run.evidenceQuality.label,
       };
     }
+
+    // DATA-R1B-2: Canonical IDB ingest with exact source File bytes (VERIFIED_SOURCE_BYTES).
+    // rawPoints is the pre-binning full-resolution coordinate set from the local parse of
+    // the exact bytes (original file row order; no grouping/binning, sorting, or compaction).
+    // Canonical failure is truthful: the file is NOT reported as ready persisted evidence.
+    const persisted = await persistCanonicalUploadedDataset({
+      fileName: run.fileName,
+      technique: run.technique,
+      file, // exact source bytes for SHA-256 + VERIFIED_SOURCE_BYTES
+      run,
+      rawPoints:
+        parsed.points.length > 0
+          ? parsed.points
+          : mapUploadedSignalColumns(parsed, parsed.columnMapping.xColumn, parsed.columnMapping.yColumn),
+    });
+
+    if (!persisted.ok) {
+      return {
+        status: 'validation failed',
+        detectedTechnique,
+        selectedTechnique: technique,
+        parsed,
+        run,
+        message:
+          'Canonical persistence failed and the dataset was NOT persisted. ' +
+          (persisted.error ?? 'IndexedDB storage was unavailable.'),
+      };
+    }
+
     return {
       status: 'ready',
       detectedTechnique,
@@ -135,12 +168,20 @@ function toAnalysisTechnique(technique: UploadedTechnique): AnalysisTechnique | 
   return null;
 }
 
+// DATA-R1B-2: DERIVED_UPDATE
+// persistValidatedEvidenceRuns associates already-ingested canonical runs with project/session context.
+// It calls updateUploadedDatasetDerivedState instead of saveUploadedSignalRun to avoid legacy persistence.
 export function persistValidatedEvidenceRuns(
   runs: UploadedSignalRun[],
   options: { projectId?: string; projectName?: string } = {},
 ): void {
   runs.forEach((run) => {
-    saveUploadedSignalRun(run);
+    // DATA-R1B-2: associate canonical record with project context (derived update only)
+    void updateUploadedDatasetDerivedState({
+      datasetInstanceId: run.id,
+      projectId: options.projectId ?? null,
+    });
+
     const technique = toAnalysisTechnique(run.technique);
     if (!technique) return;
     const created = createAnalysisSession(technique, run.fileName);

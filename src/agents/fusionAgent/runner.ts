@@ -34,7 +34,16 @@ export function buildUniversalEvidenceNodes(): UniversalEvidenceNode[] {
   const xrdNodes = adaptXrdEvidence(xrdResult, xrdDataset.id, xrdDataset.sampleName);
 
   const xpsResult = runXpsProcessing(xpsDemoData);
-  const xpsNodes = adaptXpsEvidence(xpsResult, xpsDemoData.id, xpsDemoData.sampleName);
+  const xpsNodes = adaptXpsEvidence(xpsResult, {
+    datasetId: xpsDemoData.id,
+    sampleName: xpsDemoData.sampleName,
+    requestedBackgroundMethod: xpsResult.requestedBackgroundMethod,
+    effectiveBackgroundMethod: xpsResult.effectiveBackgroundMethod,
+    backgroundConverged: xpsResult.backgroundConverged,
+    backgroundIterations: xpsResult.backgroundIterations,
+    backgroundStatus: xpsResult.backgroundStatus,
+    fallbackReason: xpsResult.fallbackReason,
+  });
 
   const ftirResult = runFtirProcessing(ftirDemoData);
   const ftirNodes = adaptFtirEvidence(ftirResult, ftirDemoData.id, ftirDemoData.sampleName);

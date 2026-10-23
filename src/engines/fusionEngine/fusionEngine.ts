@@ -1115,6 +1115,14 @@ export function evaluateFusionEngine(nodes: UniversalEvidenceNode[]): FusedFindi
     return [];
   }
 
+  // Context, reference markers and unvalidated observations are not phase assignments.
+  // Preserve these in the source view; they cannot raise an inference tier.
+  nodes = nodes.filter(node => node.role !== 'contextual' && node.concept !== 'observation'
+    && Boolean(node.provenance?.datasetId && node.provenance?.createdAt)
+    && node.provenance?.matchSource !== 'reference_marker'
+    && node.provenance?.matchSource !== 'demo_preloaded'
+    && (!node.provenance?.authorityCeiling || node.provenance.authorityCeiling === 'VERIFIED'));
+
   interface PhaseCandidate {
     formula: string;
     polymorph?: string;
@@ -1139,6 +1147,8 @@ export function evaluateFusionEngine(nodes: UniversalEvidenceNode[]): FusedFindi
   }
 
   for (const node of nodes) {
+    // Only an existing structural phase assignment can seed a candidate.
+    if (node.technique !== 'XRD' && node.technique !== 'Raman') continue;
     let matchedFormula: string | undefined = node.provenance?.formula;
 
     for (const [regKey, regEntry] of Object.entries(CANONICAL_PHASE_REGISTRY)) {
@@ -1159,20 +1169,7 @@ export function evaluateFusionEngine(nodes: UniversalEvidenceNode[]): FusedFindi
       else if (poly === 'Tenorite') matchedFormula = 'CuO';
       else if (poly === 'Cuprite') matchedFormula = 'Cu2O';
       else if (poly === 'Zincite') matchedFormula = 'ZnO';
-      else if (poly === 'Tetragonal' || poly === 'Cubic') matchedFormula = 'CuFe2O4';
       else if (poly === 'Alpha-Quartz') matchedFormula = 'SiO2';
-    }
-
-    if (!matchedFormula && node.technique === 'XPS') {
-      for (const [regKey, regEntry] of Object.entries(CANONICAL_PHASE_REGISTRY)) {
-        for (const compatState of regEntry.compatibleOxidationStates) {
-          if (matchesOxidationState(node, compatState)) {
-            matchedFormula = regEntry.formula;
-            break;
-          }
-        }
-        if (matchedFormula) break;
-      }
     }
 
     if (matchedFormula) {
@@ -1205,7 +1202,7 @@ export function evaluateFusionEngine(nodes: UniversalEvidenceNode[]): FusedFindi
 
     const supportingContributions: TechniqueContribution[] = [];
     const contestingContributions: TechniqueContribution[] = [];
-    const inheritedCaveats: string[] = [];
+    const inheritedCaveats: string[] = ['Rule-based compatibility only; no independent scientific validation or uncertainty propagation was executed.'];
     const presentTechniques = new Set<string>();
 
     const regEntry = CANONICAL_PHASE_REGISTRY[candidate.formula.toUpperCase()];
@@ -1221,35 +1218,27 @@ export function evaluateFusionEngine(nodes: UniversalEvidenceNode[]): FusedFindi
           matchesPhase(node, { id: 'ref', technique: 'XRD', primaryAxis: 0, primaryAxisUnit: '', value: 0, valueUnit: '', label: candidate.formula, provenance: { createdAt: '', datasetId: '', formula: candidate.formula } }) ||
           (nodePoly && candidate.polymorph && nodePoly === candidate.polymorph);
 
-        if (phaseMatch) {
+        if (phaseMatch && !(nodePoly && candidate.polymorph && nodePoly !== candidate.polymorph)) {
           isSupported = true;
           contributionType = 'PHASE_MATCH';
         }
       } else if (node.technique === 'XPS') {
         const nodeFormula = node.provenance?.formula;
         let compat = false;
-        if (nodeFormula && nodeFormula.toUpperCase() === candidate.formula.toUpperCase()) {
+        if (node.concept === 'oxidation_state' && node.provenance?.authorityCeiling === 'VERIFIED'
+          && nodeFormula && nodeFormula.toUpperCase() === candidate.formula.toUpperCase()
+          && regEntry?.compatibleOxidationStates.some(state => matchesOxidationState(node, state))
+          && !regEntry.forbiddenStates.some(state => matchesOxidationState(node, state))) {
           compat = true;
-        } else if (regEntry) {
-          for (const state of regEntry.compatibleOxidationStates) {
-            if (matchesOxidationState(node, state)) {
-              compat = true;
-              break;
-            }
-          }
         }
         if (compat) {
           isSupported = true;
           contributionType = 'OXIDATION_STATE_CONSISTENCY';
         }
       } else if (node.technique === 'FTIR') {
-        if (node.concept === 'bonding' || !node.provenance?.matchSource || node.provenance.matchSource !== 'reference_db') {
-          isSupported = true;
-          contributionType = 'FUNCTIONAL_GROUP_SUPPORT';
-        } else {
-          isSupported = true;
-          contributionType = 'PHASE_MATCH';
-        }
+        // No approved phase-specific bonding-to-formula mapping exists here.
+        // Keep FTIR in the source presentation without promoting it to phase support.
+        continue;
       }
 
       if (isSupported) {
@@ -1258,7 +1247,7 @@ export function evaluateFusionEngine(nodes: UniversalEvidenceNode[]): FusedFindi
           technique: node.technique,
           contributionType,
           sourceNode: node,
-          rawConfidence: node.provenance?.rawConfidence ?? node.value ?? 0.8,
+          rawConfidence: node.provenance?.rawConfidence,
         });
       }
     }
@@ -1267,12 +1256,22 @@ export function evaluateFusionEngine(nodes: UniversalEvidenceNode[]): FusedFindi
 
     let isSurfaceBulkDiscrepancy = false;
     const hasBulkSupport = supportingContributions.some(c => c.technique === 'XRD' || c.technique === 'Raman');
-    const supporterOrigins = new Set(supportingContributions.map(c => c.sourceNode.provenance?.processingHash || c.sourceNode.provenance?.datasetId || c.sourceNode.id));
 
     for (const node of nodes) {
       if (supportingContributions.some(sc => sc.sourceNode === node)) continue;
 
-      if (node.technique === 'XPS' && regEntry) {
+      const nodePoly = extractPolymorph(`${node.label} ${node.provenance?.summary || ''}`);
+      if ((node.technique === 'XRD' || node.technique === 'Raman')
+        && node.provenance?.formula?.toUpperCase() === candidate.formula.toUpperCase()
+        && nodePoly && candidate.polymorph && nodePoly !== candidate.polymorph) {
+        presentTechniques.add(node.technique);
+        contestingContributions.push({ technique: node.technique, contributionType: 'CONTRADICTION', sourceNode: node,
+          rawConfidence: node.provenance?.rawConfidence });
+      }
+
+      if (node.technique === 'XPS' && node.concept === 'oxidation_state'
+        && node.provenance?.authorityCeiling === 'VERIFIED'
+        && node.provenance?.formula?.toUpperCase() === candidate.formula.toUpperCase() && regEntry) {
         const matchesForbidden = regEntry.forbiddenStates.some(state => matchesOxidationState(node, state));
         if (matchesForbidden) {
           const isSurfaceLayer = hasBulkSupport && (
@@ -1285,26 +1284,23 @@ export function evaluateFusionEngine(nodes: UniversalEvidenceNode[]): FusedFindi
             isSurfaceBulkDiscrepancy = true;
             surfaceStratifiedNodes.add(node);
             presentTechniques.add('XPS');
-            supportingContributions.push({
+            contestingContributions.push({
               technique: 'XPS',
-              contributionType: 'OXIDATION_STATE_CONSISTENCY',
+              contributionType: 'CONTRADICTION',
               sourceNode: node,
-              rawConfidence: node.provenance?.rawConfidence ?? node.value ?? 0.8,
+              rawConfidence: node.provenance?.rawConfidence,
             });
-            if (!inheritedCaveats.includes('Surface/bulk stratification detected: XPS indicates surface layer differing from bulk structural phase')) {
-              inheritedCaveats.push('Surface/bulk stratification detected: XPS indicates surface layer differing from bulk structural phase');
+            if (!inheritedCaveats.includes('Surface/bulk discrepancy: stratification is an unvalidated hypothesis, not a resolved contradiction.')) {
+              inheritedCaveats.push('Surface/bulk discrepancy: stratification is an unvalidated hypothesis, not a resolved contradiction.');
             }
           } else {
-            const nodeOrigin = node.provenance?.processingHash || node.provenance?.datasetId || node.id;
-            if (!supporterOrigins.has(nodeOrigin)) {
-              presentTechniques.add('XPS');
-              contestingContributions.push({
-                technique: 'XPS',
-                contributionType: 'CONTRADICTION',
-                sourceNode: node,
-                rawConfidence: node.provenance?.rawConfidence ?? node.value ?? 0.8,
-              });
-            }
+            presentTechniques.add('XPS');
+            contestingContributions.push({
+              technique: 'XPS',
+              contributionType: 'CONTRADICTION',
+              sourceNode: node,
+              rawConfidence: node.provenance?.rawConfidence,
+            });
           }
         }
       }
@@ -1327,8 +1323,8 @@ export function evaluateFusionEngine(nodes: UniversalEvidenceNode[]): FusedFindi
     }
 
     if (formulaEval.sameOriginDetected || polymorphEval.sameOriginDetected) {
-      if (!inheritedCaveats.includes('Demonstration Mode: Same-Origin Synthetic Data')) {
-        inheritedCaveats.push('Demonstration Mode: Same-Origin Synthetic Data');
+      if (!inheritedCaveats.includes('Shared source origin; independent corroboration not established.')) {
+        inheritedCaveats.push('Shared source origin; independent corroboration not established.');
       }
     }
 
@@ -1371,16 +1367,22 @@ function computeLevelTier(
   }
 
   const origins = new Set<string>();
+  const originTechniques = new Map<string, string>();
   const techniques = new Set<string>();
   let sameOriginDetected = false;
+  let missingOrigin = false;
+  const datasets = new Map<string, string>();
 
   for (const c of applicable) {
-    const originKey = c.sourceNode.provenance?.processingHash
-      || c.sourceNode.provenance?.datasetId
-      || c.sourceNode.id;
-    if (origins.has(originKey) && !techniques.has(c.technique)) {
+    const originKey = c.sourceNode.provenance?.processingHash || c.sourceNode.provenance?.datasetId;
+    if (!originKey) { missingOrigin = true; continue; }
+    const datasetId = c.sourceNode.provenance?.datasetId;
+    if (datasetId && datasets.has(datasetId) && datasets.get(datasetId) !== c.technique) sameOriginDetected = true;
+    if (datasetId) datasets.set(datasetId, c.technique);
+    if (originTechniques.has(originKey) && originTechniques.get(originKey) !== c.technique) {
       sameOriginDetected = true;
     }
+    originTechniques.set(originKey, c.technique);
     origins.add(originKey);
     techniques.add(c.technique);
   }
@@ -1397,7 +1399,7 @@ function computeLevelTier(
 
   let tier: FusionTier = 'SINGLE-SOURCE';
 
-  if (origins.size >= 2) {
+  if (origins.size >= 2 && techniques.size >= 2 && !sameOriginDetected && !missingOrigin) {
     if (level === 'polymorph') {
       tier = phaseMatchOrigins.size >= 2 ? 'CORROBORATED' : 'SUPPORTED';
     } else {

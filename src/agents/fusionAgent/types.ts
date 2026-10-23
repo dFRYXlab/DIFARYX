@@ -13,7 +13,8 @@ export interface TechniqueContribution {
   technique: string;
   contributionType: 'PHASE_MATCH' | 'OXIDATION_STATE_CONSISTENCY' | 'FUNCTIONAL_GROUP_SUPPORT' | 'CONTRADICTION';
   sourceNode: UniversalEvidenceNode;
-  rawConfidence: number;
+  /** Present only when the source explicitly records it. Never infer from signal intensity. */
+  rawConfidence?: number;
 }
 
 export interface FusedFinding {

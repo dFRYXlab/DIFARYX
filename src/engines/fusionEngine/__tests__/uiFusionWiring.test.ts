@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateCrossTechConsistency } from '../../../pages/MultiTechWorkspace';
 
-test('UI fusion path derives from evaluateFusionEngine rather than static strings', () => {
+test('legacy consistency helper fails closed without source-bound Results', () => {
   const mockClaim = {
     id: 'spinel-ferrite',
     title: 'Spinel ferrite structure',
@@ -13,8 +13,7 @@ test('UI fusion path derives from evaluateFusionEngine rather than static string
 
   const output = generateCrossTechConsistency(mockClaim, []);
   
-  // Verify that it returns dynamic evaluation output from runUniversalFusionAgent / evaluateFusionEngine
-  // instead of the legacy static string 'Raman vibrational symmetry and XRD long-range order independently converge...'
+  // Narrative evidence has no exact Result lineage and must not trigger Demo processors.
   assert.notEqual(
     output,
     'Raman vibrational symmetry and XRD long-range order independently converge on cubic spinel structure. FTIR metal-oxygen band provides additional support. No contradictions observed across techniques.',
@@ -22,7 +21,7 @@ test('UI fusion path derives from evaluateFusionEngine rather than static string
   );
 
   assert.ok(
-    output.includes('Evaluation Tier:') || output.includes('unweighted fusion evaluation'),
-    `Output must reflect evaluateFusionEngine output, got: ${output}`
+    output.includes('No source-bound phase matches') && output.includes('not scientific validation'),
+    `Output must expose the missing source contract, got: ${output}`
   );
 });
