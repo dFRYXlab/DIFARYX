@@ -1,3 +1,4 @@
+import { getRecordStorage, recordStorage } from '../utils/recordNamespace';
 /**
  * XRD Workflow Runtime Context
  *
@@ -53,7 +54,7 @@ interface XrdRuntimeSessionPacket {
 function readSessionPacket(): XrdRuntimeSessionPacket | null {
   try {
     if (typeof window === 'undefined') return null;
-    const raw = window.localStorage.getItem(XRD_RUNTIME_SESSION_KEY);
+    const raw = getRecordStorage().getItem(XRD_RUNTIME_SESSION_KEY);
     if (!raw) return null;
     return JSON.parse(raw) as XrdRuntimeSessionPacket;
   } catch {
@@ -63,13 +64,13 @@ function readSessionPacket(): XrdRuntimeSessionPacket | null {
 
 function writeSessionPacket(packet: XrdRuntimeSessionPacket): void {
   if (typeof window === 'undefined') return;
-  window.localStorage.setItem(XRD_RUNTIME_SESSION_KEY, JSON.stringify(packet));
+  getRecordStorage().setItem(XRD_RUNTIME_SESSION_KEY, JSON.stringify(packet));
 }
 
 function clearSessionPacket(): void {
   try {
     if (typeof window === 'undefined') return;
-    window.localStorage.removeItem(XRD_RUNTIME_SESSION_KEY);
+    getRecordStorage().removeItem(XRD_RUNTIME_SESSION_KEY);
   } catch {
     // Silently ignore.
   }
@@ -262,7 +263,7 @@ const XRD_ACTIVE_SESSION_DRAFT_KEY = 'difaryx_xrd_active_session_draft';
 function loadSessionDraft(): XrdWorkflowSession | null {
   try {
     if (typeof window === 'undefined') return null;
-    const raw = window.sessionStorage.getItem(XRD_ACTIVE_SESSION_DRAFT_KEY);
+    const raw = recordStorage(window.sessionStorage).getItem(XRD_ACTIVE_SESSION_DRAFT_KEY);
     if (!raw) return null;
     return JSON.parse(raw) as XrdWorkflowSession;
   } catch {
@@ -413,9 +414,9 @@ export function XrdWorkflowRuntimeProvider({ children }: XrdWorkflowRuntimeProvi
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (currentSession) {
-      window.sessionStorage.setItem(XRD_ACTIVE_SESSION_DRAFT_KEY, JSON.stringify(currentSession));
+      recordStorage(window.sessionStorage).setItem(XRD_ACTIVE_SESSION_DRAFT_KEY, JSON.stringify(currentSession));
     } else {
-      window.sessionStorage.removeItem(XRD_ACTIVE_SESSION_DRAFT_KEY);
+      recordStorage(window.sessionStorage).removeItem(XRD_ACTIVE_SESSION_DRAFT_KEY);
     }
   }, [currentSession]);
 

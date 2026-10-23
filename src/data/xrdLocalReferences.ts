@@ -1,3 +1,4 @@
+import { getRecordStorage, scopedRecordKey } from '../utils/recordNamespace';
 import type {
   XRDLocalReferenceApprovalStatus,
   XRDLocalReferenceParseResult,
@@ -201,7 +202,7 @@ function readAll(): XRDStoredLocalReferenceRecord[] {
   if (!canUseStorage()) return [];
 
   try {
-    const raw = window.localStorage.getItem(XRD_LOCAL_REFERENCES_STORAGE_KEY);
+    const raw = getRecordStorage().getItem(XRD_LOCAL_REFERENCES_STORAGE_KEY);
     if (!raw) return [];
 
     const parsed = JSON.parse(raw);
@@ -221,7 +222,7 @@ function writeAll(records: XRDStoredLocalReferenceRecord[]): boolean {
   if (!canUseStorage()) return false;
 
   try {
-    window.localStorage.setItem(
+    getRecordStorage().setItem(
       XRD_LOCAL_REFERENCES_STORAGE_KEY,
       JSON.stringify(records.map(compactRecord).sort(sortBySavedAtDesc).slice(0, MAX_STORED_DRAFTS)),
     );
@@ -229,6 +230,27 @@ function writeAll(records: XRDStoredLocalReferenceRecord[]): boolean {
   } catch {
     return false;
   }
+}
+
+/** Mutations must not replace an unreadable catalog with an empty one. */
+function readAllForMutation(): XRDStoredLocalReferenceRecord[] | null {
+  if (!canUseStorage()) return null;
+  try {
+    const raw = window.localStorage.getItem(scopedRecordKey(XRD_LOCAL_REFERENCES_STORAGE_KEY));
+    if (raw === null) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length > MAX_STORED_DRAFTS || !parsed.every(isStoredLocalReferenceRecord)) return null;
+    return parsed.map(compactRecord);
+  } catch {
+    return null;
+  }
+}
+
+/** Distinguish unreadable storage from a genuinely empty reference catalog. */
+export function getXrdLocalReferenceStorageIssue(): string | null {
+  return readAllForMutation() === null
+    ? 'Stored local references could not be read. Existing records have been retained. Saving, reviewing and deleting references are blocked until browser storage is available and the stored catalog is valid.'
+    : null;
 }
 
 function sortBySavedAtDesc(a: XRDStoredLocalReferenceRecord, b: XRDStoredLocalReferenceRecord): number {
@@ -327,12 +349,15 @@ export function buildXrdLocalReferenceDraftFromParseResult(
 export function saveXrdLocalReferenceDraft(
   record: XRDStoredLocalReferenceRecord,
 ): XRDStoredLocalReferenceRecord | null {
+  if (record.parseResult.peaks.length > MAX_STORED_PEAKS_PER_DRAFT
+    || (record.parseResult.fileKind === 'text_peak_list' && (record.parseResult.parsedRowCount ?? 0) > MAX_STORED_PEAKS_PER_DRAFT)) return null;
   const compactedRecord = compactRecord(record);
-  const existing = readAll();
+  const existing = readAllForMutation();
+  if (!existing || (existing.length >= MAX_STORED_DRAFTS && !existing.some(item => item.id === record.id))) return null;
   const next = [
     compactedRecord,
     ...existing.filter((item) => item.id !== compactedRecord.id),
-  ].slice(0, MAX_STORED_DRAFTS);
+  ];
 
   return writeAll(next) ? compactedRecord : null;
 }
@@ -350,7 +375,8 @@ export function readLatestXrdLocalReferenceDraft(projectId?: string): XRDStoredL
 }
 
 export function deleteXrdLocalReferenceDraft(id: string): boolean {
-  const existing = readAll();
+  const existing = readAllForMutation();
+  if (!existing) return false;
   const next = existing.filter((record) => record.id !== id);
   if (next.length === existing.length) return false;
   return writeAll(next);
@@ -445,7 +471,8 @@ function updateXrdLocalReferenceDraft(
   id: string,
   updater: (record: XRDStoredLocalReferenceRecord) => XRDStoredLocalReferenceRecord,
 ): XRDStoredLocalReferenceRecord | null {
-  const existing = readAll();
+  const existing = readAllForMutation();
+  if (!existing) return null;
   const target = existing.find((record) => record.id === id);
   if (!target) return null;
 

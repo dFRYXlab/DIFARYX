@@ -1,3 +1,4 @@
+import { getRecordStorage } from '../utils/recordNamespace';
 /**
  * XRD Backend Evidence Persistence
  *
@@ -147,7 +148,7 @@ function canUseStorage(): boolean {
 function readAll(): XRDBackendEvidenceRecord[] {
   if (!canUseStorage()) return [];
   try {
-    const raw = window.localStorage.getItem(XRD_BACKEND_EVIDENCE_KEY);
+    const raw = getRecordStorage().getItem(XRD_BACKEND_EVIDENCE_KEY);
     return raw ? (JSON.parse(raw) as XRDBackendEvidenceRecord[]) : [];
   } catch {
     return [];
@@ -157,7 +158,7 @@ function readAll(): XRDBackendEvidenceRecord[] {
 function writeAll(records: XRDBackendEvidenceRecord[]): void {
   if (!canUseStorage()) return;
   try {
-    window.localStorage.setItem(XRD_BACKEND_EVIDENCE_KEY, JSON.stringify(records));
+    getRecordStorage().setItem(XRD_BACKEND_EVIDENCE_KEY, JSON.stringify(records));
   } catch {
     // Silently ignore quota errors.
   }

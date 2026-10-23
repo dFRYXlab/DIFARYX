@@ -10,19 +10,9 @@ import React from 'react';
 import { Lock } from 'lucide-react';
 
 interface XRDBoundaryPanelProps {
-  enabled: boolean;
-  claimMode: string;
-  requireComplementaryEvidence: boolean;
-  requireReferenceSetForMatch: boolean;
-  requireSampleContextForTargetedMatch: boolean;
-  allowIdentityClaim: boolean;
-  allowPhasePurityClaim: boolean;
-  claimModeOptions: Array<{ value: string; label: string }>;
-  onEnabledChange: (enabled: boolean) => void;
-  onClaimModeChange: (claimMode: string) => void;
-  onRequireComplementaryEvidenceChange: (value: boolean) => void;
-  onRequireReferenceSetForMatchChange: (value: boolean) => void;
-  onRequireSampleContextForTargetedMatchChange: (value: boolean) => void;
+  allowIdentityClaim?: boolean;
+  allowPhasePurityClaim?: boolean;
+  boundaryNotes?: string[];
 }
 
 function Panel({ title, icon, children }: { title: string; icon: React.ReactNode; children: React.ReactNode }) {
@@ -37,63 +27,6 @@ function Panel({ title, icon, children }: { title: string; icon: React.ReactNode
   );
 }
 
-function XRDStatusText({ tone, children }: { tone: 'neutral' | 'info' | 'warning'; children: React.ReactNode }) {
-  const bgClass = {
-    neutral: 'bg-slate-50 border-slate-200 text-slate-700',
-    info: 'bg-blue-50 border-blue-200 text-blue-700',
-    warning: 'bg-amber-50 border-amber-200 text-amber-700',
-  }[tone];
-
-  return (
-    <p className={`rounded border px-2 py-1.5 text-[10px] leading-relaxed ${bgClass}`}>
-      {children}
-    </p>
-  );
-}
-
-function XRDToggleField({ label, checked, onChange }: { label: string; checked: boolean; onChange: (value: boolean) => void }) {
-  return (
-    <label className="flex cursor-pointer items-center justify-between gap-2 text-[10px]">
-      <span className="font-semibold text-text-muted">{label}</span>
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        className="h-3 w-3 cursor-pointer rounded border-border text-primary focus:ring-1 focus:ring-primary"
-      />
-    </label>
-  );
-}
-
-function XRDSelectField({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: string;
-  options: Array<{ value: string; label: string }>;
-  onChange: (value: string) => void;
-}) {
-  return (
-    <label className="flex flex-col gap-1 text-[10px]">
-      <span className="font-semibold text-text-muted">{label}</span>
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="rounded border border-border bg-surface px-1.5 py-1 text-[10px] text-text-main focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-      >
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
 function Metric({ label, value }: { label: string; value: string | number }) {
   return (
     <div className="flex items-baseline justify-between gap-2 text-[10px]">
@@ -104,63 +37,32 @@ function Metric({ label, value }: { label: string; value: string | number }) {
 }
 
 export function XRDBoundaryPanel({
-  enabled,
-  claimMode,
-  requireComplementaryEvidence,
-  requireReferenceSetForMatch,
-  requireSampleContextForTargetedMatch,
-  allowIdentityClaim,
-  allowPhasePurityClaim,
-  claimModeOptions,
-  onEnabledChange,
-  onClaimModeChange,
-  onRequireComplementaryEvidenceChange,
-  onRequireReferenceSetForMatchChange,
-  onRequireSampleContextForTargetedMatchChange,
+  allowIdentityClaim = false,
+  allowPhasePurityClaim = false,
+  boundaryNotes = [],
 }: XRDBoundaryPanelProps) {
+  // Filter out canonical notes that merely restate identity confirmation or phase purity confirmation
+  const nonRedundantNotes = boundaryNotes.filter(
+    (note) => !/identity confirmation/i.test(note) && !/phase purity/i.test(note)
+  );
+
   return (
-    <Panel title="Boundary" icon={<Lock size={13} />}>
-      <XRDStatusText tone="warning">
-        Identity confirmation and phase purity confirmation remain blocked.
-      </XRDStatusText>
-      <div className="mt-2 grid grid-cols-2 gap-2">
-        <div className="col-span-2">
-          <XRDToggleField
-            label="Boundary gate"
-            checked={enabled}
-            onChange={onEnabledChange}
-          />
-        </div>
-        <div className="col-span-2">
-          <XRDSelectField
-            label="Claim mode"
-            value={claimMode}
-            options={claimModeOptions}
-            onChange={onClaimModeChange}
-          />
-        </div>
-        <XRDToggleField
-          label="Require complementary evidence"
-          checked={requireComplementaryEvidence}
-          onChange={onRequireComplementaryEvidenceChange}
-        />
-        <XRDToggleField
-          label="Require reference set"
-          checked={requireReferenceSetForMatch}
-          onChange={onRequireReferenceSetForMatchChange}
-        />
-        <div className="col-span-2">
-          <XRDToggleField
-            label="Require sample context for targeted match"
-            checked={requireSampleContextForTargetedMatch}
-            onChange={onRequireSampleContextForTargetedMatchChange}
-          />
-        </div>
-      </div>
-      <div className="mt-2 space-y-1">
-        <Metric label="Identity confirmation" value={allowIdentityClaim ? 'Enabled' : 'Blocked'} />
+    <Panel title="Technical Boundary" icon={<Lock size={13} />}>
+      <div className="space-y-1">
+        <Metric label="Chemical identity confirmation" value={allowIdentityClaim ? 'Enabled' : 'Blocked'} />
         <Metric label="Phase purity confirmation" value={allowPhasePurityClaim ? 'Enabled' : 'Blocked'} />
       </div>
+
+      {nonRedundantNotes.length > 0 && (
+        <div className="mt-2 space-y-1">
+          <p className="text-[9px] font-bold uppercase tracking-wide text-text-muted">Boundary notes</p>
+          <ul className="space-y-0.5 text-[10px] leading-relaxed text-text-muted">
+            {nonRedundantNotes.map((note) => (
+              <li key={note}>- {note}</li>
+            ))}
+          </ul>
+        </div>
+      )}
     </Panel>
   );
 }
