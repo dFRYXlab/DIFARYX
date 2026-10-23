@@ -9,8 +9,9 @@ export interface XpsPeak {
   id: string;
   bindingEnergy: number; // eV
   intensity: number; // counts
-  fwhm: number; // eV
-  area: number; // integrated intensity
+  fwhm?: number; // eV; absent when half-height crossings are unavailable
+  area?: number; // unavailable for survey screening; no profile-based estimate
+  prominence?: number; // topological prominence on the detection trace
   assignment?: string; // chemical state assignment
 }
 
@@ -46,6 +47,21 @@ export interface XpsDataset {
   baseline: number[]; // background intensity
   peaks: XpsPeak[];
   matches: XpsChemicalStateMatch[];
+}
+
+export const XPS_PROCESSING_ALGORITHM_VERSION = 'xps-processing-v3';
+export const XPS_LEGACY_PROCESSING_ALGORITHM_VERSION = 'xps-processing-v1';
+
+/**
+ * Resolves XPS scientific-processing algorithm version for an XPS record.
+ * Missing / undefined version is interpreted as legacy XPS processing v1 ('xps-processing-v1').
+ * Crucially, this read-time resolver does NOT mutate the underlying object or storage.
+ */
+export function resolveXpsProcessingAlgorithmVersion(version?: string | null): string {
+  if (version && typeof version === 'string' && version.trim().length > 0) {
+    return version;
+  }
+  return XPS_LEGACY_PROCESSING_ALGORITHM_VERSION;
 }
 
 /**

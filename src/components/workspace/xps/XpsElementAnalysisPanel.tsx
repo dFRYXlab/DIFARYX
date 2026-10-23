@@ -1,311 +1,85 @@
-import React, { useEffect, useMemo } from 'react';
-import { ArrowLeft, Atom, AlertTriangle, BookOpen, Layers, Shield } from 'lucide-react';
-import { Graph } from '../../ui/Graph';
-import { sanitizeScientificWording } from '../../../utils/claimBoundaryPresentation';
-import {
-  getElementRegionWindow,
-  getReferencesForElement,
-} from '../../../data/xpsReferenceData';
-import {
-  runXpsProcessing,
-  type XpsProcessingParams,
-  type StateAggregation,
-} from '../../../agents/xpsAgent/runner';
-import type { XpsDataset } from '../../../data/xpsDemoData';
-import { levelToConfidence } from '../../../data/xpsElementEvidence';
-import type { XpsElementEvidence } from '../../../agent/mcp/types';
+import React, { useMemo } from 'react';
+import { ArrowLeft, Atom, BookOpen } from 'lucide-react';
+import { Graph, type PeakMarker } from '../../ui/Graph';
+import { ScientificFeatureTable, type ScientificFeature } from '../ScientificFeatureTable';
+import { getElementRegionWindow, getReferencesForElement } from '../../../data/xpsReferenceData';
+import { formatXpsPosition } from '../../../utils/xpsDisplayFormatting';
+import type { GraphViewportAction } from '../../../utils/graphViewport';
 
-/**
- * Element Selection Analysis — in-place, survey-first sub-view.
- *
- * Renders a FILTERED interpretation of the authoritative survey spectrum for a
- * single selected element. The peak set is derived from the same XPS processing
- * as the survey (region-focused = strict subset of the survey detection), so the
- * Survey View and Element View never disagree. All reference states come from the
- * canonical XPS reference module — no parallel data, no speculative claims.
- */
+export const XPS_REGIONAL_FITTING_UNAVAILABLE =
+  'Regional component fitting is unavailable. The existing path rescaled intensities and widths without optimizing a model. No fitted result, assignment or confidence was produced. Source data and any acknowledged survey result are unchanged.';
 
-interface XpsElementAnalysisPanelProps {
-  /** Element selected from the survey (e.g. 'Cu'). */
-  element: string;
-  /** Authoritative survey spectrum points: x = binding energy (eV), y = counts. */
-  spectrumPoints: Array<{ x: number; y: number }>;
-  /** Current XPS processing parameters (calibration, background, smoothing...). */
-  processingParams?: XpsProcessingParams;
-  /** Restore the original survey context. */
-  onBackToSurvey: () => void;
-  /**
-   * Emits the element-focused evidence derived from the (deterministic) survey
-   * processing so the workspace can persist it for the agent reasoning layer.
-   */
-  onElementEvidence?: (evidence: XpsElementEvidence) => void;
+/** View-only subset: preserve exact point/feature objects and acquisition order. */
+export function inspectXpsRegion(element: string, points: Array<{x: number; y: number}>, features: ScientificFeature[]) {
+  const window = getElementRegionWindow(element);
+  return { window,
+    points: window ? points.filter(p => p.x >= window.min && p.x <= window.max) : [],
+    features: window ? features.filter(p => p.position !== undefined && p.position >= window.min && p.position <= window.max) : [],
+  };
 }
 
-const CONFIDENCE_STYLE: Record<string, string> = {
-  high: 'bg-emerald-50 border-emerald-200 text-emerald-700',
-  medium: 'bg-amber-50 border-amber-200 text-amber-700',
-  low: 'bg-slate-50 border-slate-200 text-slate-600',
-};
+interface XpsElementAnalysisPanelProps {
+  element: string;
+  spectrumPoints: Array<{x: number; y: number}>;
+  features: ScientificFeature[];
+  intensityLabel: string;
+  spectrumLabel: string;
+  sourceLabel: string;
+  elements: string[];
+  selectedPeakPosition: number | null;
+  onPeakSelect: (position: number | null) => void;
+  onElementSelect: (element: string) => void;
+  onBackToSurvey: () => void;
+  viewportCommand?: {sequence: number; action: GraphViewportAction} | null;
+  processingError?: string | null;
+}
 
-export function XpsElementAnalysisPanel({
-  element,
-  spectrumPoints,
-  processingParams,
-  onBackToSurvey,
-  onElementEvidence,
-}: XpsElementAnalysisPanelProps) {
-  const regionWindow = getElementRegionWindow(element);
+export function XpsElementAnalysisPanel({element, spectrumPoints, features, intensityLabel, spectrumLabel,
+  sourceLabel, elements, selectedPeakPosition, onPeakSelect, onElementSelect, onBackToSurvey, viewportCommand, processingError}: XpsElementAnalysisPanelProps) {
+  const region = useMemo(() => inspectXpsRegion(element, spectrumPoints, features), [element, spectrumPoints, features]);
   const references = useMemo(() => getReferencesForElement(element), [element]);
+  const markers: PeakMarker[] = region.features.map(f => ({position:f.position!, intensity:f.intensity!,
+    fwhm:f.fwhm, label:f.label, role:'selected'}));
 
-  // Region-focused processing = the survey detection filtered to this element's
-  // core-level window (deterministic, reproducible, traceable).
-  const result = useMemo(() => {
-    if (!spectrumPoints.length || !regionWindow) return null;
-    const dataset: XpsDataset = {
-      id: `element-view-${element}`,
-      label: `${element} ${regionWindow.label}`,
-      region: regionWindow.label,
-      sampleName: 'Survey-derived element view',
-      fileName: 'survey',
-      signal: {
-        bindingEnergy: spectrumPoints.map((p) => p.x),
-        intensity: spectrumPoints.map((p) => p.y),
-      },
-      baseline: [],
-      peaks: [],
-      matches: [],
-    };
-    return runXpsProcessing(dataset, { ...processingParams, region: regionWindow.label });
-  }, [element, spectrumPoints, processingParams, regionWindow]);
-
-  const focusedSpectrum = useMemo(() => {
-    if (!regionWindow) return spectrumPoints;
-    return spectrumPoints.filter((p) => p.x >= regionWindow.min && p.x <= regionWindow.max);
-  }, [spectrumPoints, regionWindow]);
-
-  const matchedPeaks = result?.peaks ?? [];
-  const aggregations: StateAggregation[] = result?.stateAggregations ?? [];
-  const confidence = result?.confidence ?? 'low';
-  const caveats = result?.caveats ?? [];
-
-  // Emit element-focused evidence (deterministic, derived from the survey
-  // processing) so the workspace can persist it for the agent reasoning layer.
-  useEffect(() => {
-    if (!onElementEvidence || !result || !regionWindow) return;
-    const elementAggregations = aggregations.filter((agg) => agg.element === element);
-    const elementMatches = result.matches?.filter((m) => m.element === element) ?? [];
-    const firstMatch = elementMatches[0];
-    const evidence: XpsElementEvidence = {
-      selectedElement: element,
-      candidateStates: elementAggregations.map((agg) => ({
-        label: agg.state,
-        confidence: levelToConfidence(agg.confidence),
-        matchedPeaks: agg.matchedCount,
-      })),
-      satellitePresent: elementAggregations.some((agg) => agg.hasSatellite),
-      regionWindow: { min: regionWindow.min, max: regionWindow.max },
-      caveats: result.caveats,
-      dbSource: firstMatch?.dbSource,
-      sourceId: firstMatch?.sourceId,
-      sourceDoi: firstMatch?.sourceDoi,
-      matchSource: firstMatch?.matchSource,
-      formula: firstMatch?.formula,
-    };
-    onElementEvidence(evidence);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [element, result, regionWindow]);
-
-  return (
-    <div className="min-h-0 flex-1 overflow-auto p-3 space-y-3">
-      {/* Header / context */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Atom size={16} className="text-primary" />
-          <div>
-            <h3 className="text-sm font-bold text-text-main">
-              Element Selection Analysis — {element}
-            </h3>
-            <p className="text-[11px] text-text-muted">
-              Filtered interpretation of the survey scan
-              {regionWindow ? ` · region ${regionWindow.label} (${regionWindow.min}–${regionWindow.max} eV)` : ''}
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={onBackToSurvey}
-          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-semibold text-text-main hover:bg-surface-hover transition-colors"
-        >
-          <ArrowLeft size={13} /> Back to Survey
-        </button>
+  return <div className="min-h-0 flex-1 space-y-3 overflow-auto p-3">
+    <div className="flex flex-wrap items-start justify-between gap-2">
+      <div className="min-w-0">
+        <h3 className="flex items-center gap-2 text-sm font-semibold"><Atom size={16}/>{element} regional inspection</h3>
+        <p className="mt-1 text-xs text-text-muted">{region.window?.label} · {region.window ? `${region.window.min}–${region.window.max} eV` : 'Window unavailable'}</p>
       </div>
-
-      {!regionWindow ? (
-        <div className="rounded border border-border bg-surface-hover/30 p-3 text-xs text-text-muted">
-          No canonical reference window is available for {element}.
-        </div>
-      ) : (
-        <>
-          {/* Focused spectrum (reuses the shared Graph component) */}
-          <div className="rounded border border-border bg-background p-2">
-            <div className="h-[260px]">
-              <Graph
-                type="xps"
-                height="100%"
-                externalData={focusedSpectrum}
-                xAxisLabel="Binding energy (eV)"
-                yAxisLabel="Counts"
-                showBackground={false}
-                showCalculated={false}
-                showResidual={false}
-              />
-            </div>
-          </div>
-
-          {/* Scientific confidence indicator (evidence-bound, hedged) */}
-          <div className="rounded border border-border bg-surface-hover/30 p-3">
-            <div className="flex items-center gap-2">
-              <Shield size={14} className="text-primary" />
-              <span className="text-[10px] font-bold uppercase tracking-wider text-text-main">
-                Evidence confidence
-              </span>
-              <span
-                className={`ml-auto rounded-full border px-2 py-0.5 text-[10px] font-semibold ${CONFIDENCE_STYLE[confidence] ?? CONFIDENCE_STYLE.low}`}
-              >
-                {confidence.toUpperCase()}
-              </span>
-            </div>
-            {caveats.length > 0 && (
-              <ul className="mt-2 space-y-1">
-                {caveats.map((caveat, i) => (
-                  <li key={i} className="text-[11px] leading-snug text-text-muted">
-                    - {sanitizeScientificWording(caveat)}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <p className="mt-2 border-t border-border/60 pt-2 text-[10px] italic text-text-muted">
-              {sanitizeScientificWording(
-                `Region-focused evidence for ${element}; surface-sensitive assignment requires complementary validation and does not by itself establish bulk composition.`,
-              )}
-            </p>
-          </div>
-
-          {/* Core-level reference states (canonical) */}
-          <div className="rounded border border-border bg-background">
-            <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-              <BookOpen size={13} className="text-primary" />
-              <span className="text-[10px] font-bold uppercase tracking-wider text-text-main">
-                Reference core-level states ({element})
-              </span>
-            </div>
-            <table className="w-full text-left">
-              <thead className="bg-surface-hover text-[10px] uppercase tracking-wide text-text-muted">
-                <tr>
-                  <th className="px-3 py-1.5 font-bold">Oxidation state</th>
-                  <th className="px-3 py-1.5 font-bold">Core level</th>
-                  <th className="px-3 py-1.5 font-bold">BE (eV)</th>
-                  <th className="px-3 py-1.5 font-bold">Spin-orbit</th>
-                  <th className="px-3 py-1.5 font-bold">Satellite</th>
-                </tr>
-              </thead>
-              <tbody>
-                {references.map((ref, i) => (
-                  <tr key={`${ref.oxidationState}-${ref.coreLevel}-${i}`} className="border-t border-border/60 text-xs">
-                    <td className="px-3 py-1.5 font-semibold text-text-main">{ref.oxidationState}</td>
-                    <td className="px-3 py-1.5 font-mono text-text-main">{ref.coreLevel}</td>
-                    <td className="px-3 py-1.5 font-mono text-text-main">{ref.bindingEnergy.toFixed(1)}</td>
-                    <td className="px-3 py-1.5 text-text-muted">
-                      {ref.spinOrbitSplitting != null ? `${ref.spinOrbitSplitting.toFixed(1)} eV` : '—'}
-                    </td>
-                    <td className="px-3 py-1.5 text-text-muted">
-                      {ref.satelliteOffset != null
-                        ? `+${ref.satelliteOffset.toFixed(1)} eV`
-                        : '—'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <p className="px-3 py-1.5 text-[10px] text-text-muted">
-              Source: {references[0]?.literatureSource ?? 'canonical XPS reference database'}
-            </p>
-          </div>
-
-          {/* Matched peaks (from the same survey processing, region-focused) */}
-          <div className="rounded border border-border bg-background">
-            <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-              <Layers size={13} className="text-primary" />
-              <span className="text-[10px] font-bold uppercase tracking-wider text-text-main">
-                Matched peaks in region ({matchedPeaks.length})
-              </span>
-            </div>
-            {matchedPeaks.length > 0 ? (
-              <table className="w-full text-left">
-                <thead className="bg-surface-hover text-[10px] uppercase tracking-wide text-text-muted">
-                  <tr>
-                    <th className="px-3 py-1.5 font-bold">BE (eV)</th>
-                    <th className="px-3 py-1.5 font-bold">Intensity</th>
-                    <th className="px-3 py-1.5 font-bold">Candidate assignment</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {matchedPeaks.map((peak, i) => (
-                    <tr key={i} className="border-t border-border/60 text-xs">
-                      <td className="px-3 py-1.5 font-mono text-text-main">{peak.bindingEnergy.toFixed(1)}</td>
-                      <td className="px-3 py-1.5 font-mono text-text-muted">{Math.round(peak.intensity)}</td>
-                      <td className="px-3 py-1.5 text-text-muted">{peak.assignment || 'Unassigned'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <p className="px-3 py-2 text-[11px] text-text-muted">
-                No survey peaks fall within the {element} core-level window.
-              </p>
-            )}
-          </div>
-
-          {/* Oxidation-state candidates (state aggregations) */}
-          {aggregations.length > 0 && (
-            <div className="rounded border border-border bg-background">
-              <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-                <AlertTriangle size={13} className="text-amber-600" />
-                <span className="text-[10px] font-bold uppercase tracking-wider text-text-main">
-                  Oxidation-state candidates
-                </span>
-              </div>
-              <ul className="divide-y divide-border/60">
-                {aggregations
-                  .filter((agg) => agg.element === element)
-                  .map((agg, i) => (
-                    <li key={i} className="px-3 py-2 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-text-main">{agg.state}</span>
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${CONFIDENCE_STYLE[agg.confidence] ?? CONFIDENCE_STYLE.low}`}
-                        >
-                          {agg.confidence.toUpperCase()}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-text-muted">
-                        Orbitals: {agg.matchedOrbitals.join(', ') || '—'}
-                        {agg.hasPrimary ? ' · primary present' : ''}
-                        {agg.hasSpinOrbitPartner ? ' · spin-orbit partner' : ''}
-                        {agg.hasSatellite ? ' · satellite evidence' : ''}
-                      </p>
-                      {agg.caveats.length > 0 && (
-                        <p className="mt-0.5 text-[10px] italic text-amber-700">
-                          {sanitizeScientificWording(agg.caveats[0])}
-                        </p>
-                      )}
-                    </li>
-                  ))}
-              </ul>
-            </div>
-          )}
-        </>
-      )}
+      <button type="button" onClick={onBackToSurvey} className="inline-flex items-center gap-1 rounded border border-border px-2 py-1.5 text-xs font-semibold focus-visible:ring-2 focus-visible:ring-primary"><ArrowLeft size={13}/>Back to survey</button>
     </div>
-  );
+    <label className="flex flex-wrap items-center gap-2 text-xs">Element window
+      <select aria-label="Inspect element window" value={element} onChange={e=>onElementSelect(e.target.value)} className="min-w-0 rounded border border-border bg-surface px-2 py-1.5">
+        {elements.map(e=><option key={e} value={e}>{getElementRegionWindow(e)?.label ?? e}</option>)}
+      </select>
+    </label>
+    <p className="break-words text-xs text-text-muted">Source: {sourceLabel}. Cropped {spectrumLabel.toLowerCase()}; no independently acquired high-resolution core-level data are established.</p>
+    <p className="text-xs text-text-muted">Changing this window inspects existing points and candidates. It does not process, fit, assign chemical states or save scientific evidence.</p>
+    <p role="status" className="text-xs text-text-muted">Region inspection: view only. Regional fitting: unavailable.</p>
+    {processingError && <p role="alert" className="rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-950">{processingError}</p>}
+    {!region.window || region.points.length < 2 ? <p role="status" className="text-xs">No compatible source points in this reference window.</p> :
+      <div className="h-[280px] min-h-[240px] rounded border border-border">
+        <Graph key={element} type="xps" height="100%" externalData={region.points} peakMarkers={markers}
+          selectedPeakPosition={selectedPeakPosition} onPeakSelect={onPeakSelect} viewportCommand={viewportCommand}
+          xAxisLabel="Binding energy (eV)" yAxisLabel={intensityLabel} primarySeriesLabel={`${spectrumLabel} crop`}
+          showBackground={false} showCalculated={false} showResidual={false}/>
+      </div>}
+    <section aria-label="Regional candidate measurements">
+      <h4 className="mb-1 text-xs font-semibold">Recorded candidates in this window ({region.features.length})</h4>
+      <p className="mb-2 text-xs text-text-muted">Intensity: {intensityLabel}. Positions, intensities and available FWHM are unchanged from the displayed result.</p>
+      {region.features.length === 0 ? <p className="text-xs text-text-muted">No recorded candidates are available in this window.</p> :
+        <ScientificFeatureTable technique="xps" features={region.features} selectedPosition={selectedPeakPosition}
+          onSelectFeature={f=>onPeakSelect(f.position!)}/>}
+    </section>
+    <p className="rounded border border-border p-2 text-xs text-text-muted">Component fitting, chemical-state interpretation and confidence are unavailable. Survey-window proximity does not identify an element or oxidation state.</p>
+    <details className="rounded border border-border p-2 text-xs">
+      <summary className="cursor-pointer font-semibold"><BookOpen size={13} className="mr-1 inline"/>Supplied reference energies ({element})</summary>
+      <p className="my-2 text-text-muted">Reference context only; these are not measured peaks or assignments.</p>
+      <div tabIndex={0} aria-label="Element reference energies" className="overflow-x-auto">
+        <table className="w-full text-left"><thead><tr><th className="p-1">Reference state</th><th className="p-1">Core level</th><th className="p-1">BE (eV)</th><th className="p-1">Source</th></tr></thead>
+          <tbody>{references.map((r,i)=><tr key={i}><td className="p-1">{r.oxidationState}</td><td className="p-1">{r.coreLevel}</td><td className="p-1">{formatXpsPosition(r.bindingEnergy)}</td><td className="p-1">{r.literatureSource}</td></tr>)}</tbody></table>
+      </div>
+    </details>
+  </div>;
 }
