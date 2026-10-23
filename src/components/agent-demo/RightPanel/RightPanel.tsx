@@ -1,210 +1,90 @@
-import React, { useEffect, useState } from 'react';
-import {
-  Brain,
-  CheckCircle2,
-  Database,
-  FileText,
-  Lock,
-  ShieldAlert,
-  Target,
-  Terminal,
-  Unlock,
-} from 'lucide-react';
-import type { AgentContext, WorkspaceParameters } from '../../../utils/agentContext';
-import type { ParameterGroupId } from '../../../utils/projectEvidence';
-import type { AgentEvidenceWorkspace } from '../../../utils/agentEvidenceModel';
-import type { RegistryProject } from '../../../data/demoProjectRegistry';
-import type { RuntimeMode } from '../../../runtime/difaryxRuntimeMode';
-import type { ClaimBoundaryArtifact, ReasoningProvenance, ResearchEvidenceItem } from '../../../types/researchEvidence';
-import type { ScientificStageId } from '../CenterColumn/CompactWorkflowStepper';
-import { ANALYSIS_MODE_REGISTRY, PARAMETER_SCHEMA_VERSION } from '../../../data/parameterDefinitions';
+import React, { useEffect, useRef, useState } from 'react';
+import { PanelRightOpen, PanelRightClose } from 'lucide-react';
+import type { CanonicalRunBinding } from '../agentRunFoundation';
+import type { ToolExecutionRecord } from '../../../types/canonicalScientificRun';
+import { getAgentExecutionLabel } from '../agentRunFoundation';
+import { AgentMeasurement, AGENT_MEASUREMENT_DISPLAY_NOTE, measuredAgentFields, referenceListFields } from '../agentPresentation';
+import { decisionVerdict, decisionSufficiency, investigationIntegrityError, referenceApprovalLabel, records, selectedObject, validationGapReason, type ExecutionMilestone, type InvestigationSelection } from '../investigationModel';
 
-type InspectorTab = 'context' | 'evidence' | 'reasoning' | 'validation' | 'trace';
-
-interface NormalizedToolTraceEntry {
-  id: string;
-  toolName: string;
-  callType: string;
-  argsSummary: string;
-  resultSummary: string;
-  evidenceImpact: string;
-  approvalStatus: string;
-  timestamp: string;
-  status: 'pending' | 'running' | 'complete' | 'error';
+function RecordedFields({ value, field, exact = false }: { value: unknown; field?: string; exact?: boolean }) {
+  if (field && referenceListFields.has(field) && (value == null || (Array.isArray(value) && !value.length) || (typeof value === 'string' && !value.trim()))) return <span>None recorded</span>;
+  if (value === null || value === undefined || (typeof value === 'number' && !Number.isFinite(value))) return <span>Not recorded</span>;
+  if (typeof value === 'number' && !exact && field && measuredAgentFields.has(field)) return <AgentMeasurement value={value} />;
+  if (typeof value !== 'object') return <span>{typeof value === 'string' && !value.trim() ? 'Not recorded' : String(value)}</span>;
+  if (Array.isArray(value)) return value.length ? <ol className="agent-recorded-list">{value.map((item, i) => <li key={i}><RecordedFields value={item} field={field} exact={exact} /></li>)}</ol> : <span>None recorded</span>;
+  return <dl className="agent-recorded-fields">{Object.entries(value).map(([key, item]) => <div key={key}><dt>{['score', 'confidenceScore', 'rawConfidence', 'overallScore', 'positionScore', 'widthScore'].includes(key) ? 'Recorded heuristic matching score (not probability)' : ['interpretation', 'Interpretation Summary'].includes(key) ? 'Legacy runner interpretation (uncalibrated heuristic narrative, not Agent validation)' : key === 'confidenceLevel' ? 'Legacy qualitative score label (uncalibrated)' : key === 'referenceApprovalStatus' ? 'Recorded reference label (approval provenance not verified)' : key.replaceAll(/([a-z])([A-Z])/g, '$1 $2')}</dt><dd><RecordedFields value={item} field={key} exact={exact} /></dd></div>)}</dl>;
 }
 
-interface RightPanelProps {
-  agentContext: AgentContext;
-  mode: 'deterministic' | 'guided' | 'autonomous';
-  activeStage?: ScientificStageId;
-  onSaveToNotebook?: () => void;
-  onExportReport?: () => void;
-  draftParameters?: WorkspaceParameters;
-  onDraftParameterChange?: (groupId: ParameterGroupId, key: string, value: string) => void;
-  onApplyParameters?: () => void;
-  onResetParameters?: () => void;
-  isConditionLocked?: boolean;
-  onUnlockConditions?: () => void;
-  onLockConditions?: () => void;
-  evidenceWorkspace?: AgentEvidenceWorkspace;
-  registryProject?: RegistryProject;
-  toolTrace?: NormalizedToolTraceEntry[];
-  runtimeMode?: RuntimeMode;
-  approvalLedgerProjectId?: string;
-  approvalLedgerBundleId?: string;
-  modelMode?: 'scientific-baseline' | 'gpt-5.6' | 'gemini-2.5-flash';
-  llmState?: { output: unknown; usedLlm: boolean; fallbackUsed: boolean };
-  researchEvidence?: ResearchEvidenceItem[];
-  reasoningProvenance?: ReasoningProvenance | null;
-  claimBoundary?: ClaimBoundaryArtifact | null;
-  bundleLabel?: string;
-}
-
-const TABS: Array<{ id: InspectorTab; label: string }> = [
-  { id: 'context', label: 'Context' },
-  { id: 'evidence', label: 'Evidence' },
-  { id: 'reasoning', label: 'Reasoning' },
-  { id: 'validation', label: 'Validation' },
-  { id: 'trace', label: 'Trace' },
-];
-
-const STAGE_TO_TAB: Record<ScientificStageId, InspectorTab> = {
-  objective: 'context',
-  evidence: 'evidence',
-  reasoning: 'reasoning',
-  validation: 'validation',
-  decision: 'validation',
-  memory: 'trace',
-};
-
-function InspectorCard({ title, icon: Icon, children }: { title: string; icon: React.ElementType; children: React.ReactNode }) {
-  return (
-    <section className="rounded-lg border border-slate-200 bg-white p-3">
-      <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-900"><Icon size={14} className="text-blue-600" />{title}</div>
-      {children}
-    </section>
-  );
-}
-
-function CompactRow({ label, value }: { label: string; value: React.ReactNode }) {
-  return <div className="grid grid-cols-[104px_1fr] gap-2 border-t border-slate-100 py-1.5 first:border-t-0"><span className="text-[10px] text-slate-500">{label}</span><span className="text-[11px] font-medium leading-4 text-slate-800">{value}</span></div>;
-}
-
-function BoundaryList({ title, items, tone }: { title: string; items: string[]; tone: 'emerald' | 'amber' | 'rose' }) {
-  const styles = { emerald: 'bg-emerald-50 text-emerald-900', amber: 'bg-amber-50 text-amber-950', rose: 'bg-rose-50 text-rose-950' };
-  return (
-    <div className={`rounded-md p-2 ${styles[tone]}`}>
-      <div className="text-[10px] font-semibold">{title}</div>
-      <ul className="mt-1 space-y-1 text-[10px] leading-4">{(items.length ? items : ['None recorded']).slice(0, 3).map((item, index) => <li key={index}>• {item}</li>)}</ul>
-    </div>
-  );
-}
-
-export function RightPanel(props: RightPanelProps) {
-  const [activeTab, setActiveTab] = useState<InspectorTab>('context');
+export function RightPanel({ binding, selection, open, onOpenChange, milestones, errorMessage, failedTools = [], technique = 'XRD', initialTab = 'Details' }: {
+  binding: CanonicalRunBinding | null; selection: InvestigationSelection | null;
+  open: boolean; onOpenChange: (open: boolean) => void; milestones: ExecutionMilestone[]; errorMessage: string;
+  failedTools?: ToolExecutionRecord[]; technique?: string; initialTab?: 'Details' | 'Provenance' | 'Trace';
+}) {
+  const [tab, setTab] = useState<'Details' | 'Provenance' | 'Trace'>(initialTab);
+  useEffect(() => { setTab(selection?.id === 'execution' ? 'Trace' : 'Details'); }, [selection]);
+  const session = binding?.session;
+  const xps = session?.executionKind === 'xps_survey';
+  const ftir = session?.executionKind === 'ftir_bands';
+  const raman = session?.executionKind === 'raman_peaks';
+  const screening = xps || ftir || raman;
+  const runner = session?.toolExecutions.find(t => t.toolName === (xps ? 'runXpsProcessing' : ftir ? 'runFtirProcessing' : raman ? 'runRamanProcessing' : 'runXrdPhaseIdentificationAgent'));
+  const traceTools = session?.toolExecutions ?? failedTools;
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(open);
   useEffect(() => {
-    if (props.activeStage) setActiveTab(STAGE_TO_TAB[props.activeStage]);
-  }, [props.activeStage]);
-
-  const boundary = props.registryProject?.agentWorkflow.claimBoundary ?? props.agentContext.boundaryContext;
-  const fallbackUsed = props.llmState?.fallbackUsed ?? props.reasoningProvenance?.fallbackUsed ?? false;
-  const selectedMode = props.modelMode === 'gpt-5.6'
-    ? ANALYSIS_MODE_REGISTRY['gpt-5.6-scientific']
-    : props.modelMode === 'gemini-2.5-flash'
-      ? ANALYSIS_MODE_REGISTRY['gemini-2.5-flash']
-      : ANALYSIS_MODE_REGISTRY['scientific-baseline'];
-  const availableLayers = props.agentContext.evidenceLayers.filter((layer) => layer.status === 'available');
-  const missingLayers = props.agentContext.evidenceLayers.filter((layer) => layer.status !== 'available');
-
-  return (
-    <aside className="flex w-[348px] shrink-0 flex-col border-l border-slate-200 bg-slate-50">
-      <div className="border-b border-slate-200 bg-white px-3 pt-3">
-        <div className="mb-2 flex items-center justify-between">
-          <div className="text-xs font-semibold text-slate-950">Inspector</div>
-          <div className="text-[10px] text-slate-500">Structured review record</div>
-        </div>
-        <div className="grid grid-cols-5">
-          {TABS.map((tab) => (
-            <button key={tab.id} type="button" onClick={() => setActiveTab(tab.id)} className={`border-b-2 px-1 py-2 text-[10px] font-semibold transition-colors ${activeTab === tab.id ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-900'}`}>
-              {tab.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-        {activeTab === 'context' && (
-          <>
-            <InspectorCard title="Review context" icon={Target}>
-              <CompactRow label="Objective" value={props.agentContext.objective} />
-              <CompactRow label="Material" value={props.agentContext.materialSystem} />
-              <CompactRow label="Job type" value={props.agentContext.jobType === 'rnd' ? 'R&D' : props.agentContext.jobType} />
-              <CompactRow label="Condition lock" value={props.isConditionLocked ? 'Locked' : 'Not locked'} />
-              <CompactRow label="Overrides" value={`${props.agentContext.parameterOverrides.length} parameter changes`} />
-            </InspectorCard>
-            <button type="button" onClick={props.isConditionLocked ? props.onUnlockConditions : props.onLockConditions} className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-100">
-              {props.isConditionLocked ? <Unlock size={13} /> : <Lock size={13} />}{props.isConditionLocked ? 'Unlock conditions' : 'Lock conditions'}
-            </button>
-          </>
-        )}
-
-        {activeTab === 'evidence' && (
-          <>
-            <InspectorCard title="Evidence bundle" icon={Database}>
-              <CompactRow label="Bundle" value={props.bundleLabel ?? 'Prepared evidence bundle'} />
-              <CompactRow label="Available" value={availableLayers.map((layer) => layer.technique).join(', ') || 'None'} />
-              <CompactRow label="Missing" value={missingLayers.map((layer) => layer.technique).join(', ') || 'None required'} />
-              <CompactRow label="Primary" value={props.agentContext.primaryTechnique} />
-            </InspectorCard>
-            <InspectorCard title="Extracted observations" icon={CheckCircle2}>
-              <div className="space-y-2">{availableLayers.slice(0, 4).map((layer) => <div key={layer.technique} className="text-[10px] leading-4 text-slate-700"><span className="font-semibold text-slate-900">{layer.technique}:</span> {layer.summary}</div>)}</div>
-            </InspectorCard>
-          </>
-        )}
-
-        {activeTab === 'reasoning' && (
-          <>
-            <InspectorCard title="Model provenance" icon={Brain}>
-              <CompactRow label="Active mode" value={selectedMode.label} />
-              <CompactRow label="Model" value={selectedMode.model ?? 'No LLM'} />
-              <CompactRow label="Execution" value={selectedMode.usesLlm ? (fallbackUsed ? 'Scientific Baseline fallback active' : 'Model reasoning active') : 'Rule-based analysis, limited interpretation'} />
-              <CompactRow label="Generated" value={props.reasoningProvenance?.generatedAt ? new Date(props.reasoningProvenance.generatedAt).toLocaleString() : 'Prepared demo record'} />
-              <CompactRow label="Schema" value={PARAMETER_SCHEMA_VERSION} />
-              <CompactRow label="Literature" value={`${props.reasoningProvenance?.literatureCount ?? props.researchEvidence?.length ?? 0} linked references`} />
-            </InspectorCard>
-            <InspectorCard title="Scientific rationale" icon={FileText}>
-              <p className="text-[11px] leading-5 text-slate-700">{props.registryProject?.notebook.interpretation ?? props.agentContext.discussionContext.interpretation}</p>
-            </InspectorCard>
-          </>
-        )}
-
-        {activeTab === 'validation' && (
-          <>
-            <BoundaryList title="Supported" items={boundary.supported} tone="emerald" />
-            <BoundaryList title="Validation-limited" items={boundary.validationLimited} tone="amber" />
-            <BoundaryList title="Cannot conclude" items={boundary.cannotConclude} tone="rose" />
-            <InspectorCard title="Critical boundary" icon={ShieldAlert}>
-              <CompactRow label="Gap" value={props.registryProject?.crossTechniqueComparison.validationGap ?? props.agentContext.validationGaps[0]?.description ?? 'No critical gap recorded'} />
-              <CompactRow label="Required next" value={boundary.requiredNext[0] ?? props.registryProject?.crossTechniqueComparison.recommendedNextAction ?? 'Independent validation'} />
-              <CompactRow label="Readiness" value={`${props.registryProject?.reportReadiness ?? 30}% publication readiness`} />
-            </InspectorCard>
-          </>
-        )}
-
-        {activeTab === 'trace' && (
-          <InspectorCard title="Internal technical trace" icon={Terminal}>
-            <div className="space-y-3">
-              {(props.toolTrace?.length ? props.toolTrace.map((entry) => ({ id: entry.id, label: entry.toolName, detail: entry.resultSummary || entry.argsSummary, status: entry.status })) : props.agentContext.traceContext.steps.map((step, index) => ({ id: String(index), label: step.label, detail: step.detail, status: 'pending' as const }))).map((entry, index) => (
-                <div key={entry.id} className="grid grid-cols-[20px_1fr] gap-2">
-                  <div className={`flex h-5 w-5 items-center justify-center rounded-full text-[9px] font-semibold ${entry.status === 'complete' ? 'bg-emerald-100 text-emerald-800' : entry.status === 'running' ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-600'}`}>{index + 1}</div>
-                  <div><div className="text-[11px] font-semibold text-slate-900">{entry.label}</div><div className="mt-0.5 text-[10px] leading-4 text-slate-600">{entry.detail}</div></div>
-                </div>
-              ))}
-            </div>
-            <div className="mt-3 border-t border-slate-200 pt-2 text-[10px] text-slate-500">Runtime: {props.runtimeMode ?? 'demo'} · Technical stages are audit detail, not the user-facing workflow.</div>
-          </InspectorCard>
-        )}
-      </div>
-    </aside>
-  );
+    if (wasOpen.current !== open) toggleRef.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
+  useEffect(() => {
+    const width = toggleRef.current?.closest('.agent-investigation')?.getBoundingClientRect().width;
+    if (open && selection && width !== undefined && width <= 1050) {
+      const frame = requestAnimationFrame(() => { toggleRef.current?.focus(); toggleRef.current?.scrollIntoView({ block: 'nearest' }); });
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [open, selection]);
+  const integrityError = session ? investigationIntegrityError(session) : null;
+  const selected = session && selection ? selectedObject(session, selection) : undefined;
+  const selectedFeature = selection?.featureId && selected && 'data' in selected ? records(selected.data.peaks).find(p => p.id === selection.featureId) : undefined;
+  const presentedSelected = selection?.featureId
+    ? selectedFeature ? { evidenceId: selection.id, producingToolExecutionId: selected && 'producingToolExecutionId' in selected ? selected.producingToolExecutionId : 'Not recorded', measurement: selectedFeature, positionUnit: ftir || raman ? 'cm⁻¹' : xps ? 'eV' : '° 2θ', intensityUnit: selected && 'data' in selected ? selected.data.intensityUnit ?? 'Not recorded' : 'Not recorded', originalSourceIntensityAxis: binding?.source.yLabel, rawIntensityUnit: selected && 'data' in selected ? selected.data.rawIntensityUnit : undefined, uncertainty: 'Not recorded' } : { unavailable: `Recorded feature reference not found: ${selection.featureId}` }
+    : session && selection?.kind === 'gap' && selected && 'gapId' in selected
+    ? { ...selected, reason: validationGapReason(session, selected) }
+    : session && selection?.kind === 'decision' && selected && 'verdict' in selected
+      ? screening ? { verdict: decisionVerdict(session), justifyingClaimIds: selected.justifyingClaimIds, justifyingGapIds: selected.justifyingGapIds, screeningAssessment: selected.screeningAssessment, scientificSufficiency: decisionSufficiency(session) }
+      : { verdict: decisionVerdict(session), justifyingClaimIds: selected.justifyingClaimIds, justifyingGapIds: selected.justifyingGapIds, screeningInputSufficient: selected.isSufficientEvidence, screeningMeaning: 'Valid input and at least three detected peaks; not sufficient evidence for phase identification', phaseIdentificationStatus: decisionSufficiency(session) }
+      : selected && 'evidenceType' in selected && selected.evidenceType === 'candidate_match'
+        ? { ...selected, data: { ...selected.data, score: selected.data.score ?? 'Not recorded' } }
+        : selected;
+  if (!open) return <aside className="agent-inspector-closed"><button ref={toggleRef} type="button" className="agent-icon-button" aria-expanded={false} aria-label="Open investigation inspector" onClick={() => onOpenChange(true)}><PanelRightOpen size={17} /></button><span>Inspector</span></aside>;
+  return <aside className="agent-inspector" aria-label="Investigation inspector">
+    <header><strong>Inspector</strong><button ref={toggleRef} className="agent-icon-button" type="button" aria-expanded={true} aria-label="Close investigation inspector" onClick={() => onOpenChange(false)}><PanelRightClose size={17} /></button></header>
+    <div className="agent-inspector-tabs" role="tablist" aria-label="Inspector views">{(['Details', 'Provenance', 'Trace'] as const).map(name => <button key={name} id={`inspector-tab-${name}`} role="tab" type="button" aria-selected={tab === name} aria-controls="agent-inspector-content" onClick={() => setTab(name)}>{name}</button>)}</div>
+    <div className="agent-inspector-content" id="agent-inspector-content" role="tabpanel" aria-labelledby={`inspector-tab-${tab}`}>
+      {ftir && <p className="agent-muted">FTIR band screening only. Returned legacy interpretation messages, percentage strings and qualitative confidence labels are uncalibrated heuristics. They do not confirm functional groups or material identity. Scientific validation: NOT_RUN.</p>}
+      {raman && <p className="agent-muted">Raman peak screening only. Recorded reference modes and legacy interpretation scores are uncalibrated candidates, not confirmed structure or material identity. The fixed single-spectrum spike filter is not multiple-accumulation cosmic-ray verification. Scientific validation: NOT_RUN.</p>}
+      {binding?.source.syntheticDemo && <p className="agent-muted"><strong>Synthetic demonstration.</strong> Generated signal, not instrument acquisition. Experimental applicability unvalidated; scientific validation: NOT_RUN.</p>}
+      {integrityError && <p role="alert">Investigation reference integrity error: {integrityError}</p>}
+      {tab === 'Details' && selectedFeature && <p className="agent-muted">{AGENT_MEASUREMENT_DISPLAY_NOTE}</p>}
+      {tab === 'Details' && (selection && binding ? <><p className="agent-eyebrow">{selection.kind}</p><code>{selection.id}</code>{selection.featureId && <p>Selected feature: <code>{selection.featureId}</code></p>}
+        <RecordedFields value={selection.kind === 'source' ? { datasetId: binding.source.datasetId, source: binding.source.sourceLabel, sample: binding.source.sampleIdentity, technique: binding.source.technique, pointCount: binding.source.dataPoints.length, xAxis: binding.source.xLabel, yAxis: binding.source.yLabel, ...(binding.source.syntheticDemo ? { syntheticDemonstration: binding.source.syntheticDemo } : {}) } : presentedSelected ?? { unavailable: `Recorded ${selection.kind} reference not found: ${selection.id}` }} />
+        <p className="agent-muted">{raman ? 'Raman peaks and candidate references do not confirm mode assignments, structure or material identity. Scientific validation: NOT_RUN. Area and uncertainty are not recorded.' : ftir ? 'FTIR bands and reference ranges are screening evidence, not confirmed functional groups or material identity. Scientific validation: NOT_RUN. Uncertainty is not recorded.' : xps ? 'Survey features and reference windows do not confirm elements or chemical states. Confidence and measurement uncertainty are not recorded. Scientific validation: NOT_RUN.' : 'Candidate scores are heuristic matching scores, not probabilities. Phase candidate screening threshold: 0.65. Scientific validation and uncertainty remain separate.'}</p>
+      </> : <p className="agent-muted">Select a claim, evidence record, boundary, or map object to inspect its recorded fields.</p>)}
+      {tab === 'Details' && selectedFeature && <details className="agent-evidence-details"><summary>Exact recorded feature values</summary><RecordedFields value={selectedFeature} exact /></details>}
+      {tab === 'Provenance' && (binding ? <>
+        <p className="agent-eyebrow">Execution-time invocation record</p>
+        <RecordedFields value={runner?.inputSummary ?? 'Not recorded'} />
+        {screening && <><h3>Recorded applied parameters and outcomes</h3><RecordedFields value={runner?.outputSummary ?? 'Not recorded'} /><h3>{binding.source.syntheticDemo ? 'Generated-source binding' : 'Acquisition-source binding'}</h3><RecordedFields value={binding.source.syntheticDemo ? { syntheticDemonstration: binding.source.syntheticDemo, instrumentFileByteProvenance: 'Not applicable: generated numeric array, not instrument file', experimentalAcquisition: 'Not recorded', experimentalCalibration: 'Not recorded' } : { sourceContentSha256: binding.source.sourceContentSha256 ?? 'Not recorded', acquisition: binding.source.acquisitionContext ?? 'Not recorded' }} /></>}
+        <p className="agent-eyebrow">Recorded lineage</p><RecordedFields value={{ agentInvestigationId: session!.runId, createdAt: session!.createdAt, datasetId: binding.source.datasetId, sourceScientificRunIds: session!.sourceScientificRunIds, sourceProcessingRunId: binding.source.canonicalResult?.runId ?? 'Not recorded', sourceResultId: binding.source.canonicalResult?.resultId ?? 'Not recorded', sourceValidation: binding.source.canonicalResult?.validationStatus ?? 'Not recorded', sourceFile: binding.source.sourceLabel, projectId: binding.submitted.projectId, sampleContext: binding.source.sampleIdentity, ...session!.provenance, conditionLockHash: session!.provenance.conditionLockHash ?? 'Not recorded' }} />
+        {selection && <RecordedFields value={{ selectedObjectId: selection.id, sourceReferenceId: selected && 'sourceReferenceId' in selected ? selected.sourceReferenceId : 'Not recorded', referenceApproval: selected && 'evidenceType' in selected ? referenceApprovalLabel(selected) : 'Not recorded' }} />}
+        <p className="agent-muted">{raman ? 'No model inference or scientific validation was performed. Requested and applied parameters, the actual runner version and operation logs are recorded. Single-spectrum spike filtering and heuristic reference matching require human review.' : ftir ? 'No model inference or scientific validation was performed. Applied parameters, source representation, transformation version and operation logs are recorded. Legacy runner interpretation strings and heuristic confidence labels are uncalibrated; they do not establish molecular structure or scientific confidence.' : xps ? 'No model inference or scientific validation was performed. Returned applied parameters and actual operation logs are recorded. Exact adaptive noise values, measurement uncertainty and reference approval history remain unrecorded where absent from the runner output.' : 'No model inference is attributed here. Trace shows recorded invocation overrides and operation summaries when present. A full resolved parameter snapshot, default values and reference approval history are not recorded; current runner defaults are not historical provenance.'}</p>
+      </> : <p className="agent-muted">Run provenance becomes available after an investigation completes.</p>)}
+      {tab === 'Trace' && <>
+        {session && <p className="agent-muted">Recorded investigation: <code>{session.runId}</code> · {session.executionState} · created {session.createdAt}</p>}
+        <p className="agent-eyebrow">Orchestrator milestones</p>
+        {milestones.length ? <ol className="agent-milestones">{milestones.map((m, i) => <li key={i}><strong>{getAgentExecutionLabel(m.state, technique)}</strong>{m.detail && <p>{m.detail}</p>}</li>)}</ol> : <p className="agent-muted">{session ? 'Execution milestones were not retained for this restored view. Its recorded tool execution history is shown below.' : traceTools.length ? 'Execution milestones were not retained. Recorded tool outcomes are shown below.' : 'No execution has occurred for this draft.'}</p>}
+        {errorMessage && <p role="alert" className="agent-error">{errorMessage}</p>}
+        <h3>Tool executions</h3>{traceTools.length ? traceTools.map((tool, i) => <details key={tool.toolExecutionId ?? i} className="agent-tool-record"><summary>{tool.toolName} · {tool.status}</summary><RecordedFields value={tool} exact /></details>) : <p className="agent-muted">No tool records available.</p>}
+      </>}
+    </div>
+  </aside>;
 }

@@ -1,5 +1,7 @@
 import React from 'react';
 import { cn } from '../ui/Button';
+import { formatXpsIntensity, formatXpsPeakLabel } from '../../utils/xpsDisplayFormatting';
+import { formatFtirIntensity } from '../../utils/ftirSignalRepresentation';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -28,6 +30,9 @@ interface ScientificFeatureTableProps {
   features?: ScientificFeature[] | null;
   technique: ScientificTechnique;
   className?: string;
+  selectedPosition?: number | null;
+  selectedFeatureId?: string | null;
+  onSelectFeature?: (feature: ScientificFeature) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -48,7 +53,11 @@ function fmtNum(value: number | undefined, decimals = 2): string {
   return value.toFixed(decimals);
 }
 
-function fmtConfidence(value: number | undefined): string {
+/**
+ * Confidence cell formatting. Unavailable confidence renders the neutral dash;
+ * no fabricated percentage is ever substituted for a missing match.
+ */
+export function fmtConfidence(value: number | undefined): string {
   if (value === undefined || value === null) return DASH;
   if (!Number.isFinite(value)) return DASH;
   const pct = value <= 1 ? value * 100 : value;
@@ -69,7 +78,7 @@ function buildColumns(technique: ScientificTechnique): ColumnDef[] {
     {
       key: 'label',
       header: 'Label',
-      accessor: (f) => f.label ?? DASH,
+      accessor: (f) => (technique === 'xps' && f.position !== undefined ? formatXpsPeakLabel(f.label, f.position) : f.label) ?? DASH,
       align: 'left',
     },
     {
@@ -81,7 +90,7 @@ function buildColumns(technique: ScientificTechnique): ColumnDef[] {
     {
       key: 'intensity',
       header: 'Intensity',
-      accessor: (f) => fmtNum(f.intensity, 1),
+      accessor: (f) => technique === 'ftir' ? formatFtirIntensity(f.intensity) : technique === 'xps' ? formatXpsIntensity(f.intensity) : fmtNum(f.intensity, 1),
       align: 'right',
     },
   ];
@@ -93,8 +102,8 @@ function buildColumns(technique: ScientificTechnique): ColumnDef[] {
       techniqueSpecific.push(
         {
           key: 'fwhm',
-          header: 'FWHM (°)',
-          accessor: (f) => fmtNum(f.fwhm ?? f.width, 3),
+          header: 'FWHM estimate (° 2θ)',
+          accessor: (f) => fmtNum(f.fwhm, 3),
           align: 'right',
         },
         {
@@ -190,6 +199,9 @@ export const ScientificFeatureTable: React.FC<ScientificFeatureTableProps> = ({
   features,
   technique,
   className,
+  selectedPosition,
+  selectedFeatureId,
+  onSelectFeature,
 }) => {
   const safeFeatures = features ?? [];
   const columns = React.useMemo(() => buildColumns(technique), [technique]);
@@ -199,7 +211,7 @@ export const ScientificFeatureTable: React.FC<ScientificFeatureTableProps> = ({
   }
 
   return (
-    <div className={cn('w-full overflow-x-auto', className)}>
+    <div className={cn('w-full overflow-x-auto', className)} tabIndex={technique === 'xps' || technique === 'xrd' ? 0 : undefined} aria-label={technique === 'xps' || technique === 'xrd' ? `${technique.toUpperCase()} peak measurements` : undefined}>
       <table className="w-full text-xs">
         <thead>
           <tr className="border-b border-border/60 bg-background/50">
@@ -221,7 +233,13 @@ export const ScientificFeatureTable: React.FC<ScientificFeatureTableProps> = ({
           {safeFeatures.map((feature, idx) => (
             <tr
               key={feature.id ?? `feature-${idx}`}
-              className="border-b border-border/30 transition-colors hover:bg-surface/50"
+              tabIndex={onSelectFeature ? 0 : undefined}
+              aria-selected={onSelectFeature ? selectedFeatureId !== undefined ? feature.id === selectedFeatureId : feature.position === selectedPosition : undefined}
+              onClick={onSelectFeature ? () => onSelectFeature(feature) : undefined}
+              onKeyDown={onSelectFeature ? event => {
+                if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelectFeature(feature); }
+              } : undefined}
+              className={cn('border-b border-border/30 transition-colors hover:bg-surface/50', onSelectFeature && 'cursor-pointer focus-visible:outline focus-visible:outline-primary', onSelectFeature && (selectedFeatureId !== undefined ? feature.id === selectedFeatureId : feature.position === selectedPosition) && 'bg-primary/10')}
             >
               <td className="px-2 py-1.5 tabular-nums text-text-muted">{idx + 1}</td>
               {columns.map((col) => (
@@ -342,6 +360,49 @@ export function ramanPeakToScientificFeature(peak: any, index: number): Scientif
     label: peak.label,
     assignment: peak.assignment ?? peak.context,
     confidence: peak.confidence,
+  };
+}
+
+/**
+ * Pure C2A mirror of the Workspace XPS feature mapping: a detected XPS peak
+ * carries match confidence ONLY when a real match references it. Unmatched
+ * features keep confidence === undefined (rendered as the neutral dash).
+ */
+export function mapXpsDetectedFeatures(
+  peaks: Array<{
+    id?: string;
+    bindingEnergy: number;
+    intensity: number;
+    fwhm?: number;
+    assignment?: string;
+  }>,
+  matches: Array<{ peakId: string; confidence: number }>,
+): ScientificFeature[] {
+  return peaks.map((peak, index) => {
+    const match = peak.id ? matches.find((m) => m.peakId === peak.id) : undefined;
+    return {
+      id: peak.id ?? `xps-peak-${index}`,
+      technique: 'xps' as const,
+      position: peak.bindingEnergy,
+      intensity: peak.intensity,
+      fwhm: peak.fwhm,
+      label: peak.assignment
+        ? `${peak.assignment} (${peak.bindingEnergy.toFixed(1)} eV)`
+        : `Peak at ${peak.bindingEnergy.toFixed(1)} eV`,
+      assignment: peak.assignment,
+      confidence: match?.confidence,
+      source: 'auto' as const,
+    };
+  });
+}
+
+/** Explicit XPS summary semantics: Detected = peaks, Matched = matches. */
+export function xpsDetectedMatchedCounts(
+  result: { peaks: unknown[]; matches: unknown[] } | null | undefined,
+): { detected: number; matched: number } {
+  return {
+    detected: result?.peaks.length ?? 0,
+    matched: result?.matches.length ?? 0,
   };
 }
 

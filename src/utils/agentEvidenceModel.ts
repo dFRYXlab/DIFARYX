@@ -464,17 +464,22 @@ export function buildClaimBoundary(
   const hasXRD = selectedTechniques.some((t) => t.techniqueId === 'xrd' && t.selected);
   const hasXPS = selectedTechniques.some((t) => t.techniqueId === 'xps' && t.selected);
   const hasRaman = selectedTechniques.some((t) => t.techniqueId === 'raman' && t.selected);
+  const hasFTIR = selectedTechniques.some((t) => t.techniqueId === 'ftir' && t.selected);
 
   if (hasXRD) {
     supported.push('XRD supports the selected project phase assignment');
   }
 
   if (hasRaman) {
-    supported.push('Raman supports local spinel symmetry');
+    supported.push('Raman supports local vibrational symmetry');
   }
 
   if (hasXPS) {
     supported.push('XPS supports project surface oxidation-state context');
+  }
+
+  if (hasFTIR) {
+    supported.push('FTIR supports functional group and bonding environment');
   }
 
   if (hasXPS) {
@@ -483,6 +488,10 @@ export function buildClaimBoundary(
 
   if (hasRaman) {
     validationLimited.push('Raman is supportive but not full phase refinement');
+  }
+
+  if (hasFTIR) {
+    validationLimited.push('FTIR is bonding-sensitive and cannot confirm long-range crystallographic identity');
   }
 
   if (jobType === 'research') {

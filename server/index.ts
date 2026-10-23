@@ -8,6 +8,15 @@ const app = express()
 app.use(cors())
 app.use(express.json({ limit: '8mb' }))
 
+// Legacy reasoning has no project/session authorization: explicitly selected demo only.
+app.use((req, res, next) => {
+  if (req.method === 'POST' && (process.env.WORKSPACE_DATA_MODE ?? process.env.VITE_WORKSPACE_DATA_MODE) !== 'demo') {
+    res.status(503).json({ error: 'Customer reasoning is unavailable until DIFARYX project authorization is connected.' });
+    return;
+  }
+  next();
+});
+
 const PORT = Number(process.env.PORT) || 3001
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash'
 

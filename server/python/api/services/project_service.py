@@ -1,6 +1,7 @@
 import logging
 import base64
 import json
+import hashlib
 import re
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, Tuple
@@ -141,6 +142,8 @@ class ProjectService:
         items = [
             ProjectResponse(
                 id=row["id"],
+                organization_id=row["organization_id"],
+                owner_user_id=row["owner_user_id"],
                 title=row["title"],
                 description=row["description"],
                 status="archived" if row["is_archived"] else "active",
@@ -176,6 +179,8 @@ class ProjectService:
 
         return ProjectResponse(
             id=row["id"],
+            organization_id=row["organization_id"],
+            owner_user_id=row["owner_user_id"],
             title=row["title"],
             description=row["description"],
             status="archived" if row["is_archived"] else "active",
@@ -201,12 +206,26 @@ class ProjectService:
 
         async with UnitOfWork(organization_id=organization_id, user_id=user_id) as session:
             # 2. Insert project record
+            digest = hashlib.sha256(json.dumps({"title": request.title, "description": request.description},
+                sort_keys=True, separators=(",", ":")).encode()).hexdigest() if request.create_key else None
+            if request.create_key:
+                # Serialize concurrent retries, including membership and audit writes.
+                await session.execute(sa.text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                    {"key": f"project-create:{organization_id}:{user_id}:{request.create_key}"})
+                existing = await ProjectRepository.find_created_project(session, organization_id, user_id, request.create_key)
+                if existing:
+                    if existing["create_digest"] != digest:
+                        raise DIFARYXException(status_code=409, error_code="PROJECT_CREATE_CONFLICT",
+                            message="This Create request identity already belongs to different project inputs.")
+                    return ProjectResponse(**existing, my_project_role="lead", status="archived" if existing["is_archived"] else "active")
             project_row = await ProjectRepository.create_project(
                 session=session,
                 organization_id=organization_id,
                 owner_user_id=user_id,
                 title=request.title,
-                description=request.description
+                description=request.description,
+                create_key=request.create_key,
+                create_digest=digest
             )
             project_id = project_row["id"]
 
@@ -232,6 +251,8 @@ class ProjectService:
         # Fully resolved role for the creator is lead
         return ProjectResponse(
             id=project_row["id"],
+            organization_id=project_row["organization_id"],
+            owner_user_id=project_row["owner_user_id"],
             title=project_row["title"],
             description=project_row["description"],
             status="active",
@@ -328,6 +349,8 @@ class ProjectService:
 
         return ProjectResponse(
             id=updated_row["id"],
+            organization_id=updated_row["organization_id"],
+            owner_user_id=updated_row["owner_user_id"],
             title=updated_row["title"],
             description=updated_row["description"],
             status="archived" if updated_row["is_archived"] else "active",

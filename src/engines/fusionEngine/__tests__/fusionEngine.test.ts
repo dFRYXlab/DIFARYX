@@ -66,7 +66,7 @@ test('Independence Guard test: two nodes with the same processingHash do NOT pro
   assert.notEqual(finding.formulaTier, 'CORROBORATED', 'Formula tier must not be CORROBORATED when origins match');
   assert.equal(finding.formulaTier, 'SINGLE-SOURCE', 'Formula tier should be SINGLE-SOURCE when origins.size <= 1');
   assert.ok(
-    finding.inheritedCaveats.includes('Demonstration Mode: Same-Origin Synthetic Data'),
+    finding.inheritedCaveats.includes('Shared source origin; independent corroboration not established.'),
     'Must include Same-Origin Synthetic Data caveat'
   );
 });
@@ -152,6 +152,7 @@ test('Polymorph Cap Enforcement test: XPS formula-level evidence cannot raise po
         datasetId: 'ds-xps',
         processingHash: 'hash-xps-indep',
         summary: 'Ti4+ 2p3/2 peak at 458.6 eV',
+        formula: 'TiO2', authorityCeiling: 'VERIFIED',
       },
     },
   ];
@@ -236,6 +237,7 @@ test('No Silent Winner test: two contradictory INDEPENDENT contributions for one
         datasetId: 'ds-xps',
         processingHash: 'hash-xps-indep',
         summary: 'Ti0 metallic peak at 454.0 eV',
+        formula: 'TiO2', authorityCeiling: 'VERIFIED',
       },
     },
   ];
@@ -251,7 +253,7 @@ test('No Silent Winner test: two contradictory INDEPENDENT contributions for one
   assert.ok(finding.contestingContributions.some(c => c.technique === 'XPS'), 'Contesting contributions must include XPS');
 });
 
-test('Surface Stratification test: XPS surface state vs XRD bulk phase -> isSurfaceBulkDiscrepancy=true and tier is NOT CONTESTED', () => {
+test('Surface discrepancy remains contested; stratification is an unvalidated hypothesis', () => {
   const nodes: UniversalEvidenceNode[] = [
     {
       id: 'xrd-cu2o',
@@ -287,6 +289,7 @@ test('Surface Stratification test: XPS surface state vs XRD bulk phase -> isSurf
         datasetId: 'ds-xps-cu',
         processingHash: 'hash-xps-cu',
         summary: 'Cu2+ oxide surface layer at 933.6 eV',
+        formula: 'Cu2O', authorityCeiling: 'VERIFIED',
         dbSource: 'literature',
         sourceId: 'biesinger-2010-cu',
         sourceDoi: '10.1016/j.apsusc.2010.07.086',
@@ -299,12 +302,12 @@ test('Surface Stratification test: XPS surface state vs XRD bulk phase -> isSurf
   const finding = findings[0];
 
   assert.equal(finding.isSurfaceBulkDiscrepancy, true, 'Must flag surface/bulk discrepancy');
-  assert.notEqual(finding.formulaTier, 'CONTESTED', 'Surface stratification must NOT mark tier as CONTESTED');
+  assert.equal(finding.formulaTier, 'CONTESTED', 'Surface stratification must not resolve a conflicting source');
   assert.ok(
-    finding.inheritedCaveats.some(c => c.includes('Surface/bulk stratification detected')),
+    finding.inheritedCaveats.some(c => c.includes('Surface/bulk discrepancy')),
     'Must include surface stratification caveat'
   );
-  const xpsContrib = finding.supportingContributions.find(c => c.technique === 'XPS');
+  const xpsContrib = finding.contestingContributions.find(c => c.technique === 'XPS');
   assert.ok(xpsContrib, 'Must record XPS surface evidence as a structured contribution');
   assert.equal(xpsContrib?.sourceNode.provenance?.dbSource, 'literature');
   assert.equal(xpsContrib?.sourceNode.provenance?.sourceId, 'biesinger-2010-cu');

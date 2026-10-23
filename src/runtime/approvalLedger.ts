@@ -1,3 +1,4 @@
+import { getRecordStorage } from '../utils/recordNamespace';
 import type { ApprovalActionPreview, ApprovalActionType, ApprovalRiskLevel } from './actionApproval';
 import type { EvidenceBundleSource } from './evidenceBundle';
 import type {
@@ -137,7 +138,7 @@ function safeParseState(value: string | null): ApprovalLedgerState {
 function writeApprovalLedgerState(state: ApprovalLedgerState) {
   if (!canUseLocalStorage()) return;
   try {
-    window.localStorage.setItem(APPROVAL_LEDGER_STORAGE_KEY, JSON.stringify(state));
+    getRecordStorage().setItem(APPROVAL_LEDGER_STORAGE_KEY, JSON.stringify(state));
     window.dispatchEvent(new Event('difaryx-approval-ledger-updated'));
   } catch {
     // Ledger persistence is best-effort and must never break the route.
@@ -202,7 +203,7 @@ export function appendApprovalLedgerEntry(entry: ApprovalLedgerEntry): ApprovalL
 export function getApprovalLedgerState(): ApprovalLedgerState {
   if (!canUseLocalStorage()) return EMPTY_STATE;
   try {
-    return safeParseState(window.localStorage.getItem(APPROVAL_LEDGER_STORAGE_KEY));
+    return safeParseState(getRecordStorage().getItem(APPROVAL_LEDGER_STORAGE_KEY));
   } catch {
     return EMPTY_STATE;
   }

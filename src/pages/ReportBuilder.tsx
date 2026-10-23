@@ -1,4 +1,10 @@
+import { AgentInvestigationOutput } from '../components/agent-demo/AgentInvestigationOutput';
+import { isAgentLinkedNotebookEntry } from '../data/agentInvestigationHandoffs';
 import React, { useEffect, useMemo, useState } from 'react';
+import { AuthoredRecordDiscovery, AuthoredDraftSave, SavedAuthoredRecordView } from '../components/workspace/AuthoredRecordControls';
+import { cachedAuthoredRecord } from '../data/authoredRecordCache';
+import { resolveDemoWorkflowContext } from '../utils/demoWorkflowContext';
+import { WorkflowUnavailable } from '../components/workspace/WorkflowUnavailable';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowRight, Clipboard, Download, FileText, Save, ShieldCheck, Sparkles, RotateCcw } from 'lucide-react';
 import { reproduceAnalysis } from '../utils/reproduceAnalysis';
@@ -10,26 +16,21 @@ import { Card } from '../components/ui/Card';
 import { useAuth } from '../contexts/AuthContext';
 import { useXrdWorkflowRuntime } from '../context/XrdWorkflowRuntimeContext';
 import { useX7UniversalHook } from '../hooks/useX7UniversalHook';
-import { getProject, getWorkspaceRoute } from '../data/demoProjects';
+import { getDataset, getProcessingRun, getProject, getWorkspaceRoute, type DemoDataset, type ProcessingRun } from '../data/demoProjects';
+import { getAnalysisSession, type AnalysisSession } from '../data/analysisSessions';
 import {
-  claimStatusColorClass,
   claimStatusLabel,
   getRegistryProject,
   isKnownProjectId,
-  jobTypeBadgeClass,
   jobTypeLabel,
 } from '../data/demoProjectRegistry';
 import {
   NOTEBOOK_TEMPLATES,
-  createNotebookEntryFromRefinement,
-  createProcessingResultFromXrdDemo,
   createReportSectionFromNotebookEntry,
-  getLatestAgentDiscussionRefinement,
+  getTechniqueRunNotebookEntryId,
   getLatestNotebookEntry,
-  getLatestProcessingResult,
   getNotebookEntry,
   normalizeNotebookTemplateMode,
-  refineDiscussionFromProcessing,
   type NotebookEntry,
   type NotebookTemplateMode,
 } from '../data/workflowPipeline';
@@ -42,11 +43,10 @@ import {
   selectXrdPhaseMatchSummary,
 } from '../data/xrdWorkflowHandoffSelectors';
 import { exportDemoArtifact, type DemoExportFormat, type DemoExportSection } from '../utils/demoExport';
+import { formatScientificMeasurement, formatScientificTimestamp, MEASUREMENT_DISPLAY_NOTE } from '../utils/scientificPresentation';
 import { getProjectEvidenceSnapshot, type ProjectEvidenceSnapshot } from '../utils/evidenceSnapshot';
 import { createUploadedEvidenceRegistryProject } from '../utils/uploadedEvidenceProjectContext';
-import { ScientificConfidenceSummary } from '../components/ui/ScientificConfidenceSummary';
 import {
-  getRuntimeBadgeClass,
   getRuntimeBadgeLabel,
   requiresApproval,
 } from '../runtime/difaryxRuntimeMode';
@@ -206,7 +206,7 @@ function buildReportSections(
   snapshot: ProjectEvidenceSnapshot,
   bundle: EvidenceBundle | null,
   registryProject: ReturnType<typeof getRegistryProject>,
-  reportSection: ReturnType<typeof createReportSectionFromNotebookEntry>,
+  reportSection: ReturnType<typeof createReportSectionFromNotebookEntry> | null,
   xrdBackendEvidenceSummary?: NotebookEntry['xrdBackendEvidenceSummary'],
   notebookEntry?: NotebookEntry,
 ): DemoExportSection[] {
@@ -364,7 +364,7 @@ function buildReportSections(
             `Supported assignment: ${snapshot.supportedAssignment}.`,
             'Interpretation remains validation-limited until project-specific references and complementary evidence are reviewed.',
           ]
-        : reportSection.lines.length ? reportSection.lines : [registryProject.notebook.interpretation],
+        : reportSection?.lines?.length ? reportSection.lines : [registryProject.notebook.interpretation],
     },
     {
       heading: 'Validation-limited Claim Boundaries',
@@ -374,7 +374,7 @@ function buildReportSections(
       heading: 'Active Science Skill Gaps',
       lines: [...validationLines, ...bundleValidationLines].length
         ? [...new Set([...validationLines, ...bundleValidationLines])]
-        : ['No open validation gaps are registered for this project.'],
+        : ['No validation gaps are recorded here. This does not establish that scientific validation was performed or passed.'],
     },
     {
       heading: 'Recommended Next Action',
@@ -390,8 +390,8 @@ function buildReportSections(
     {
       heading: 'Appendix / Worktree Provenance',
       lines: [
-        `Notebook entry: ${reportSection.notebookEntryId}`,
-        `Source: ${reportSection.sourceLabel}`,
+        `Notebook entry: ${reportSection?.notebookEntryId ?? 'Draft (Not committed)'}`,
+        `Source: ${reportSection?.sourceLabel ?? snapshot.sourceLabel ?? 'Workflow State'}`,
         `Runtime source: ${snapshot.sourceLabel ?? 'Demo evidence'}`,
         `Runtime mode: ${snapshot.runtimeMode ?? 'demo'} / ${snapshot.permissionMode ?? 'read_only'}`,
         `Evidence snapshot: ${snapshot.projectId} / ${availableTechniques} / pending ${pendingTechniques}`,
@@ -405,7 +405,7 @@ function buildReportSections(
     ...xrdReferenceCandidateSection,
     ...(() => {
       const ftirRamanSections: DemoExportSection[] = [];
-      const uploadedRuns = typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('difaryx.uploadedSignalRuns.v1') || '[]') : [];
+      const uploadedRuns = (notebookEntry as any)?.uploadedRuns || [];
       const ftirRuns = uploadedRuns.filter((r: any) => r.technique === 'FTIR');
       const ramanRuns = uploadedRuns.filter((r: any) => r.technique === 'Raman');
 
@@ -445,6 +445,78 @@ function buildReportSections(
   ];
 }
 
+export function buildTechniqueRunReportSections(
+  run: ProcessingRun,
+  dataset: DemoDataset | null,
+  session: AnalysisSession | null,
+  notebookEntry: NotebookEntry,
+): DemoExportSection[] {
+  const evidenceLines = run.evidence.flatMap((item) => [
+    `${item.claim}: ${item.support}`,
+    ...(item.limitations ? [`Limitation: ${item.limitations}`] : []),
+  ]);
+  const interpretation = notebookEntry.sections.find((section) => section.heading === 'Interpretation')?.lines ?? [];
+  const validation = notebookEntry.sections.find((section) => section.heading === 'Validation Notes')?.lines ?? [];
+  const researcherNotes = notebookEntry.sections.find(section => section.heading === 'Researcher observations (unvalidated)')?.lines ?? [];
+
+  return [
+    {
+      heading: 'Scientific record identity',
+      lines: [
+        'Report status: Draft / read-only preview. This document snapshot is not a saved report version.',
+        'Origin: browser-local Demo processing record. This preview is not an authenticated canonical report.',
+        'Scientific validation: not established by saving or previewing this record.',
+        `Project: ${run.projectId}`,
+        `Technique: ${run.technique}`,
+        `Dataset: ${run.datasetId}`,
+        `Source file: ${dataset?.fileName ?? session?.fileName ?? run.datasetId}`,
+        `Processing run: ${run.id}`,
+        `Analysis session: ${session?.analysisId ?? 'Not available'}`,
+      ],
+    },
+    {
+      heading: 'Processing record',
+      lines: [
+        ...Object.entries(run.parameters).map(([key, value]) => `${key}: ${String(value)}`),
+        `Recorded features: ${run.detectedFeatures.length}`,
+        `Processing algorithm version: ${run.processingAlgorithmVersion ?? 'Not recorded'}`,
+        'Measurement uncertainty: no independent uncertainty record is attached to this ProcessingRun.',
+      ],
+    },
+    {
+      heading: 'Recorded measurements',
+      ...(run.detectedFeatures.length ? { table: {
+        headers: ['Feature', `Position (${run.technique === 'XRD' ? '° 2θ' : run.technique === 'XPS' ? 'eV' : 'cm⁻¹'})`, 'Intensity (recorded scale)', `FWHM (${run.technique === 'XRD' ? '° 2θ' : run.technique === 'XPS' ? 'eV' : 'cm⁻¹'})`],
+        rows: run.detectedFeatures.map(feature => [feature.label, formatScientificMeasurement(feature.position), formatScientificMeasurement(feature.intensity), formatScientificMeasurement(feature.fwhm)]),
+        note: MEASUREMENT_DISPLAY_NOTE,
+      } } : {}),
+      lines: run.detectedFeatures.length ? run.detectedFeatures.map(feature =>
+        `${feature.label}: ${feature.position} ${run.technique === 'XRD' ? '° 2θ' : run.technique === 'XPS' ? 'eV' : 'cm⁻¹'}; intensity ${feature.intensity} (recorded processing scale)${feature.fwhm === undefined ? '' : `; FWHM ${feature.fwhm} ${run.technique === 'XRD' ? '° 2θ' : run.technique === 'XPS' ? 'eV' : 'cm⁻¹'}`}.`)
+        : ['No numerical features were recorded.'],
+    },
+    { heading: 'Evidence', lines: evidenceLines.length > 0 ? evidenceLines : ['No evidence objects were recorded for this run.'] },
+    { heading: 'Interpretation', lines: interpretation.length > 0 ? interpretation : ['No interpretation was recorded.'] },
+    { heading: 'Saved researcher observations (unvalidated)', lines: researcherNotes.length
+      ? researcherNotes
+      : ['No researcher observations saved.'] },
+    {
+      heading: 'Validation boundary',
+      lines: validation.length > 0 ? validation : ['Interpretation remains limited to the recorded technique evidence.'],
+    },
+    {
+      heading: 'Provenance',
+      lines: [
+        notebookEntry.sourceLabel,
+        `Notebook entry: ${notebookEntry.id}`,
+        `Processing time: ${formatScientificTimestamp(run.timestamp)}`,
+        `Processing timestamp: ${run.timestamp}`,
+        `Notebook authoring time: ${formatScientificTimestamp(notebookEntry.createdAt)}`,
+        `Notebook authoring timestamp: ${notebookEntry.createdAt}`,
+      ],
+    },
+  ];
+}
+
 function ReportEmptyState({ email }: { email?: string }) {
   return (
     <DashboardLayout>
@@ -453,6 +525,7 @@ function ReportEmptyState({ email }: { email?: string }) {
           <div className="mb-4">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">Reports</p>
             <h1 className="mt-1 text-2xl font-bold tracking-tight text-text-main">User Report Drafts</h1>
+            <AuthoredRecordDiscovery kind="report"/>
             {email && <p className="mt-1 text-sm text-text-muted">Signed in as {email}</p>}
           </div>
           <EmptyStateCard 
@@ -550,8 +623,9 @@ function UploadedReportContext({ routeContext }: { routeContext: EvidenceRouteCo
       heading: 'Graph and Detected Features',
       lines: [
         dataset
-          ? `Graph points: ${graphData.length}. Detected features: ${features.length}.`
+          ? `Graph points: ${graphData.length}. Detected features: ${features.length}. ${Math.min(8, features.length)} shown of ${features.length}.`
           : 'Uploaded evidence not found.',
+        ...(dataset?.canonicalResult ? [`Canonical result: ${dataset.canonicalResult.resultId}; run: ${dataset.canonicalResult.runId}; complete evidence: ${dataset.canonicalResult.featureCount}; source SHA-256: ${dataset.canonicalResult.sourceSha256}`] : []),
         ...(features.length
           ? features.slice(0, 8).map((feature) => `${feature.label}: ${feature.position} / intensity ${feature.intensity}`)
           : ['Graph data unavailable until the matching local upload is restored.']),
@@ -584,6 +658,11 @@ function UploadedReportContext({ routeContext }: { routeContext: EvidenceRouteCo
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-blue-700">Report / User Workspace</p>
               <h1 className="mt-1 text-2xl font-bold tracking-tight text-text-main">{dataset?.fileName ?? snapshot.sampleIdentity} Evidence Report</h1>
+              <AuthoredDraftSave kind="report" reference={dataset?.canonicalResult} payload={{
+                id: `report-result-${dataset?.canonicalResult?.resultId ?? routeContext.uploadedRunId}`,
+                title: `${dataset?.fileName ?? snapshot.sampleIdentity} Evidence Report`, technique: snapshot.primaryTechnique,
+                sections: reportSections,
+              }}/>
               <p className="mt-1 text-sm text-text-muted">Validation-limited report draft from user-uploaded evidence. No demo report is loaded.</p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -646,6 +725,10 @@ function UploadedReportContext({ routeContext }: { routeContext: EvidenceRouteCo
 export default function ReportBuilder() {
   const [searchParams] = useSearchParams();
   const { user } = useAuth();
+  const saved = import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server'
+    ? cachedAuthoredRecord(searchParams.get('authored') ?? '', 'report') : null;
+  if (saved) return <DashboardLayout><SavedAuthoredRecordView record={saved}/></DashboardLayout>;
+  let linkedEntry = getNotebookEntry(searchParams.get('entry'));
   const requestedProjectId = searchParams.get('project');
   const routeContext = getEvidenceRouteContext({
     authUser: user,
@@ -653,6 +736,17 @@ export default function ReportBuilder() {
     storedMode: getStoredWorkspaceMode(),
   });
   const effectiveWorkspaceMode = routeContext.effectiveWorkspaceMode;
+
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE !== 'server' && effectiveWorkspaceMode !== 'user' && !routeContext.isUploadedContext) {
+    const selection = resolveDemoWorkflowContext(searchParams);
+    const error = selection.error ?? (requestedProjectId && !isKnownProjectId(requestedProjectId)
+      ? 'This project is unavailable in the current Demo context. No other project has been substituted.' : null);
+    if (error) return <DashboardLayout><WorkflowUnavailable title="Scientific record unavailable" description={error} projectId={requestedProjectId}/></DashboardLayout>;
+    if (isAgentLinkedNotebookEntry(selection.entry)) linkedEntry = selection.entry;
+    if (!requestedProjectId) return <DashboardLayout><WorkflowUnavailable title="Select a report source" description="Open an existing source-linked notebook from History before previewing its report."/></DashboardLayout>;
+  }
+  if ((import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server' || effectiveWorkspaceMode !== 'user')
+    && isAgentLinkedNotebookEntry(linkedEntry) && (!requestedProjectId || linkedEntry.projectId === requestedProjectId)) return <DashboardLayout><AgentInvestigationOutput entry={linkedEntry} destination="Report" /></DashboardLayout>;
 
   if (routeContext.isUploadedContext) {
     return <UploadedReportContext routeContext={routeContext} />;
@@ -728,8 +822,22 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
 
   // Use registryProject._raw as the source of truth for project data
   const currentProject = registryProject._raw;
+  const workspaceRun = useMemo(() => {
+    const candidate = resolveDemoWorkflowContext(searchParams).run;
+    return candidate?.projectId === currentProject.id ? candidate : null;
+  }, [currentProject.id, searchParams]);
+  const workspaceDataset = useMemo(
+    () => workspaceRun ? getDataset(workspaceRun.datasetId) : null,
+    [workspaceRun],
+  );
+  const workspaceAnalysisSession = useMemo(() => {
+    const candidate = getAnalysisSession(searchParams.get('analysis') ?? undefined);
+    return candidate && workspaceRun && candidate.projectId === currentProject.id && candidate.technique === workspaceRun.technique.toLowerCase()
+      ? candidate
+      : null;
+  }, [currentProject.id, searchParams, workspaceRun]);
 
-  const templateMode = normalizeNotebookTemplateMode(searchParams.get('template'));
+  const templateMode = resolveDemoWorkflowContext(searchParams).entry?.templateMode ?? normalizeNotebookTemplateMode(searchParams.get('template'));
   const [feedback, setFeedback] = useState('');
   const [approvalAction, setApprovalAction] = useState<ApprovalActionPreview | null>(null);
 
@@ -741,6 +849,9 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
 
   // Bundle gating: only create bundle when appropriate (not for uploaded evidence)
   const evidenceBundle = useMemo(() => {
+    if (workspaceRun) {
+      return null;
+    }
     if (isUploadedContext) {
       return null;
     }
@@ -767,7 +878,7 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
       lifecycleState: 'sent_to_report',
       creationReason: 'notebook_report_handoff',
     });
-  }, [evidenceSnapshot, searchParams, currentProject.id]);
+  }, [evidenceSnapshot, searchParams, currentProject.id, workspaceRun]);
 
   // Read workspace parameters for the current project
   const workspaceParameters = useMemo(
@@ -775,36 +886,39 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
     [currentProject.id],
   );
 
-  const workflowProcessingResult = useMemo(
-    () => evidenceSnapshot.reportContext ?? getLatestProcessingResult(currentProject.id) ?? createProcessingResultFromXrdDemo(currentProject.id, workspaceParameters),
-    [currentProject.id, evidenceSnapshot.reportContext, workspaceParameters],
-  );
-  const workflowRefinement = useMemo(
-    () => getLatestAgentDiscussionRefinement(currentProject.id, templateMode) ?? refineDiscussionFromProcessing(workflowProcessingResult, templateMode),
-    [currentProject.id, templateMode, workflowProcessingResult],
-  );
   const workflowNotebookEntry = useMemo(() => {
-    const fromRoute = getNotebookEntry(searchParams.get('entry'));
-    if (fromRoute?.projectId === currentProject.id) return fromRoute;
+    const fromRoute = resolveDemoWorkflowContext(searchParams).entry;
+    if (
+      fromRoute?.projectId === currentProject.id &&
+      (!workspaceRun || fromRoute.processingResultId === workspaceRun.id)
+    ) return fromRoute;
+    if (workspaceRun) {
+      const canonicalEntry = getNotebookEntry(getTechniqueRunNotebookEntryId(workspaceRun.id));
+      return canonicalEntry?.projectId === currentProject.id && canonicalEntry.processingResultId === workspaceRun.id
+        ? canonicalEntry
+        : null;
+    }
     return (
       (evidenceSnapshot.notebookContext?.templateMode === templateMode ? evidenceSnapshot.notebookContext : null) ??
       getLatestNotebookEntry(currentProject.id, templateMode) ??
-      createNotebookEntryFromRefinement(workflowRefinement, templateMode)
+      null
     );
-  }, [currentProject.id, searchParams, templateMode, workflowRefinement, evidenceSnapshot.notebookContext]);
+  }, [currentProject.id, searchParams, templateMode, evidenceSnapshot.notebookContext, workspaceRun]);
   const workflowReportSection = useMemo(
-    () => createReportSectionFromNotebookEntry(workflowNotebookEntry),
+    () => (workflowNotebookEntry ? createReportSectionFromNotebookEntry(workflowNotebookEntry) : null),
     [workflowNotebookEntry],
   );
   const reportSections = useMemo(
-    () => buildReportSections(
-      evidenceSnapshot,
-      evidenceBundle,
-      registryProject,
-      workflowReportSection,
-      workflowNotebookEntry?.xrdBackendEvidenceSummary,
-      workflowNotebookEntry,
-    ),
+    () => workspaceRun && workflowNotebookEntry
+      ? buildTechniqueRunReportSections(workspaceRun, workspaceDataset, workspaceAnalysisSession, workflowNotebookEntry)
+      : buildReportSections(
+        evidenceSnapshot,
+        evidenceBundle,
+        registryProject,
+        workflowReportSection,
+        workflowNotebookEntry?.xrdBackendEvidenceSummary,
+        workflowNotebookEntry,
+      ),
     [
       evidenceSnapshot,
       evidenceBundle,
@@ -812,13 +926,13 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
       workflowReportSection,
       workflowNotebookEntry?.xrdBackendEvidenceSummary,
       workflowNotebookEntry,
+      workspaceAnalysisSession,
+      workspaceDataset,
+      workspaceRun,
     ],
   );
   const reportTemplate = NOTEBOOK_TEMPLATES[templateMode];
-  const reportStatus =
-    (evidenceBundle?.missingRequiredTechniques.length ?? 0) > 0 || (evidenceBundle?.validationGaps.length ?? 0) > 0 || registryProject.reportReadiness < 80
-      ? 'Draft - validation-limited'
-      : 'Ready for internal review';
+  const reportStatus = 'Draft';
   const runtimeContext = {
     sourceMode: evidenceSnapshot.sourceMode ?? 'demo_preloaded',
     runtimeMode: evidenceSnapshot.runtimeMode ?? 'demo',
@@ -829,8 +943,8 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
   const connectedAccountState = runtimeContext.sourceMode === 'google_drive_connected'
     ? getGoogleConnectedShellState()
     : getDefaultConnectedAccountState();
-  const reportVersion = `v${Math.max(1, Math.round(registryProject.reportReadiness / 20))}.0`;
-  const preparedAt = new Date().toLocaleDateString();
+  const reportVersion = 'Draft';
+  const preparedAt = formatScientificTimestamp(new Date().toISOString());
   const filenameBase = `difaryx_${currentProject.id}_${reportTemplate.reportTemplate}_report`;
   const uploadedRouteSearch = isUploadedContext ? buildEvidenceRouteSearch(routeContext) : '';
   const withDemoMode = (path: string) => path.includes('?') ? `${path}&mode=demo` : `${path}?mode=demo`;
@@ -881,7 +995,7 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
     }));
   };
 
-  const exportReport = (format: DemoExportFormat) => {
+  const exportReport = async (format: DemoExportFormat) => {
     if (requiresApproval(runtimeContext)) {
       openApprovalPreview(
         'report_export',
@@ -892,13 +1006,22 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
       return;
     }
 
-    exportDemoArtifact(format, {
-      filenameBase,
-      title: `${evidenceSnapshot.projectName} ${reportTypeLabel(templateMode)}`,
-      sections: reportSections,
-    });
-    logLocalReportAction('report_export', `${format.toUpperCase()} report export`, 'Formal report artifact local preview', 'medium');
-    showFeedback(`${format.toUpperCase()} report export started.`);
+    try {
+      await exportDemoArtifact(format, {
+        filenameBase,
+        title: `${evidenceSnapshot.projectName} ${reportTypeLabel(templateMode)}`,
+        sections: reportSections,
+      });
+    } catch {
+      showFeedback(`${format.toUpperCase()} export failed. No document was acknowledged. Retry the download.`);
+      return;
+    }
+    try {
+      logLocalReportAction('report_export', `${format.toUpperCase()} report export`, 'Formal report artifact local preview', 'medium');
+      showFeedback(`${format.toUpperCase()} document generated. Check your browser downloads.`);
+    } catch {
+      showFeedback(`${format.toUpperCase()} document generated. Local action logging is unavailable; check your browser downloads.`);
+    }
   };
 
   const copyReport = async () => {
@@ -924,8 +1047,8 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
       return;
     }
 
-    logLocalReportAction('report_generation', 'Reproducible report generation', 'Versioned report memory local preview', 'medium');
-    showFeedback(`Saved ${reportVersion}.`);
+    logLocalReportAction('report_generation', 'Report version preview', 'Versioned report memory local preview', 'medium');
+    showFeedback('Preview action logged on this browser. No report version was saved.');
   };
 
   const handleSaveToDrive = async () => {
@@ -988,67 +1111,6 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
     );
   };
 
-  const generateSimulatedAiDraft = (payload: any): string => {
-    let text = `# Scientific Characterization Report: ${payload.projectName || 'Active Sample'}\n\n`;
-    text += `## Executive Summary\n`;
-    text += `This report presents the evidence-grounded structural characterization for sample **${payload.sampleIdentity || 'Unknown'}** under the objective: *"${payload.objective || 'Not specified'}"*.\n\n`;
-    
-    text += `## Experimental Techniques & Integration\n`;
-    text += `A multi-technique verification workflow was executed using: **${(payload.availableTechniques || []).join(', ') || 'N/A'}**.\n\n`;
-    
-    if (payload.uploadedRuns && payload.uploadedRuns.length > 0) {
-      text += `## Spectral Assignments & Phase Validation\n`;
-      text += `The following spectral bands/peaks were identified and mapped to the Universal Scientific Dictionary:\n\n`;
-      
-      payload.uploadedRuns.forEach((run: any) => {
-        text += `### ${run.technique} Analysis (${run.fileName})\n`;
-        text += `- **Instrument Claim Range**: ${Array.isArray(run.claimBoundary) ? run.claimBoundary.join(' - ') + ' cm⁻¹' : 'Standard spectral range'}\n`;
-        text += `- **Detected and Assigned Features**:\n`;
-        
-        if (run.features && run.features.length > 0) {
-          run.features.forEach((f: any) => {
-            text += `  * **${f.label}** at **${typeof f.position === 'number' ? f.position.toFixed(0) : f.position} cm⁻¹** (Intensity: ${typeof f.intensity === 'number' ? f.intensity.toFixed(2) : f.intensity}, Assignment Context: *${f.context}*)\n`;
-          });
-        } else {
-          text += `  * No specific features were detected or assigned.\n`;
-        }
-        text += `\n`;
-      });
-    }
-    
-    text += `## Validation Gaps & Claim Boundaries\n`;
-    text += `### Claim Boundary Status\n`;
-    if (payload.claimBoundary) {
-      if (payload.claimBoundary.supported && payload.claimBoundary.supported.length > 0) {
-        text += `**Supported Claims**:\n`;
-        payload.claimBoundary.supported.forEach((line: string) => {
-          text += `- ${line}\n`;
-        });
-      }
-      if (payload.claimBoundary.requiresValidation && payload.claimBoundary.requiresValidation.length > 0) {
-        text += `\n**Claims Requiring Validation**:\n`;
-        payload.claimBoundary.requiresValidation.forEach((line: string) => {
-          text += `- ${line}\n`;
-        });
-      }
-    } else {
-      text += `No claim boundaries could be computed.\n`;
-    }
-    
-    if (payload.validationGaps && payload.validationGaps.length > 0) {
-      text += `\n### Identified Validation Gaps\n`;
-      payload.validationGaps.forEach((gap: string) => {
-        text += `- ${gap}\n`;
-      });
-    } else {
-      text += `\nNo major validation gaps remain. The phase assignment is structurally consistent across the evidence workspace.\n`;
-    }
-    
-    text += `\n## Decision and Next Steps\n`;
-    text += `Based on the integrated FTIR/Raman spectral database match, the Cobalt Ferrite spinel structure is confirmed. The presence of graphitic carbon residue (D/G bands) suggests an incomplete calcination process. It is recommended to perform a high-temperature calcination run followed by complementary XRD diffraction scanning to verify phase purity.`;
-    
-    return text;
-  };
 
   /**
    * Parses Vertex AI's JSON response into structured reasoning signals.
@@ -1134,8 +1196,13 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
   };
 
   const handleDraftWithAI = async () => {
-    if (!localStorage.getItem('difaryx_google_user_token')) {
-      setShareError('OAuth Connection Required: Please connect your Google account in Settings to enable Vertex AI report drafting.');
+    if (!workflowNotebookEntry) {
+      setShareError('AI-assisted report drafting requires a committed upstream Notebook record');
+      return;
+    }
+
+    if (true) { // A connected Google token must not define customer authentication.
+      setShareError('Provider report drafting is unavailable until its separate authorized adapter is configured.');
       return;
     }
 
@@ -1144,7 +1211,7 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
     setShareError(null);
     setActiveTab('ai');
     
-    const uploadedRuns = typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('difaryx.uploadedSignalRuns.v1') || '[]') : [];
+    const uploadedRuns = (workflowNotebookEntry as any)?.uploadedRuns || [];
     const payload = {
       projectName: evidenceSnapshot.projectName,
       objective: registryProject.objective,
@@ -1191,11 +1258,19 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
       setAiSignals(artifact.signals);
       setAiDraft(renderDraftFromArtifact(artifact, payload));
     } catch (err: any) {
-      console.warn('[Vertex AI Draft Request Failed, falling back to simulated draft]', err);
-      setAiWarning(`Using local simulated draft (Vertex AI endpoint failed, returned non-structured output, or project ID is placeholder: ${err.message || String(err)})`);
+      console.warn('[Vertex AI Draft Request Failed, falling back to deterministic local draft]', err);
+      setAiWarning(`Using local deterministic draft (Vertex AI endpoint failed, returned non-structured output, or project ID is placeholder: ${err.message || String(err)})`);
       setAiSignals(null);
-      const simulatedText = generateSimulatedAiDraft(payload);
-      setAiDraft(simulatedText);
+      const technique = evidenceSnapshot.availableTechniques?.[0] || 'XRD';
+      const artifact = buildClaimBoundaryArtifact({
+        technique,
+        provider: 'deterministic',
+        confidence: 0.7,
+        contradictions: [],
+        missingValidation: evidenceBundle?.validationGaps.map(g => typeof g === 'string' ? g : g.description) || [],
+      });
+      setAiSignals(artifact.signals);
+      setAiDraft(renderDraftFromArtifact(artifact, payload));
     } finally {
       setIsDrafting(false);
     }
@@ -1211,46 +1286,40 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
     }
   };
 
+  if (!workflowNotebookEntry) return <DashboardLayout><WorkflowUnavailable
+    title="No linked notebook entry for this report"
+    description={workspaceRun
+      ? `Processing run ${workspaceRun.id} is saved locally, but this Report Builder requires its matching notebook entry. No notebook or report has been created by opening this page.`
+      : 'Open an existing source-linked notebook entry before previewing its report. Preloaded project summaries are not a saved scientific report.'}
+    projectId={currentProject.id}/></DashboardLayout>;
+
   return (
     <DashboardLayout>
       <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
         <div className="shrink-0 border-b border-border bg-surface px-4 py-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-                <span>Evidence-to-Report Builder</span>
-                <span className={jobTypeBadgeClass(registryProject.jobType)}>{jobTypeLabel(registryProject.jobType)}</span>
-                <span className={claimStatusColorClass(registryProject.claimStatus)}>{claimStatusLabel(registryProject.claimStatus)}</span>
-                <span className={`rounded-full border px-2 py-0.5 ${getRuntimeBadgeClass(runtimeContext)}`}>
-                  {getRuntimeBadgeLabel(runtimeContext)}
-                </span>
-                {gmailConnected ? (
-                  <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                    ✓ Connected / Active
-                  </span>
-                ) : (
-                  <Link
-                    to="/settings"
-                    className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700 hover:bg-amber-100 transition-colors"
-                  >
-                    ⚠ Upgrade Connection Required
-                  </Link>
-                )}
-              </div>
-              <h1 className="mt-1 truncate text-xl font-bold text-text-main">{evidenceSnapshot.projectName} Evidence Report</h1>
-              <p className="mt-1 text-sm text-text-muted">
-                Formal report preview prepared from notebook entry {workflowNotebookEntry.id}.
+              <div className="text-xs font-semibold text-text-muted">DIFARYX scientific report</div>
+              <h1 className="mt-1 truncate text-xl font-bold text-text-main">{workspaceRun ? `${workspaceRun.technique} evidence report preview` : `${evidenceSnapshot.projectName} evidence report preview`}</h1>
+              <p className="mt-1 max-w-2xl text-sm text-text-muted">
+                Read-only draft preview from the saved notebook record and linked evidence. Entry: {workflowNotebookEntry?.id ?? 'Draft'}.
               </p>
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
+                <span>{workspaceRun ? `${workspaceRun.technique} saved processing run` : 'Source-linked notebook draft'}</span>
+                <span>Scientific validation is not established by this preview</span>
+                <span>{getRuntimeBadgeLabel(runtimeContext)}</span>
+                {gmailConnected ? <span className="text-emerald-700">Connected / Active</span> : <Link to="/settings" className="text-amber-700 hover:underline">Connection required for external actions</Link>}
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {feedback && <span className="rounded border border-primary/20 bg-primary/10 px-2 py-1 text-[11px] font-semibold text-primary">{feedback}</span>}
+              {feedback && <span role="status" className="rounded border border-primary/20 bg-primary/10 px-2 py-1 text-[11px] font-semibold text-primary">{feedback}</span>}
               <Button variant="outline" size="sm" className="gap-1.5 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none" onClick={() => exportReport('md')} aria-label="Export report content in Markdown format" title="Export report content in Markdown format"><Download size={13} /> Export Markdown</Button>
               <Button variant="outline" size="sm" className="gap-1.5 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none" onClick={() => exportReport('pdf')} aria-label="Export report as a PDF document" title="Export report as a PDF document"><Download size={13} /> Export PDF</Button>
               <Button variant="outline" size="sm" className="gap-1.5 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none" onClick={() => exportReport('docx')} aria-label="Export report as a Word document" title="Export report as a Word document"><Download size={13} /> Export DOCX</Button>
               <Button variant="outline" size="sm" className="gap-1.5 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none" onClick={copyReport} aria-label="Copy entire report content to clipboard" title="Copy entire report content to clipboard"><Clipboard size={13} /> Copy report</Button>
               <Button variant="outline" size="sm" className="gap-1.5 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none" onClick={() => openFutureExportPreview('google_drive_export_future')} aria-label="Save this report to Google Drive" title="Save this report to Google Drive"><Download size={13} /> Drive export</Button>
               <Button variant="outline" size="sm" className="gap-1.5 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none" onClick={() => openFutureExportPreview('gmail_draft_future')} aria-label="Generate an email draft in Gmail" title="Generate an email draft in Gmail"><FileText size={13} /> Preview Gmail Draft</Button>
-              <Button size="sm" className="gap-1.5 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none" onClick={saveReportVersion} aria-label="Save current report version to memory" title="Save current report version to memory"><Save size={13} /> Save version</Button>
+              <Button size="sm" className="gap-1.5 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none" onClick={saveReportVersion} aria-label="Log a local report version preview" title="Records a local preview action; does not save a report version"><Save size={13} /> Log version preview</Button>
             </div>
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -1281,31 +1350,27 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
 
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3 lg:grid-cols-[280px_minmax(0,1fr)]">
           <aside className="min-h-0 overflow-y-auto rounded-lg border border-border bg-surface p-3">
-            <ScientificConfidenceSummary
-              claimStatus={registryProject?.claimStatus || 'partial'}
-              readinessPercent={registryProject?.reportReadiness || 30}
-              validationGaps={evidenceSnapshot.validationGaps}
-              availableTechniques={evidenceSnapshot.availableTechniques}
-              pendingTechniques={evidenceSnapshot.pendingTechniques}
-              className="mb-3"
-              projectId={registryProject?.id}
-            />
             <div className="space-y-2">
               {[
                 ['Project', evidenceSnapshot.projectName],
-                ['Sample', evidenceSnapshot.sampleIdentity],
-                ['Evidence bundle', evidenceSnapshot.availableTechniques.join(', ') || 'Pending'],
+                ['Sample', workspaceDataset?.sampleName ?? evidenceSnapshot.sampleIdentity],
+                ['Technique', workspaceRun?.technique ?? (evidenceSnapshot.availableTechniques.join(', ') || 'Pending')],
+                ['Dataset', workspaceDataset?.fileName ?? workspaceRun?.datasetId ?? evidenceSnapshot.activeDataset?.fileName ?? 'Pending'],
+                ...(workspaceRun ? [
+                  ['Processing run', workspaceRun.id],
+                  ['Analysis session', workspaceAnalysisSession?.analysisId ?? 'Not available'],
+                ] : [['Evidence bundle', evidenceSnapshot.availableTechniques.join(', ') || 'Pending']]),
                 ...(evidenceBundle ? [
                   ['Bundle source', getEvidenceBundleBadgeLabel(evidenceBundle)],
                   ['Bundle files', String(evidenceBundle.files.length)],
                   ['Completeness', `${evidenceBundle.evidenceCompletenessScore}%`],
                 ] : []),
-                ['Pending validation', evidenceSnapshot.pendingTechniques.join(', ') || 'None'],
+                ...(!workspaceRun ? [['Pending validation', evidenceSnapshot.pendingTechniques.join(', ') || 'None']] : []),
                 ['Report type', reportTypeLabel(templateMode)],
-                ['Prepared from', workflowNotebookEntry.title],
+                ['Prepared from', workflowNotebookEntry?.title ?? 'Active Workflow State'],
                 ['Runtime source', getRuntimeBadgeLabel(runtimeContext, 'source')],
                 ['Permission', getRuntimeBadgeLabel(runtimeContext, 'permission')],
-                ['Date', preparedAt],
+                ['Previewed at', preparedAt],
                 ['Version', reportVersion],
                 ['Status', reportStatus],
               ].map(([label, value]) => (
@@ -1317,69 +1382,53 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
             </div>
             <div className="mt-3 rounded-md border border-amber-500/30 bg-amber-50 px-3 py-2">
               <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-800">
-                <ShieldCheck size={14} /> Claim Boundary Review
+                <ShieldCheck size={14} /> Validation Boundaries
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-amber-900">
-                {reportSections.find((section) => section.heading === 'Validation Boundary')?.lines[0] ?? registryProject.notebook.validationBoundary}
+              <p className="mt-1 text-xs text-amber-900 leading-relaxed font-medium">
+                {reportSections.find((section) => ['Validation boundary', 'Validation Boundary'].includes(section.heading))?.lines[0] ?? registryProject.notebook.validationBoundary}
               </p>
             </div>
-            {/* Phase X6C: Runtime validation status banner */}
-            {runtimeIsValidated && runtimeEvidence && (
-              <div className="mt-3 rounded-md border border-emerald-600 bg-emerald-50 px-3 py-2">
-                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-800">
-                  <ShieldCheck size={14} /> Runtime Validation Active
-                </div>
-                <p className="mt-2 text-xs leading-relaxed text-emerald-900">
-                  7E.4 peak extraction validation approved. Evidence meets workspace approval requirements for bounded scientific claims.
-                </p>
-              </div>
-            )}
-            {evidenceBundle && (
+
+            <div className="mt-3">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">Decision Summary</span>
+              <p className="mt-1 text-xs text-text-muted leading-relaxed">
+                 {reportSections.find((section) => section.heading === 'Decision')?.lines[0] ?? reportSections.find((section) => section.heading === 'Interpretation')?.lines[0] ?? registryProject.notebook.decision}
+              </p>
+            </div>
+
+            {!workspaceRun && (
               <div className="mt-3">
-                <ApprovalLedgerPanel projectId={currentProject.id} bundleId={evidenceBundle.bundleId} limit={4} compact />
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">Provenance Ledger</span>
+                <div className="mt-1">
+                  <ApprovalLedgerPanel projectId={currentProject.id} bundleId={evidenceBundle?.bundleId ?? currentProject.id} limit={4} compact />
+                </div>
               </div>
             )}
-            {/* Hybrid Output: Export & Dispatch panel */}
-            <div className="mt-3 rounded-md border border-slate-200 bg-white p-3 shadow-sm">
-              <span className="text-xs font-bold text-slate-800 block mb-2">Export & Dispatch</span>
-              
-              {shareError && (
-                <div className="mb-2.5 rounded border border-red-200 bg-red-50 p-2 text-[10px] font-semibold text-red-800 leading-snug">
-                  🚨 {shareError}
-                </div>
-              )}
-              {shareSuccess && (
-                <div className="mb-2.5 rounded border border-emerald-200 bg-emerald-50 p-2 text-[10px] font-semibold text-emerald-800 leading-snug">
-                  ✅ {shareSuccess}
-                </div>
-              )}
 
-              <div className="space-y-3">
-                <button
-                  onClick={handleSaveToDrive}
-                  disabled={isSharing}
-                  className="w-full inline-flex h-8 items-center justify-center rounded-md bg-blue-600 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50 transition-colors shadow-sm"
-                >
-                  {isSharing ? 'Processing...' : 'Save to Drive'}
-                </button>
-
-                <form onSubmit={handleSendEmailSummary} className="space-y-2 pt-2 border-t border-slate-100">
-                  <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 p-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-700">Team Distribution</span>
+                <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[9px] font-bold text-blue-700">Share via Email</span>
+              </div>
+              <div className="mt-2">
+                <form onSubmit={handleSendEmailSummary} className="space-y-2">
+                  <label className="block text-[10px] font-semibold text-slate-600">
                     Recipient Email:
                     <input
                       type="email"
+                      required
+                      placeholder="scientist@difaryx.lab"
                       value={emailRecipient}
                       onChange={(e) => setEmailRecipient(e.target.value)}
-                      placeholder="e.g. lead@difaryx.com"
                       className="mt-1 w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-800 focus:outline-none"
                     />
                   </label>
                   <button
                     type="submit"
                     disabled={isSharing}
-                    className="w-full inline-flex h-8 items-center justify-center rounded-md border border-blue-200 bg-white text-xs font-bold text-blue-700 hover:bg-blue-50 disabled:opacity-50 transition-colors shadow-sm"
+                    className="w-full inline-flex h-7 items-center justify-center rounded bg-blue-600 text-[11px] font-bold text-white hover:bg-blue-700 disabled:opacity-50 transition-colors shadow-sm"
                   >
-                    Send Email Summary
+                    {isSharing ? 'Sending...' : 'Send Email'}
                   </button>
                 </form>
               </div>
@@ -1389,13 +1438,13 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
               <button
                 type="button"
                 onClick={() => {
-                  const technique = (evidenceSnapshot.primaryTechnique || 'xrd').toLowerCase() as any;
+                  const technique = (workspaceRun?.technique || evidenceSnapshot.primaryTechnique || 'xrd').toLowerCase() as any;
                   reproduceAnalysis(
                     currentProject.id,
-                    workflowNotebookEntry.workspaceParameters || {},
+                    workflowNotebookEntry?.workspaceParameters || {},
                     technique,
                     undefined,
-                    evidenceSnapshot.activeDataset?.id
+                    workspaceRun?.datasetId ?? evidenceSnapshot.activeDataset?.id
                   );
                 }}
                 className="inline-flex h-8 items-center justify-center rounded-md border border-blue-200 bg-blue-50 px-3 text-xs font-bold text-blue-700 hover:bg-blue-100 transition-colors shadow-sm focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
@@ -1406,24 +1455,26 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
               </button>
               <Link to={isUploadedContext && uploadedRouteSearch
                 ? `/notebook?${uploadedRouteSearch}&template=research`
-                : `/notebook?project=${currentProject.id}&mode=demo&template=${templateMode}&entry=${workflowNotebookEntry.id}`}
+                : `/notebook?project=${currentProject.id}&mode=demo&template=${templateMode}${workflowNotebookEntry ? `&entry=${workflowNotebookEntry.id}` : ''}${workspaceRun ? `&dataset=${encodeURIComponent(workspaceRun.datasetId)}&run=${encodeURIComponent(workspaceRun.id)}${workspaceAnalysisSession ? `&analysis=${encodeURIComponent(workspaceAnalysisSession.analysisId)}` : ''}` : ''}`}
                 className="inline-flex h-8 items-center justify-center rounded-md border border-border bg-background px-3 text-xs font-bold text-text-main hover:border-primary/40 hover:text-primary">
                 Open source notebook <ArrowRight size={13} className="ml-1" />
               </Link>
-              <Link to={withDemoMode(getWorkspaceRoute(currentProject))} className="inline-flex h-8 items-center justify-center rounded-md border border-border bg-background px-3 text-xs font-bold text-text-main hover:border-primary/40 hover:text-primary">
+              <Link to={workspaceRun
+                ? `${withDemoMode(getWorkspaceRoute(currentProject, workspaceRun.technique, workspaceRun.datasetId))}&run=${encodeURIComponent(workspaceRun.id)}${workspaceAnalysisSession ? `&analysis=${encodeURIComponent(workspaceAnalysisSession.analysisId)}` : ''}${workflowNotebookEntry ? `&entry=${encodeURIComponent(workflowNotebookEntry.id)}` : ''}`
+                : withDemoMode(getWorkspaceRoute(currentProject))} className="inline-flex h-8 items-center justify-center rounded-md border border-border bg-background px-3 text-xs font-bold text-text-main hover:border-primary/40 hover:text-primary">
                 Open Workspace <ArrowRight size={13} className="ml-1" />
               </Link>
             </div>
           </aside>
 
-          <main className="min-h-0 overflow-y-auto rounded-lg border border-border bg-slate-100 p-4">
+          <main className="min-h-0 overflow-y-auto bg-slate-100 p-4">
             <div className="mx-auto max-w-4xl mb-3 flex items-center justify-between border-b border-slate-200 pb-2">
               <div className="flex gap-2">
                 <button
                   onClick={() => setActiveTab('standard')}
                   className={`px-3 py-1.5 text-xs font-bold rounded-md transition-all ${activeTab === 'standard' ? 'bg-white text-slate-800 shadow-sm border border-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
                 >
-                  Standard Draft
+                  Standard draft
                 </button>
                 <button
                   onClick={() => handleDraftWithAI()}
@@ -1443,13 +1494,13 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
             </div>
 
             {activeTab === 'standard' ? (
-              <article className="mx-auto max-w-4xl rounded-md border border-border bg-white px-8 py-7 shadow-sm">
-                <div className="border-b border-border pb-4">
+              <article className="mx-auto max-w-4xl border border-border bg-white px-8 py-7">
+                <div className="border-b border-border pb-5">
                   <div className="flex items-start justify-between gap-4">
                     <div>
                       <div className="text-xs font-bold uppercase tracking-[0.18em] text-primary">DIFARYX Evidence Report</div>
                       <h2 className="mt-2 text-2xl font-bold text-text-main">{evidenceSnapshot.projectName}</h2>
-                      <p className="mt-1 text-sm text-text-muted">{registryProject.objective}</p>
+                      <p className="mt-1 text-sm text-text-muted">{workspaceRun ? workflowNotebookEntry?.title : registryProject.objective}</p>
                     </div>
                     <div className="shrink-0 rounded-md border border-border bg-background px-3 py-2 text-right text-xs text-text-muted">
                       <div className="font-semibold text-text-main">{reportVersion}</div>
@@ -1461,12 +1512,19 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
 
                 <div className="mt-5 space-y-5">
                   {reportSections.map((section) => (
-                    <section key={section.heading}>
-                      <h3 className="text-sm font-bold uppercase tracking-wider text-text-main">{section.heading}</h3>
-                      <div className="mt-2 space-y-1.5 text-sm leading-relaxed text-text-muted">
+                    <section key={section.heading} className="border-b border-border/70 pb-4 last:border-0">
+                      <h3 className="text-base font-semibold text-text-main">{section.heading}</h3>
+                      <div className="mt-2 max-w-3xl space-y-1.5 text-sm leading-relaxed text-text-muted">
                         {section.lines.map((line, index) => (
-                          <p key={`${section.heading}-${index}`}>{line}</p>
+                          !section.table && <p className="whitespace-pre-wrap" key={`${section.heading}-${index}`}>{line}</p>
                         ))}
+                        {section.table && <>
+                          {section.table.note && <p>{section.table.note}</p>}
+                          <div className="overflow-x-auto"><table className="w-full text-left text-sm text-slate-800">
+                            <thead><tr>{section.table.headers.map(header => <th scope="col" className="p-2 align-top" key={header}>{header}</th>)}</tr></thead>
+                            <tbody>{section.table.rows.map((row, index) => <tr className="border-t border-slate-200" key={index}>{row.map((cell, column) => <td className="p-2 align-top" key={column}>{cell}</td>)}</tr>)}</tbody>
+                          </table></div>
+                        </>}
                       </div>
                     </section>
                   ))}
@@ -1537,7 +1595,7 @@ function ReportBuilderContent({ routeContext }: { routeContext: EvidenceRouteCon
                   <FileText size={15} className="text-primary" /> Export workflow
                 </div>
                 <p className="text-xs text-text-muted">
-                  Raw signal CSV remains in Notebook Lab; this builder exports formal report artifacts.
+              This builder exports a draft document snapshot. Scientific source records remain in the linked workspace.
                 </p>
               </div>
             </Card>

@@ -81,6 +81,9 @@ export async function handleReasoningRequest(
 export async function callReasoningAPI(
   request: ReasoningRequest,
 ): Promise<ReasoningResponse> {
+  if (import.meta.env?.VITE_WORKSPACE_DATA_MODE === 'server') {
+    return { success: false, error: 'Legacy Node reasoning is unavailable for customer records until project authorization is connected.' };
+  }
   const baseUrl = import.meta.env.VITE_AGENT_API_URL || 'http://localhost:3001';
   try {
     const response = await fetch(`${baseUrl}/api/reasoning`, {

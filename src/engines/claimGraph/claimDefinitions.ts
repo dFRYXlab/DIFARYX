@@ -147,6 +147,11 @@ export const TECHNIQUE_AUTHORITY: Record<string, Record<Technique, TechniqueAuth
  */
 export const EVIDENCE_CONCEPTS: Record<string, string> = {
   // XRD concepts
+  'xrd-1': 'cubic-spinel-lattice',
+  'xrd-2': 'cubic-spinel-lattice',
+  'xrd-3': 'cubic-spinel-lattice',
+  'xrd-4': 'cubic-spinel-lattice',
+  'xrd-5': 'cubic-spinel-lattice',
   'xrd-spinel': 'cubic-spinel-lattice',
   'xrd-spinel-220': 'cubic-spinel-lattice',
   'xrd-spinel-311': 'cubic-spinel-lattice',
@@ -157,6 +162,10 @@ export const EVIDENCE_CONCEPTS: Record<string, string> = {
   'xrd-disorder': 'structural-disorder',
   
   // Raman concepts
+  'raman-1': 'octahedral-site-vibration',
+  'raman-2': 'lattice-vibration',
+  'raman-3': 'octahedral-site-vibration',
+  'raman-4': 'tetrahedral-site-vibration',
   'raman-a1g': 'tetrahedral-site-vibration',
   'raman-t2g': 'octahedral-site-vibration',
   'raman-eg': 'lattice-vibration',
@@ -164,6 +173,8 @@ export const EVIDENCE_CONCEPTS: Record<string, string> = {
   'raman-spinel': 'cubic-spinel-lattice',
   
   // FTIR concepts
+  'ftir-1': 'metal-oxygen-framework',
+  'ftir-2': 'surface-hydroxyl-species',
   'ftir-mo-band': 'metal-oxygen-framework',
   'ftir-oxide-band': 'oxide-bonding',
   'ftir-hydroxyl': 'surface-hydroxyl-species',
@@ -172,6 +183,9 @@ export const EVIDENCE_CONCEPTS: Record<string, string> = {
   'ftir-no-mo': 'absence-of-metal-oxygen-framework',
   
   // XPS concepts
+  'xps-1': 'copper-oxidized-state',
+  'xps-2': 'iron-oxidized-state',
+  'xps-3': 'oxidized-surface-state',
   'xps-oxide': 'oxidized-surface-state',
   'xps-mixed-state': 'mixed-oxidation-state',
   'xps-reduced': 'surface-reduction',

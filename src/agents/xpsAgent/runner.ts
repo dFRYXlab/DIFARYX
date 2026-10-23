@@ -1,16 +1,26 @@
 /**
  * XPS Processing Agent Runner
  * 
- * Implements XPS (X-ray Photoelectron Spectroscopy) processing pipeline:
- * 1. Energy Calibration
- * 2. Background Subtraction (Shirley/Linear)
- * 3. Smoothing
- * 4. Peak Detection
- * 5. Peak Fitting
- * 6. Chemical State Assignment
+ * Survey screening executes supported background subtraction, moving average,
+ * noise estimation and topological peak detection. No survey calibration,
+ * fitted components, chemical-state assignments or validated identities.
+ * The pre-existing regional interpretation path is outside survey acceptance.
  */
 
-import type { XpsDataset, XpsPeak, XpsChemicalStateMatch } from '../../data/xpsDemoData';
+import {
+  type XpsDataset,
+  type XpsPeak,
+  type XpsChemicalStateMatch,
+  XPS_PROCESSING_ALGORITHM_VERSION,
+  resolveXpsProcessingAlgorithmVersion,
+} from '../../data/xpsDemoData';
+
+export {
+  XPS_PROCESSING_ALGORITHM_VERSION,
+  resolveXpsProcessingAlgorithmVersion,
+};
+export type { XpsPeak, XpsChemicalStateMatch };
+import { measuredFwhm } from '../../utils/vibrationalProcessing';
 import type { XpsParameters } from '../../types/parameters';
 import {
   XPS_REFERENCE_DATA,
@@ -27,14 +37,17 @@ export interface XpsProcessingParams {
   energyShift?: number;
   
   // Background subtraction
-  backgroundMethod?: 'Shirley' | 'Linear' | 'Tougaard';
+  backgroundMethod?: 'Shirley' | 'Linear' | 'Tougaard' | 'None';
   backgroundIterations?: number;
   backgroundSmoothingFactor?: number;
   
   // Smoothing
   smoothingWindowSize?: number;
+  smoothingMethod?: 'None' | 'Moving Average' | 'Savitzky-Golay';
   
-  // Peak detection
+  // Peak detection (v2 noise multiplier)
+  surveyPeakNoiseMultiplier?: number;
+  // Legacy v1 peak prominence (fraction of global maximum)
   peakProminence?: number;
   peakMinDistance?: number;
   
@@ -72,7 +85,7 @@ export interface XpsProcessingResult {
   stateAggregations: StateAggregation[];
   
   // Validation results
-  confidence: 'high' | 'medium' | 'low';
+  confidence?: 'high' | 'medium' | 'low';
   caveats: string[];
   
   // Scientific summary
@@ -81,6 +94,17 @@ export interface XpsProcessingResult {
   // Processing metadata
   processingSteps: string[];
   parametersUsed: XpsProcessingParams;
+
+  // System provenance (REQUIRED on newly produced results)
+  processingAlgorithmVersion: string;
+
+  // Background method provenance (XPS-C2B-3B)
+  requestedBackgroundMethod: 'Shirley' | 'Linear' | 'Tougaard' | 'None';
+  effectiveBackgroundMethod: 'Shirley' | 'Linear' | 'Tougaard' | 'None';
+  backgroundConverged: boolean;
+  backgroundStatus: 'CONVERGED' | 'DEGRADED_FALLBACK';
+  backgroundIterations: number;
+  fallbackReason?: string; // e.g., 'SHIRLEY_NON_CONVERGENCE'
 }
 
 // ============================================================================
@@ -97,50 +121,313 @@ function calibrateEnergy(
   return bindingEnergy.map(be => be + shift);
 }
 
+export class XpsProcessingError extends Error {
+  readonly code: 'INVALID_SCIENTIFIC_INPUT' | 'BACKGROUND_METHOD_UNAVAILABLE' | 'CALCULATION_FAILED';
+
+  constructor(
+    code: 'INVALID_SCIENTIFIC_INPUT' | 'BACKGROUND_METHOD_UNAVAILABLE' | 'CALCULATION_FAILED',
+    message?: string
+  ) {
+    super(message ? `${code}: ${message}` : code);
+    this.name = 'XpsProcessingError';
+    this.code = code;
+  }
+}
+
 /**
- * Subtract background using Shirley or Linear method
- * 
- * Note: This is a simplified approximation of Shirley background
+ * XPS Input Validation — Fail Closed (Requirement 2)
+ * Production xps-processing-v2 requires:
+ * - bindingEnergy.length === intensity.length
+ * - n >= 5
+ * - every BE finite
+ * - every intensity finite
+ * - BE strictly descending
+ * - no duplicate / non-decreasing BE coordinates
  */
-function subtractBackground(
-  intensity: number[],
-  method: 'Shirley' | 'Linear' | 'Tougaard',
-  iterations: number,
-  smoothingFactor: number
-): { intensity: number[]; baseline: number[] } {
-  const n = intensity.length;
-  const baseline: number[] = new Array(n);
-  
-  if (method === 'Linear') {
-    // Linear background: straight line from start to end
-    const start = intensity[0];
-    const end = intensity[n - 1];
-    const slope = (end - start) / (n - 1);
-    
-    for (let i = 0; i < n; i++) {
-      baseline[i] = start + slope * i;
+export function validateXpsInput(signal: { bindingEnergy: number[]; intensity: number[] }): void {
+  if (!signal) {
+    throw new XpsProcessingError('INVALID_SCIENTIFIC_INPUT', 'Missing XPS signal object.');
+  }
+  const { bindingEnergy, intensity } = signal;
+  if (!Array.isArray(bindingEnergy) || !Array.isArray(intensity)) {
+    throw new XpsProcessingError('INVALID_SCIENTIFIC_INPUT', 'Signal bindingEnergy and intensity must be arrays.');
+  }
+  if (bindingEnergy.length !== intensity.length) {
+    throw new XpsProcessingError(
+      'INVALID_SCIENTIFIC_INPUT',
+      `bindingEnergy length (${bindingEnergy.length}) does not match intensity length (${intensity.length}).`
+    );
+  }
+  const n = bindingEnergy.length;
+  if (n < 5) {
+    throw new XpsProcessingError(
+      'INVALID_SCIENTIFIC_INPUT',
+      `n=${n} < 5 points: production xps-processing-v2 requires at least 5 points.`
+    );
+  }
+  for (let i = 0; i < n; i++) {
+    const be = bindingEnergy[i];
+    const val = intensity[i];
+    if (!Number.isFinite(be)) {
+      throw new XpsProcessingError('INVALID_SCIENTIFIC_INPUT', `Non-finite binding energy at index ${i}: ${be}.`);
     }
-  } else {
-    // Shirley-like background (simplified iterative approach)
-    const minIntensity = Math.min(...intensity);
-    
-    for (let i = 0; i < n; i++) {
-      const progress = i / (n - 1);
-      // Approximate Shirley with weighted percentile
-      baseline[i] = minIntensity + (intensity[0] - minIntensity) * (1 - progress) * smoothingFactor;
+    if (!Number.isFinite(val)) {
+      throw new XpsProcessingError('INVALID_SCIENTIFIC_INPUT', `Non-finite intensity at index ${i}: ${val}.`);
+    }
+    if (i > 0) {
+      if (be >= bindingEnergy[i - 1]) {
+        throw new XpsProcessingError(
+          'INVALID_SCIENTIFIC_INPUT',
+          `Binding energy must be strictly descending: index ${i - 1} (${bindingEnergy[i - 1]}) <= index ${i} (${be}).`
+        );
+      }
     }
   }
-  
-  // Subtract baseline
-  const correctedIntensity = intensity.map((val, i) => Math.max(0, val - baseline[i]));
-  
-  return { intensity: correctedIntensity, baseline };
+}
+
+export interface ShirleyBackgroundResult {
+  baseline: number[];
+  corrected: number[];
+  iterationsUsed: number;
+  converged: boolean;
+  finalRelativeDelta: number;
+  caveats: string[];
+}
+
+/**
+ * Iterative Shirley background calculation (Requirements 3-8)
+ * Respects descending BE coordinate order: index 0 = high BE, index n-1 = low BE.
+ */
+export function computeShirleyBackground(
+  bindingEnergy: number[],
+  intensity: number[],
+  options?: {
+    maxIterations?: number;
+    convergenceTolerance?: number;
+    numericalFloor?: number;
+    areaTolerance?: number;
+  }
+): ShirleyBackgroundResult {
+  const n = intensity.length;
+  const maxIterations = options?.maxIterations ?? 50;
+  const convergenceTolerance = options?.convergenceTolerance ?? 1e-5;
+  const numericalFloor = options?.numericalFloor ?? 1e-12;
+  const areaTolerance = options?.areaTolerance ?? 1e-7;
+
+  const caveats: string[] = [];
+  const I0 = intensity[0];
+  const InMinus1 = intensity[n - 1];
+  const be0 = bindingEnergy[0];
+  const beNMinus1 = bindingEnergy[n - 1];
+  const totalBeSpan = be0 - beNMinus1;
+
+  // Concrete B0: endpoint-linear baseline
+  const B0: number[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const frac = (bindingEnergy[i] - beNMinus1) / totalBeSpan;
+    B0[i] = InMinus1 + (I0 - InMinus1) * frac;
+  }
+
+  // Reference scale for scale-aware convergence: dynamic range of finite signal
+  const minVal = Math.min(...intensity);
+  const maxVal = Math.max(...intensity);
+  const signalScale = Math.max(maxVal - minVal, Math.abs(I0 - InMinus1));
+  const integralScale = signalScale * totalBeSpan;
+
+  let B_prev = [...B0];
+  let B_curr: number[] = new Array(n);
+  let converged = false;
+  let iterationsUsed = 0;
+  let finalRelativeDelta = 0;
+
+  for (let iter = 1; iter <= maxIterations; iter++) {
+    iterationsUsed = iter;
+
+    // Signed cumulative discrete integral S: S[n-1] = 0; S[i] = S[i+1] + 0.5 * (J[i] + J[i+1]) * (BE[i] - BE[i+1])
+    const S: number[] = new Array(n);
+    S[n - 1] = 0;
+    for (let i = n - 2; i >= 0; i--) {
+      const dBE = bindingEnergy[i] - bindingEnergy[i + 1];
+      const jAvg = 0.5 * ((intensity[i] - B_prev[i]) + (intensity[i + 1] - B_prev[i + 1]));
+      S[i] = S[i + 1] + jAvg * dBE;
+    }
+
+    const S_total = S[0];
+    if (!Number.isFinite(S_total)) {
+      throw new XpsProcessingError(
+        'CALCULATION_FAILED',
+        `Shirley background integration resulted in non-finite area at iteration ${iter}.`
+      );
+    }
+
+    // Near-zero area test using magnitude (abs)
+    const areaMagnitude = Math.abs(S_total);
+    const nearZero = (areaMagnitude / Math.max(integralScale, numericalFloor)) < areaTolerance;
+
+    if (nearZero) {
+      caveats.push('Shirley residual area is near zero; endpoint-linear baseline returned.');
+      B_curr = [...B0];
+      converged = true;
+      finalRelativeDelta = 0;
+      break;
+    }
+
+    // Normalization: B_curr[i] = InMinus1 + (I0 - InMinus1) * (S[i] / S_total)
+    let maxAbsDiff = 0;
+    for (let i = 0; i < n; i++) {
+      const bNew = InMinus1 + (I0 - InMinus1) * (S[i] / S_total);
+      if (!Number.isFinite(bNew)) {
+        throw new XpsProcessingError(
+          'CALCULATION_FAILED',
+          `Shirley baseline became non-finite at index ${i}, iteration ${iter}.`
+        );
+      }
+      B_curr[i] = bNew;
+      const diff = Math.abs(bNew - B_prev[i]);
+      if (diff > maxAbsDiff) {
+        maxAbsDiff = diff;
+      }
+    }
+
+    // Scale-aware convergence comparison: B1 vs B0 on iteration 1
+    const relativeDelta = maxAbsDiff / Math.max(signalScale, numericalFloor);
+    finalRelativeDelta = relativeDelta;
+
+    if (relativeDelta < convergenceTolerance) {
+      converged = true;
+      break;
+    }
+
+    B_prev = [...B_curr];
+  }
+
+  if (!converged) {
+    caveats.push(
+      `Shirley background did not achieve convergence within ${maxIterations} iterations (relative delta: ${finalRelativeDelta.toExponential(2)}).`
+    );
+  }
+
+  // Signed corrected spectrum: corrected = I - baseline
+  const baseline = B_curr;
+  const corrected = new Array<number>(n);
+  let hasNegativeResiduals = false;
+  for (let i = 0; i < n; i++) {
+    const val = intensity[i] - baseline[i];
+    corrected[i] = val;
+    if (val < -numericalFloor) {
+      hasNegativeResiduals = true;
+    }
+  }
+
+  if (hasNegativeResiduals) {
+    caveats.push('Negative residual intensity detected in baseline-subtracted spectrum; preserved as signed scientific signal.');
+  }
+
+  return {
+    baseline,
+    corrected,
+    iterationsUsed,
+    converged,
+    finalRelativeDelta,
+    caveats,
+  };
+}
+
+export interface BackgroundResult {
+  baseline: number[];
+  corrected: number[];
+  caveats: string[];
+  iterationsUsed: number;
+  converged: boolean;
+  relativeDelta: number;
+}
+
+/**
+ * Subtract background using Shirley, Linear, Tougaard (unavailable in v2), or None
+ */
+export function subtractBackground(
+  bindingEnergy: number[],
+  intensity: number[],
+  method: 'Shirley' | 'Linear' | 'Tougaard' | 'None',
+  iterations: number = 50
+): BackgroundResult {
+  if (!['Shirley', 'Linear', 'None'].includes(method)) {
+    throw new XpsProcessingError(
+      'BACKGROUND_METHOD_UNAVAILABLE',
+      `Background subtraction method "${method}" is unavailable.`
+    );
+  }
+
+  // None: no background subtraction - return zero baseline and original intensity as corrected
+  if (method === 'None') {
+    const n = intensity.length;
+    const baseline = new Array<number>(n).fill(0);
+    const corrected = [...intensity];
+    const caveats: string[] = [];
+    caveats.push('No background subtraction applied (method: None). Raw spectrum preserved.');
+    return {
+      baseline,
+      corrected,
+      caveats,
+      iterationsUsed: 0,
+      converged: true,
+      relativeDelta: 0,
+    };
+  }
+
+  const n = intensity.length;
+
+  if (method === 'Linear') {
+    const start = intensity[0];
+    const end = intensity[n - 1];
+    const beSpan = bindingEnergy[0] - bindingEnergy[n - 1];
+    const baseline = new Array<number>(n);
+    const corrected = new Array<number>(n);
+    const caveats: string[] = [];
+    let hasNeg = false;
+
+    for (let i = 0; i < n; i++) {
+      const frac = (bindingEnergy[i] - bindingEnergy[n - 1]) / beSpan;
+      baseline[i] = end + (start - end) * frac;
+      corrected[i] = intensity[i] - baseline[i];
+      if (corrected[i] < -1e-12) {
+        hasNeg = true;
+      }
+    }
+
+    if (hasNeg) {
+      caveats.push('Negative residual intensity detected in baseline-subtracted spectrum; preserved as signed scientific signal.');
+    }
+
+    return {
+      baseline,
+      corrected,
+      caveats,
+      iterationsUsed: 1,
+      converged: true,
+      relativeDelta: 0,
+    };
+  }
+
+  // Shirley method
+  const res = computeShirleyBackground(bindingEnergy, intensity, {
+    maxIterations: iterations,
+  });
+
+  return {
+    baseline: res.baseline,
+    corrected: res.corrected,
+    caveats: res.caveats,
+    iterationsUsed: res.iterationsUsed,
+    converged: res.converged,
+    relativeDelta: res.finalRelativeDelta,
+  };
 }
 
 /**
  * Apply smoothing using moving average
  */
-function smoothData(
+export function smoothData(
   intensity: number[],
   windowSize: number
 ): number[] {
@@ -159,54 +446,148 @@ function smoothData(
 }
 
 /**
- * Detect peaks using local maxima with prominence threshold
+ * Deterministic median calculation (even-length takes average of middle two)
  */
-function detectPeaks(
+export function deterministicMedian(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) {
+    return sorted[mid];
+  } else {
+    return (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+}
+
+/**
+ * Second-difference MAD noise estimator (Requirement 12)
+ * Operates on SIGNED corrected spectrum before detector clamping.
+ * d2[i] = x[i+1] - 2*x[i] + x[i-1]
+ * MAD = median(abs(d2 - median(d2)))
+ * Gaussian consistency: 1.4826 * MAD
+ * White-noise second-difference correction: divide by sqrt(6)
+ */
+export function estimateNoiseSecondDifferenceMad(x: number[]): number {
+  if (x.length < 3) {
+    return 0;
+  }
+  const d2: number[] = new Array(x.length - 2);
+  for (let i = 1; i < x.length - 1; i++) {
+    d2[i - 1] = x[i + 1] - 2 * x[i] + x[i - 1];
+  }
+  const medD2 = deterministicMedian(d2);
+  const deviations = d2.map((v) => Math.abs(v - medD2));
+  const mad = deterministicMedian(deviations);
+  return (1.4826 * mad) / Math.sqrt(6);
+}
+
+export interface TopologicalProminenceInfo {
+  prominence: number;
+  base: number;
+  saddleLeft: number;
+  saddleRight: number;
+}
+
+/**
+ * Computes topological prominence relative to controlling saddle/base
+ * before encountering a higher peak or signal boundary.
+ */
+export function computeTopologicalProminence(
+  signal: number[],
+  peakIdx: number
+): TopologicalProminenceInfo {
+  const n = signal.length;
+  const peakHeight = signal[peakIdx];
+
+  // Left saddle
+  let saddleLeft = peakHeight;
+  for (let j = peakIdx - 1; j >= 0; j--) {
+    if (signal[j] < saddleLeft) {
+      saddleLeft = signal[j];
+    }
+    if (signal[j] > peakHeight) {
+      break;
+    }
+  }
+
+  // Right saddle
+  let saddleRight = peakHeight;
+  for (let j = peakIdx + 1; j < n; j++) {
+    if (signal[j] < saddleRight) {
+      saddleRight = signal[j];
+    }
+    if (signal[j] > peakHeight) {
+      break;
+    }
+  }
+
+  const base = Math.max(saddleLeft, saddleRight);
+  const prominence = Math.max(0, peakHeight - base);
+  return { prominence, base, saddleLeft, saddleRight };
+}
+
+// Calibrated production default based on 4-corpora calibration sweep (Requirements 15-16)
+export const DEFAULT_SURVEY_PEAK_NOISE_MULTIPLIER = 5.0;
+
+/**
+ * Detect peaks using topological prominence with robust noise multiplier (Requirements 10-13)
+ * Operates on non-negative detector projection, accepting:
+ * prominence >= surveyPeakNoiseMultiplier * sigmaNoise
+ * AND existing minDistance semantics pass.
+ */
+export function detectPeaksTopological(
   bindingEnergy: number[],
-  intensity: number[],
-  prominence: number,
+  detectionSignal: number[],
+  sigmaNoise: number,
+  noiseMultiplier: number,
   minDistance: number
 ): XpsPeak[] {
   const peaks: XpsPeak[] = [];
-  const maxIntensity = Math.max(...intensity);
-  const prominenceThreshold = prominence * maxIntensity;
-  
-  for (let i = 1; i < intensity.length - 1; i++) {
-    // Check if local maximum
-    if (intensity[i] > intensity[i - 1] && intensity[i] > intensity[i + 1]) {
-      // Check prominence
-      if (intensity[i] >= prominenceThreshold) {
-        // Check minimum distance from existing peaks
-        const tooClose = peaks.some(peak => 
-          Math.abs(bindingEnergy[i] - peak.bindingEnergy) < minDistance
+  const n = detectionSignal.length;
+  const EPSILON = 1e-9;
+
+  for (let i = 1; i < n - 1; i++) {
+    // Local maximum
+    if (detectionSignal[i] > detectionSignal[i - 1] && detectionSignal[i] > detectionSignal[i + 1]) {
+      const { prominence } = computeTopologicalProminence(detectionSignal, i);
+
+      // Prominence acceptance
+      const passesThreshold =
+        sigmaNoise > 0
+          ? prominence >= noiseMultiplier * sigmaNoise
+          : prominence > EPSILON; // Zero-noise case
+
+      if (passesThreshold) {
+        // Existing minDistance semantics
+        const tooClose = peaks.some(
+          (peak) => Math.abs(bindingEnergy[i] - peak.bindingEnergy) < minDistance
         );
-        
+
         if (!tooClose) {
           // Estimate FWHM (Full Width at Half Maximum)
-          const halfMax = intensity[i] / 2;
+          const halfMax = detectionSignal[i] / 2;
           let leftIdx = i;
           let rightIdx = i;
-          
-          while (leftIdx > 0 && intensity[leftIdx] > halfMax) leftIdx--;
-          while (rightIdx < intensity.length - 1 && intensity[rightIdx] > halfMax) rightIdx++;
-          
+
+          while (leftIdx > 0 && detectionSignal[leftIdx] > halfMax) leftIdx--;
+          while (rightIdx < n - 1 && detectionSignal[rightIdx] > halfMax) rightIdx++;
+
           const fwhm = Math.abs(bindingEnergy[rightIdx] - bindingEnergy[leftIdx]);
-          
-          // Estimate peak area (simple trapezoidal approximation)
-          const area = intensity[i] * fwhm * 0.8; // Approximate Gaussian area
-          
+          const area = detectionSignal[i] * fwhm * 0.8;
+
           peaks.push({
             id: `peak-${peaks.length + 1}`,
             bindingEnergy: bindingEnergy[i],
-            intensity: intensity[i],
-            fwhm: fwhm,
-            area: area,
+            intensity: detectionSignal[i],
+            fwhm,
+            area,
+            prominence,
           });
         }
       }
     }
   }
-  
+
   return peaks;
 }
 
@@ -225,7 +606,7 @@ function fitPeaks(
     ...peak,
     // Slight refinement to simulate fitting
     intensity: peak.intensity * 0.98,
-    fwhm: peak.fwhm * 1.02,
+    fwhm: peak.fwhm === undefined ? undefined : peak.fwhm * 1.02,
   }));
 }
 
@@ -423,7 +804,7 @@ function aggregateByState(matches: PeakMatch[], allPeaks: XpsPeak[]): StateAggre
     const agg = stateMap.get(key)!;
     agg.matchedOrbitals.push(match.reference.orbital);
     agg.totalScore += match.score;
-    agg.weightedArea += match.peak.area * match.score;
+    if (match.peak.area !== undefined) agg.weightedArea += match.peak.area * match.score;
     agg.matchedCount++;
     
     if (match.reference.diagnosticWeight >= 1.0) {
@@ -680,6 +1061,106 @@ function assignChemicalStates(
 }
 
 // ============================================================================
+// Post-Detection Regional Analysis (C3-2: no reprocessing)
+// ============================================================================
+
+export interface XpsRegionAnalysisInput {
+  /** Canonical survey peaks (already background-subtracted, smoothed, detected) */
+  canonicalPeaks: XpsPeak[];
+  /** Region to analyze (e.g., 'Cu 2p') */
+  region: string;
+  /** Peak fitting model */
+  peakModel?: 'Gaussian' | 'Lorentzian' | 'Pseudo-Voigt';
+  /** Binding energy tolerance for reference matching */
+  bindingEnergyTolerance?: number;
+  /** Whether to use intensity in matching */
+  useIntensity?: boolean;
+}
+
+export interface XpsRegionAnalysisOutput {
+  /** Fitted peaks in region */
+  fittedPeaks: XpsPeak[];
+  /** Processing operations executed after canonical peak detection */
+  processingSteps: string[];
+  /** Chemical state matches in region */
+  matches: XpsChemicalStateMatch[];
+  /** State aggregations in region */
+  stateAggregations: StateAggregation[];
+  /** Overall confidence */
+  confidence: 'high' | 'medium' | 'low';
+  /** Caveats */
+  caveats: string[];
+  /** Scientific summary */
+  scientificSummary: string;
+}
+
+/**
+ * Analyze a specific element region from canonical survey peaks.
+ * 
+ * This function reuses the SAME post-detection logic that runXpsProcessing
+ * uses after region filtering. It does NOT re-run:
+ * - calibration
+ * - background subtraction
+ * - smoothing
+ * - canonical peak detection
+ * 
+ * It ONLY performs:
+ * - region-window peak filtering
+ * - peak fitting
+ * - reference matching / chemical-state assignment
+ * - state aggregation
+ * 
+ * This is a behavior-preserving extraction of the existing regional science path.
+ */
+export function analyzeXpsRegionFromCanonical(
+  input: XpsRegionAnalysisInput
+): XpsRegionAnalysisOutput {
+  const { canonicalPeaks, region, peakModel, bindingEnergyTolerance, useIntensity } = input;
+  
+  const regionWindow = getRegionWindowByValue(region);
+  if (!regionWindow) {
+    return {
+      fittedPeaks: [],
+      processingSteps: [],
+      matches: [],
+      stateAggregations: [],
+      confidence: 'low',
+      caveats: ['Invalid region specified for analysis'],
+      scientificSummary: 'No region window found for analysis',
+    };
+  }
+
+  // Step 1: Filter canonical peaks to region window (same as runXpsProcessing line 1204-1211)
+  const peaksInRegion = canonicalPeaks.filter(
+    (p) => p.bindingEnergy >= regionWindow.min && p.bindingEnergy <= regionWindow.max
+  );
+
+  // Step 2: Peak fitting (same as runXpsProcessing line 1227)
+  const fittedPeaks = fitPeaks(peaksInRegion, peakModel ?? 'Gaussian');
+  const processingSteps = [`Peak fitting: ${peakModel ?? 'Gaussian'} model`];
+
+  // Step 3: Chemical state assignment (same as runXpsProcessing line 1229)
+  const assignment = assignChemicalStates(
+    fittedPeaks,
+    bindingEnergyTolerance ?? 0.3,
+    useIntensity ?? true
+  );
+  processingSteps.push(
+    `Chemical state assignment: ${assignment.matches.length}/${assignment.peaks.length} matched`
+  );
+
+  return {
+    fittedPeaks: assignment.peaks,
+    processingSteps,
+    matches: assignment.matches,
+    stateAggregations: assignment.stateAggregations,
+    confidence: assignment.confidence,
+    caveats: assignment.caveats,
+    scientificSummary: assignment.scientificSummary,
+  };
+}
+
+// ============================================================================
 // Main Processing Pipeline
 // ============================================================================
 
@@ -692,15 +1173,25 @@ export function runXpsProcessing(
   dataset: XpsDataset,
   params?: XpsProcessingParams
 ): XpsProcessingResult {
+  // Step 0: XPS Input Validation — Fail Closed (Requirement 2)
+  if (!dataset?.signal) throw new XpsProcessingError('INVALID_SCIENTIFIC_INPUT', 'Missing XPS dataset signal.');
+  const originalSignal = dataset.signal;
+  const ascending = Array.isArray(originalSignal.bindingEnergy) && originalSignal.bindingEnergy.length > 1
+    && originalSignal.bindingEnergy[0] < originalSignal.bindingEnergy[originalSignal.bindingEnergy.length - 1];
+  const workingSignal = ascending && Array.isArray(originalSignal.intensity) ? {
+    bindingEnergy: [...originalSignal.bindingEnergy].reverse(), intensity: [...originalSignal.intensity].reverse(),
+  } : originalSignal;
+  validateXpsInput(workingSignal);
+
   const processingSteps: string[] = [];
+  const caveats: string[] = [];
   
   // Default parameters
   const energyShift = params?.energyShift ?? 0.0;
   const backgroundMethod = params?.backgroundMethod ?? 'Shirley';
-  const backgroundIterations = params?.backgroundIterations ?? 10;
-  const backgroundSmoothingFactor = params?.backgroundSmoothingFactor ?? 0.5;
-  const smoothingWindowSize = params?.smoothingWindowSize ?? 5;
-  const peakProminence = params?.peakProminence ?? 0.1;
+  const backgroundIterations = params?.backgroundIterations ?? 50;
+  const smoothingWindowSize = params?.smoothingWindowSize ?? (params?.smoothingMethod === 'None' ? 1 : 5);
+  const noiseMultiplier = params?.surveyPeakNoiseMultiplier ?? DEFAULT_SURVEY_PEAK_NOISE_MULTIPLIER;
   const peakMinDistance = params?.peakMinDistance ?? 0.5;
   const peakModel = params?.peakModel ?? 'Gaussian';
   const fittingTolerance = params?.fittingTolerance ?? 1e-4;
@@ -708,8 +1199,24 @@ export function runXpsProcessing(
   const bindingEnergyTolerance = params?.bindingEnergyTolerance ?? 0.3;
   const useIntensity = params?.useIntensity ?? true;
   
+  const surveyScope = !params?.region || params.region === 'Survey';
+  if (params?.smoothingMethod && !['None', 'Moving Average'].includes(params.smoothingMethod))
+    throw new XpsProcessingError('CALCULATION_FAILED', 'SMOOTHING_METHOD_UNAVAILABLE: Selected smoothing is unavailable; no moving-average substitution was applied.');
+  if (params?.smoothingMethod === 'None' && smoothingWindowSize !== 1)
+    throw new XpsProcessingError('INVALID_SCIENTIFIC_INPUT', 'Smoothing None requires window size 1.');
+  for (const [name, value, min, max] of [
+    ['surveyPeakNoiseMultiplier', noiseMultiplier, 1, 20], ['peakMinDistance', peakMinDistance, 0.05, 20],
+    ['smoothingWindowSize', smoothingWindowSize, 1, 101], ['backgroundIterations', backgroundIterations, 1, 10000],
+    ['energyShift', energyShift, -5, 5],
+  ] as const) {
+    if (!Number.isFinite(value) || value < min || value > max) throw new XpsProcessingError('INVALID_SCIENTIFIC_INPUT', `${name} must be finite and within ${min}–${max}.`);
+  }
+  if (!Number.isInteger(smoothingWindowSize) || smoothingWindowSize % 2 !== 1 || !Number.isInteger(backgroundIterations))
+    throw new XpsProcessingError('INVALID_SCIENTIFIC_INPUT', 'Smoothing window must be an odd integer; background iterations must be an integer.');
+  if (surveyScope && energyShift !== 0) throw new XpsProcessingError('INVALID_SCIENTIFIC_INPUT', 'Survey screening does not apply binding-energy calibration corrections.');
+
   // Step 1: Energy Calibration
-  let bindingEnergy = [...dataset.signal.bindingEnergy];
+  let bindingEnergy = [...workingSignal.bindingEnergy];
   if (energyShift !== 0) {
     bindingEnergy = calibrateEnergy(bindingEnergy, energyShift);
     processingSteps.push(`Energy calibration: shift=${energyShift} eV`);
@@ -717,22 +1224,120 @@ export function runXpsProcessing(
     processingSteps.push('Energy calibration: no shift applied');
   }
   
-  // Step 2: Background Subtraction
-  const { intensity: correctedIntensity, baseline } = subtractBackground(
-    dataset.signal.intensity,
+  if (ascending) processingSteps.push('Acquisition: ascending; descending processing view used, output acquisition order restored.');
+
+  // Step 2: Background Subtraction (Shirley/Linear, Tougaard fails closed)
+  const bg = subtractBackground(
+    bindingEnergy,
+    workingSignal.intensity,
     backgroundMethod,
-    backgroundIterations,
-    backgroundSmoothingFactor
+    backgroundIterations
   );
-  processingSteps.push(`Background subtraction: ${backgroundMethod} method`);
-  
+  if (backgroundMethod === 'Shirley' && surveyScope && bg.caveats.some(note => note.includes('endpoint-linear baseline returned'))) {
+    throw new XpsProcessingError('CALCULATION_FAILED', 'Shirley residual area is insufficient; survey screening stopped without substituting an endpoint-linear background.');
+  }
+  if (!bg.converged && backgroundMethod === 'Shirley' && surveyScope) {
+    throw new XpsProcessingError('CALCULATION_FAILED', 'Shirley background did not converge; survey screening stopped without substituting Linear or saving a new result.');
+  }
+  const baseline = bg.baseline;
+   const correctedIntensity = bg.corrected; // SIGNED corrected spectrum preserved!
+
+   // Background method provenance
+   const requestedBackgroundMethod = backgroundMethod;
+   let effectiveBackgroundMethod: 'Shirley' | 'Linear' | 'Tougaard' | 'None';
+   let backgroundConverged: boolean;
+   let backgroundStatus: 'CONVERGED' | 'DEGRADED_FALLBACK';
+   let provenanceBackgroundIterations: number;
+   let fallbackReason: string | undefined;
+
+   if (requestedBackgroundMethod === 'Shirley') {
+     effectiveBackgroundMethod = bg.converged ? 'Shirley' : 'Linear';
+     backgroundConverged = bg.converged;
+     backgroundStatus = bg.converged ? 'CONVERGED' : 'DEGRADED_FALLBACK';
+     provenanceBackgroundIterations = bg.iterationsUsed;
+     if (!bg.converged) {
+       fallbackReason = 'SHIRLEY_NON_CONVERGENCE';
+     }
+   } else {
+     // Linear or Tougaard (Tougaard throws earlier)
+     effectiveBackgroundMethod = requestedBackgroundMethod;
+     backgroundConverged = true;
+     backgroundStatus = 'CONVERGED';
+     provenanceBackgroundIterations = bg.iterationsUsed;
+     fallbackReason = undefined;
+   }
+
+   caveats.push(...bg.caveats);
+   processingSteps.push(
+     `Background subtraction: ${backgroundMethod} method (${bg.iterationsUsed} iterations, converged=${bg.converged})`
+   );
+
+  // If Shirley background did not converge, fall back to Linear background
+  // for peak detection. The Shirley residual on unconverged backgrounds can
+  // produce broad artifacts (e.g., on pure exponential backgrounds). Linear
+  // background is more robust for featureless or smoothly-curved signals.
+  let detectionBaseline = baseline;
+  let detectionCorrected = correctedIntensity;
+  let detectionSigma = 0;
+  if (!bg.converged && backgroundMethod === 'Shirley') {
+    caveats.push(
+      'Shirley background did not converge; peak detection performed on Linear-background residual as fallback.'
+    );
+    processingSteps.push('Background fallback: Linear method for peak detection');
+    // Linear background
+    const n = bindingEnergy.length;
+    const start = workingSignal.intensity[0];
+    const end = workingSignal.intensity[n - 1];
+    const beSpan = bindingEnergy[0] - bindingEnergy[n - 1];
+    const linearBaseline = new Array<number>(n);
+    const linearCorrected = new Array<number>(n);
+    for (let i = 0; i < n; i++) {
+      const frac = (bindingEnergy[i] - bindingEnergy[n - 1]) / beSpan;
+      linearBaseline[i] = end + (start - end) * frac;
+      linearCorrected[i] = workingSignal.intensity[i] - linearBaseline[i];
+    }
+    detectionBaseline = linearBaseline;
+    detectionCorrected = linearCorrected;
+    detectionSigma = estimateNoiseSecondDifferenceMad(linearCorrected);
+  } else {
+    detectionSigma = estimateNoiseSecondDifferenceMad(correctedIntensity);
+  }
+  if (!Number.isFinite(detectionSigma)) throw new XpsProcessingError('CALCULATION_FAILED', 'Noise estimation became non-finite; no peak result was produced.');
+  processingSteps.push(`Noise estimation: second-difference MAD sigma=${detectionSigma.toFixed(3)}`);
+
   // Step 3: Smoothing
-  const smoothedIntensity = smoothData(correctedIntensity, smoothingWindowSize);
+  const smoothedIntensity = smoothingWindowSize > 1
+    ? smoothData(detectionCorrected, smoothingWindowSize)
+    : detectionCorrected;
   processingSteps.push(`Smoothing: window size=${smoothingWindowSize}`);
-  
-  // Step 4: Peak Detection
-  let peaks = detectPeaks(bindingEnergy, smoothedIntensity, peakProminence, peakMinDistance);
-  processingSteps.push(`Peak detection: ${peaks.length} peaks found`);
+
+  if (smoothedIntensity.some(v => !Number.isFinite(v)) || baseline.some(v => !Number.isFinite(v)))
+    throw new XpsProcessingError('CALCULATION_FAILED', 'Background or smoothing output became non-finite; no peak result was produced.');
+
+  // Step 4: Peak Detection with topological prominence and detector-only projection
+  const detectionSignal = smoothedIntensity.map((v) => Math.max(0, v));
+  if (smoothedIntensity.some((v) => v < 0)) {
+    caveats.push('Detector-only non-negative projection applied for peak identification; scientific corrected signal remains signed.');
+  }
+
+  let peaks = detectPeaksTopological(
+    bindingEnergy,
+    detectionSignal,
+    detectionSigma,
+    noiseMultiplier,
+    peakMinDistance
+  );
+  processingSteps.push(
+    `Peak detection: ${peaks.length} peaks found (topological prominence, noiseMultiplier=${noiseMultiplier}, sigma=${detectionSigma.toFixed(3)})`
+  );
+
+  if (surveyScope) {
+    const trace = bindingEnergy.map((x, i) => ({ x, y: smoothedIntensity[i] }));
+    peaks = peaks.map(peak => ({ ...peak,
+      fwhm: measuredFwhm(trace, bindingEnergy.indexOf(peak.bindingEnergy)), area: undefined,
+    }));
+    processingSteps.push('Survey widths: interpolated half-height estimates on processed trace; truncated widths and integrated areas unavailable.');
+  }
 
   // Step 4b: Region focus (survey-first). Survey = authoritative full set. A
   // specific element region keeps the SAME detected peaks but filters to that
@@ -755,7 +1360,6 @@ export function runXpsProcessing(
   let matches: XpsChemicalStateMatch[] = [];
   let stateAggregations: StateAggregation[] = [];
   let confidence: 'high' | 'medium' | 'low' = 'low';
-  let caveats: string[] = [];
   let scientificSummary = '';
 
   if (regionWindow) {
@@ -763,49 +1367,66 @@ export function runXpsProcessing(
     // state assignment. A survey-derived crop remains explicitly identified by
     // provenance in the Workspace and must not be presented as an independent
     // high-resolution acquisition.
-    peaks = fitPeaks(peaks, peakModel);
-    processingSteps.push(`Peak fitting: ${peakModel} model`);
-    const assignment = assignChemicalStates(peaks, bindingEnergyTolerance, useIntensity);
-    assignedPeaks = assignment.peaks;
-    matches = assignment.matches;
-    stateAggregations = assignment.stateAggregations;
-    confidence = assignment.confidence;
-    caveats = assignment.caveats;
-    scientificSummary = assignment.scientificSummary;
-    processingSteps.push(`Chemical state assignment: ${matches.length}/${peaks.length} matched`);
+    // C3-2: Use extracted post-detection regional analysis helper to ensure
+    // single-source implementation shared with canonical Survey → region path.
+    const regionAnalysis = analyzeXpsRegionFromCanonical({
+      canonicalPeaks: peaks,
+      region: region,
+      peakModel,
+      bindingEnergyTolerance,
+      useIntensity,
+    });
+    
+    peaks = regionAnalysis.fittedPeaks;
+    assignedPeaks = regionAnalysis.fittedPeaks;
+    matches = regionAnalysis.matches;
+    stateAggregations = regionAnalysis.stateAggregations;
+    confidence = regionAnalysis.confidence;
+    caveats.push(...regionAnalysis.caveats);
+    scientificSummary = regionAnalysis.scientificSummary;
+    processingSteps.push(...regionAnalysis.processingSteps);
+    processingSteps.push(`Region analysis: ${matches.length}/${peaks.length} matched via shared post-detection helper`);
   } else {
     // Full-range survey spectra support broad elemental screening. They do not
     // carry the resolution needed for oxidation-state fitting or reference-peak
     // calibration claims.
     processingSteps.push('Peak fitting: not applied in Survey scope');
     processingSteps.push('Chemical state assignment: not applied; select an element region');
-    caveats = [
+    caveats.push(
       'Survey spectrum supports broad elemental screening only.',
-      'Element-region or independent high-resolution acquisition is required for oxidation-state fitting.',
-    ];
+      'Element-region or independent high-resolution acquisition is required for oxidation-state fitting.'
+    );
     scientificSummary = `${peaks.length} survey features detected; no chemical-state assignment was applied.`;
   }
+
+  // Deduplicate caveats while preserving order
+  const distinctCaveats = Array.from(new Set(caveats));
+  
+  // Use effective baseline (Linear fallback when Shirley fails)
+  // Returned signal uses existing canonical smoothing semantics on effective corrected path
+  const effectiveBaseline = detectionBaseline;
   
   return {
     signal: {
-      bindingEnergy,
-      intensity: smoothedIntensity,
+      bindingEnergy: ascending ? [...bindingEnergy].reverse() : bindingEnergy,
+      intensity: ascending ? [...smoothedIntensity].reverse() : smoothedIntensity,
     },
-    baseline,
+    baseline: ascending ? [...effectiveBaseline].reverse() : effectiveBaseline,
     peaks: assignedPeaks,
     matches,
     stateAggregations,
-    confidence,
-    caveats,
+    confidence: surveyScope ? undefined : confidence,
+    caveats: distinctCaveats,
     scientificSummary,
     processingSteps,
     parametersUsed: {
       energyShift,
       backgroundMethod,
       backgroundIterations,
-      backgroundSmoothingFactor,
       smoothingWindowSize,
-      peakProminence,
+      smoothingMethod: smoothingWindowSize === 1 ? 'None' : 'Moving Average',
+      surveyPeakNoiseMultiplier: noiseMultiplier,
+      ...(!surveyScope && params?.peakProminence !== undefined ? { peakProminence: params.peakProminence } : {}),
       peakMinDistance,
       ...(regionWindow ? {
         peakModel,
@@ -816,6 +1437,14 @@ export function runXpsProcessing(
       } : {}),
       region: region ?? 'Survey',
     },
+    processingAlgorithmVersion: XPS_PROCESSING_ALGORITHM_VERSION,
+    // Background method provenance (XPS-C2B-3B)
+    requestedBackgroundMethod,
+    effectiveBackgroundMethod,
+    backgroundConverged,
+    backgroundStatus,
+    backgroundIterations: provenanceBackgroundIterations,
+    fallbackReason,
   };
 }
 
@@ -840,3 +1469,6 @@ export function convertXpsParametersToProcessingParams(
     useIntensity: params.chemicalStateAssignment.use_intensity,
   };
 }
+
+
+

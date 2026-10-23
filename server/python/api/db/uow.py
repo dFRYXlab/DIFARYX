@@ -19,7 +19,7 @@ async_session_factory = async_sessionmaker(
 class UnitOfWork:
     """Manages transactional boundaries and sets RLS context for database operations."""
 
-    def __init__(self, organization_id: sa.UUID, user_id: sa.UUID):
+    def __init__(self, organization_id: sa.UUID, user_id: sa.UUID, *, redact_errors: bool = False):
         if not organization_id:
             raise ValueError("organization_id is required to initialize UnitOfWork context")
         if not user_id:
@@ -27,6 +27,7 @@ class UnitOfWork:
 
         self.organization_id = organization_id
         self.user_id = user_id
+        self.redact_errors = redact_errors
         self.session: AsyncSession = None
 
     async def __aenter__(self) -> AsyncSession:
@@ -58,13 +59,15 @@ class UnitOfWork:
             try:
                 if exc_type is not None:
                     # Roll back transaction on exception
-                    logger.warning(f"Exception encountered inside UnitOfWork, rolling back transaction: {exc_val}")
+                    detail = type(exc_val).__name__ if self.redact_errors else str(exc_val)
+                    logger.warning(f"Exception encountered inside UnitOfWork, rolling back transaction: {detail}")
                     await asyncio.shield(self.session.rollback())
                 else:
                     # Commit transaction if no exception occurred
                     await self.session.commit()
             except Exception as e:
-                logger.error(f"Error terminating transaction: {e}")
+                detail = type(e).__name__ if self.redact_errors else str(e)
+                logger.error(f"Error terminating transaction: {detail}")
                 try:
                     await asyncio.shield(self.session.rollback())
                 except Exception:

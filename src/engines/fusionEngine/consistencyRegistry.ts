@@ -167,7 +167,7 @@ export const CANONICAL_PHASE_REGISTRY: Record<string, CanonicalPhaseRegistryEntr
     formula: 'Fe3O4',
     compatibleOxidationStates: ['2+', '3+'],
     forbiddenStates: ['0', '1+'],
-    polymorphResolutionCap: 'Spinel inverse structure confirmed via combined Raman A1g and XPS Fe 2p satellite absence',
+    polymorphResolutionCap: 'Polymorph and site occupancy require independent structural validation; Raman/XPS consistency alone is insufficient',
     xpsMainBE: [710.6],
     xpsSatellite: { expected: false, forbiddenRange: [718.0, 720.0] },
   },

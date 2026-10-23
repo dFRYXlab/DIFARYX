@@ -98,6 +98,9 @@ def main() -> None:
         reload=reload,
         log_level=args.log_level,
         access_log=True,
+        # Uvicorn's Windows loop factory overrides the policy above. Psycopg's
+        # async connections require a selector loop; retain auto selection elsewhere.
+        loop="asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto",
     )
 
 

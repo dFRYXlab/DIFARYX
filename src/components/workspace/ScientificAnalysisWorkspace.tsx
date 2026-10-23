@@ -60,7 +60,7 @@ import {
   type CanonicalWorkspaceControl,
 } from '../../data/parameterDefinitions';
 import { createEvidenceOutput, type EvidenceOutputKind } from '../../evidence/canonicalEvidence';
-import { readParameterState, setParameterOverride, setParameterOverrides } from '../../utils/parameterStateManager';
+import { readParameterState, resetParameters, setParameterOverride, setParameterOverrides } from '../../utils/parameterStateManager';
 import { getRegionWindowByValue } from '../../data/xpsReferenceData';
 import {
   buildAgentProcessingPlan,
@@ -107,6 +107,28 @@ interface WorkspaceFile {
   validationGap: string;
   nextExperiment: string;
   quality: string;
+  datasetSha256?: string | null;
+  parserExecution?: UploadedSignalRun['parserExecution'];
+  validationStatus?: string;
+}
+
+/** Manual review markers cannot create a scientific validation result. */
+export function nextWorkspaceReviewStatus(status: WorkspaceFile['status']): WorkspaceFile['status'] {
+  return status === 'Needs review' ? 'Processed' : 'Needs review';
+}
+
+/** Parser execution and content identity do not imply a saved or validated Result. */
+export function WorkspaceSourceMetadata({ source }: { source: Pick<WorkspaceFile,
+  'filename' | 'datasetSha256' | 'parserExecution' | 'validationStatus'> }) {
+  const parserLabels = { local: 'Local parser', backend: 'Backend parser', local_fallback: 'Local parser after backend failure' };
+  const digest = typeof source.datasetSha256 === 'string' && /^[a-f0-9]{64}$/i.test(source.datasetSha256)
+    ? `sha256:${source.datasetSha256}` : 'Not recorded';
+  return <>
+    <MetadataRow label="Source" value={source.filename} />
+    <MetadataRow label="Parser" value={source.parserExecution ? parserLabels[source.parserExecution.origin] ?? 'Not recorded' : 'Not recorded'} />
+    <MetadataRow label="SHA-256 of supplied file" value={digest} />
+    <MetadataRow label="Validation status" value={source.validationStatus === 'not_run' ? 'Not run' : source.validationStatus ?? 'Not recorded'} />
+  </>;
 }
 
 const TECHNIQUE_META: Record<TechniqueId, { label: string; color: string; soft: string; role: string }> = {
@@ -356,6 +378,34 @@ const statusClass: Record<WorkspaceFile['status'], string> = {
   Processing: 'bg-slate-100 text-slate-700',
 };
 
+function makeEmptyWorkspaceFile(technique: TechniqueId): WorkspaceFile {
+  const axisLabels: Record<TechniqueId, { xLabel: string; yLabel: string }> = {
+    xrd: { xLabel: '2θ (°)', yLabel: 'Intensity (a.u.)' },
+    xps: { xLabel: 'Binding energy (eV)', yLabel: 'Counts / s' },
+    ftir: { xLabel: 'Wavenumber (cm⁻¹)', yLabel: 'Absorbance' },
+    raman: { xLabel: 'Raman shift (cm⁻¹)', yLabel: 'Intensity (a.u.)' },
+  };
+  return {
+    id: `empty-${technique}`,
+    filename: 'No source file selected',
+    extension: 'DATA',
+    technique,
+    status: 'Needs review',
+    uploadedAt: 'Not available',
+    instrument: 'Metadata not provided',
+    sampleId: 'Not available',
+    xLabel: axisLabels[technique].xLabel,
+    yLabel: axisLabels[technique].yLabel,
+    points: [],
+    peaks: [],
+    observation: 'No source file has been uploaded to this user workspace.',
+    interpretation: 'Interpretation is unavailable until measured evidence is uploaded.',
+    validationGap: 'Upload a compatible source file and confirm its measurement metadata before analysis.',
+    nextExperiment: 'Upload a source file to begin evidence intake.',
+    quality: 'No data loaded',
+  };
+}
+
 function downloadText(filename: string, content: string, type = 'text/plain') {
   const blob = new Blob([content], { type });
   const url = URL.createObjectURL(blob);
@@ -475,17 +525,19 @@ function ProcessingPlanStepper({
   steps,
   selectedStepId,
   onSelect,
+  disabled = false,
 }: {
   steps: AgentProcessingPlanStep[];
   selectedStepId: ProcessingPlanStepId;
   onSelect: (stepId: ProcessingPlanStepId) => void;
+  disabled?: boolean;
 }) {
   return (
     <div className="mt-2 grid grid-cols-4 gap-1" role="tablist" aria-label="Signal processing steps">
       {steps.map((step, index) => {
-        const selected = step.id === selectedStepId;
-        const ready = step.configured && !selected;
-        const status = selected ? 'Configuring' : ready ? 'Ready' : 'Not used';
+        const selected = !disabled && step.id === selectedStepId;
+        const ready = !disabled && step.configured && !selected;
+        const status = disabled ? 'Not used' : selected ? 'Configuring' : ready ? 'Ready' : 'Not used';
         const buttonStyle = selected
           ? { borderColor: '#2563EB', backgroundColor: '#EFF6FF', color: '#1D4ED8' }
           : ready
@@ -502,11 +554,13 @@ function ProcessingPlanStepper({
             type="button"
             role="tab"
             aria-selected={selected}
+            aria-disabled={disabled}
             aria-controls={`processing-step-${step.id}`}
             aria-label={`${index + 1}. ${step.label}, ${status}`}
             onClick={() => onSelect(step.id)}
+            disabled={disabled}
             style={buttonStyle}
-            className="min-w-0 rounded-md border px-1 py-1.5 text-center transition-colors hover:brightness-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
+            className="min-w-0 rounded-md border px-1 py-1.5 text-center transition-colors hover:brightness-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:hover:brightness-100 disabled:opacity-80"
           >
             <span
               aria-hidden="true"
@@ -692,6 +746,7 @@ export function ScientificAnalysisWorkspace({
   initialTechnique,
   fileName,
   projectId = 'agent-workspace',
+  dataMode = 'demo',
   surface = 'agent',
 }: {
   initialTechnique: TechniqueId;
@@ -699,11 +754,16 @@ export function ScientificAnalysisWorkspace({
   fileName?: string;
   projectId?: string;
   sessionId?: string;
+  dataMode?: 'demo' | 'user';
   surface?: 'agent' | 'technique';
 }) {
-  const [files, setFiles] = useState(DEFAULT_FILES);
-  const initialFile = DEFAULT_FILES.find((item) => item.filename === fileName) ?? DEFAULT_FILES.find((item) => item.technique === initialTechnique) ?? DEFAULT_FILES[0];
-  const [selectedId, setSelectedId] = useState(initialFile.id);
+  const initialFile = dataMode === 'demo'
+    ? DEFAULT_FILES.find((item) => item.filename === fileName) ?? DEFAULT_FILES.find((item) => item.technique === initialTechnique) ?? DEFAULT_FILES[0]
+    : makeEmptyWorkspaceFile(initialTechnique);
+  const emptyFile = makeEmptyWorkspaceFile(initialTechnique);
+  const storageProjectId = dataMode === 'demo' ? projectId : `user:${projectId}`;
+  const [files, setFiles] = useState<WorkspaceFile[]>(() => dataMode === 'demo' ? DEFAULT_FILES : []);
+  const [selectedId, setSelectedId] = useState(() => dataMode === 'demo' ? initialFile.id : '');
   const [analysisMode, setAnalysisMode] = useState<AnalysisMode>('gpt-5.6-scientific');
   const [generationTimestamp, setGenerationTimestamp] = useState(() => new Date().toISOString());
   const [activeResultTab, setActiveResultTab] = useState<ResultTab>('observations');
@@ -723,8 +783,8 @@ export function ScientificAnalysisWorkspace({
   const [showReferences, setShowReferences] = useState(true);
   const [showPeakMarkers, setShowPeakMarkers] = useState(true);
   const [showBackgroundContribution, setShowBackgroundContribution] = useState(true);
-  const [parameterState, setParameterState] = useState(() => readParameterState(projectId, initialFile.technique));
-  const [importedReferenceFile, setImportedReferenceFile] = useState<ImportedReferenceFile | null>(() => readImportedReferenceFile(projectId, initialFile.technique));
+  const [parameterState, setParameterState] = useState(() => readParameterState(storageProjectId, initialFile.technique));
+  const [importedReferenceFile, setImportedReferenceFile] = useState<ImportedReferenceFile | null>(() => readImportedReferenceFile(storageProjectId, initialFile.technique));
   const [referenceImportError, setReferenceImportError] = useState<string | null>(null);
   const [selectedProcessingStepId, setSelectedProcessingStepId] = useState<ProcessingPlanStepId>('prepare');
   const [overlayFileIds, setOverlayFileIds] = useState<string[]>([]);
@@ -742,30 +802,32 @@ export function ScientificAnalysisWorkspace({
     setFiles((prev) =>
       prev.map((f) => {
         if (f.id !== fileId) return f;
-        const nextStatus =
-          f.status === 'Validated'
-            ? 'Processed'
-            : f.status === 'Processed'
-              ? 'Needs review'
-              : 'Validated';
+        const nextStatus = nextWorkspaceReviewStatus(f.status);
         return { ...f, status: nextStatus };
       })
     );
   }, []);
 
   const removeFileFromWorkspace = useCallback((fileId: string) => {
-    setFiles((prev) => {
-      if (prev.length <= 1) return prev;
-      const next = prev.filter((f) => f.id !== fileId);
-      if (selectedId === fileId) {
-        setSelectedId(next[0].id);
-      }
-      return next;
-    });
+    const removingSelected = selectedId === fileId;
+    const removingLast = files.length === 1 && files[0]?.id === fileId;
+    const nextSelectedFile = files.find((item) => item.id !== fileId);
+    setFiles((prev) => prev.filter((f) => f.id !== fileId));
+    if (removingSelected) {
+      setSelectedId(nextSelectedFile?.id ?? '');
+      setSelectedPoint(null);
+      setIsExpanded(false);
+      setIsMinimized(false);
+    }
+    if (removingLast) {
+      setDockCollapsed(true);
+      setParameterState(resetParameters(storageProjectId, initialTechnique));
+    }
     setOverlayFileIds((prev) => prev.filter((id) => id !== fileId));
-  }, [selectedId]);
+  }, [files, initialTechnique, selectedId, storageProjectId]);
 
-  const file = files.find((item) => item.id === selectedId) ?? files[0];
+  const file = files.find((item) => item.id === selectedId) ?? files[0] ?? emptyFile;
+  const hasSourceFile = files.length > 0;
   const meta = TECHNIQUE_META[file.technique];
   const filteredFiles = files.filter((item) => item.filename.toLowerCase().includes(search.toLowerCase()));
   const effectiveParameterValues = parameterState.technique === file.technique ? parameterState.effectiveValues : {};
@@ -825,10 +887,10 @@ export function ScientificAnalysisWorkspace({
   const selectedProcessingStep = processingPlan.find((step) => step.id === selectedProcessingStepId) ?? processingPlan[0];
 
   useEffect(() => {
-    setParameterState(readParameterState(projectId, file.technique));
-    setImportedReferenceFile(readImportedReferenceFile(projectId, file.technique));
+    setParameterState(readParameterState(storageProjectId, file.technique));
+    setImportedReferenceFile(readImportedReferenceFile(storageProjectId, file.technique));
     setReferenceImportError(null);
-  }, [file.technique, projectId]);
+  }, [file.technique, storageProjectId]);
 
   useEffect(() => {
     setSelectedProcessingStepId('prepare');
@@ -836,7 +898,7 @@ export function ScientificAnalysisWorkspace({
 
   const parameterContext = useMemo(() => createCanonicalParameterContext(file.technique, {
     datasetId: file.id,
-    sourceFiles: [{ filename: file.filename, sha256: null, role: 'primary' }],
+    sourceFiles: [{ filename: file.filename, sha256: file.datasetSha256 ?? null, role: 'primary' }],
     analysisMode,
     values: {
       ...effectiveParameterValues,
@@ -878,7 +940,7 @@ export function ScientificAnalysisWorkspace({
 
   const updateCanonicalControl = (control: CanonicalWorkspaceControl, value: Exclude<CanonicalParameterValue, null>) => {
     const nextState = setParameterOverride(
-      projectId,
+      storageProjectId,
       file.technique,
       control.id,
       value,
@@ -895,7 +957,7 @@ export function ScientificAnalysisWorkspace({
         .map((control) => [control.id, control.defaultValue]),
     );
     if (Object.keys(recommendations).length === 0) return;
-    setParameterState(setParameterOverrides(projectId, file.technique, recommendations, 'agent'));
+    setParameterState(setParameterOverrides(storageProjectId, file.technique, recommendations, 'agent'));
   };
 
   const handleReferenceFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -925,10 +987,10 @@ export function ScientificAnalysisWorkspace({
       overrides.referenceSetId = `uploaded_reference:${selectedReference.name}`;
     }
 
-    writeImportedReferenceFile(projectId, file.technique, imported);
+    writeImportedReferenceFile(storageProjectId, file.technique, imported);
     setImportedReferenceFile(imported);
     setReferenceImportError(null);
-    setParameterState(setParameterOverrides(projectId, file.technique, overrides, 'workspace'));
+    setParameterState(setParameterOverrides(storageProjectId, file.technique, overrides, 'workspace'));
   };
 
   const exportSource = (target = file) => {
@@ -960,6 +1022,9 @@ export function ScientificAnalysisWorkspace({
       validationGap: run.claimBoundary.join(' '),
       nextExperiment: 'Review the uploaded condition lock and collect the missing validation evidence before advancing a scientific conclusion.',
       quality: run.evidenceQuality.label,
+      datasetSha256: run.datasetSha256 ?? null,
+      parserExecution: run.parserExecution,
+      validationStatus: run.canonicalResult?.validationStatus ?? 'not_run',
     };
     setFiles((current) => [uploaded, ...current.filter((item) => item.id !== uploaded.id)]);
     setSelectedId(uploaded.id);
@@ -1019,7 +1084,7 @@ export function ScientificAnalysisWorkspace({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#eef2f7] text-slate-950">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[#eef2f7] text-slate-950">
       <header className="flex min-h-[58px] shrink-0 items-center justify-between gap-3 border-b border-[#d8e0ea] bg-white px-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -1043,7 +1108,7 @@ export function ScientificAnalysisWorkspace({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <button type="button" onClick={openPreviousWorkspace} className="hidden h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 2xl:flex"><Columns3 size={13} /> Classic workspace</button>
+          {dataMode === 'demo' && <button type="button" onClick={openPreviousWorkspace} className="hidden h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 2xl:flex"><Columns3 size={13} /> Classic workspace</button>}
           <button type="button" onClick={() => setIsUploadOpen(true)} className="flex h-8 items-center gap-1.5 rounded-md bg-primary px-2.5 text-[10px] font-semibold text-white hover:bg-blue-600"><Upload size={13} /> Upload files</button>
           <button type="button" onClick={runScientificReview} className="flex h-8 items-center gap-1.5 rounded-md bg-slate-950 px-2.5 text-[10px] font-semibold text-white hover:bg-slate-800"><Sparkles size={13} /> Run scientific review</button>
         </div>
@@ -1053,7 +1118,7 @@ export function ScientificAnalysisWorkspace({
         className="grid min-h-0 min-w-0 flex-1 overflow-hidden bg-[#d8e0ea]"
         style={{ gridTemplateColumns: `248px minmax(0, 1fr) 6px ${inspectorCollapsed ? '40px' : `${inspectorWidth}px`}` }}
       >
-        <aside className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-[#f8fafc]">
+        <aside className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-[#f8fafc]">
           <div className="flex h-11 shrink-0 items-center justify-between border-b border-slate-200 px-3">
             <div className="flex items-center gap-2"><FileText size={14} className="text-slate-500" /><h2 className="text-[11px] font-bold">File Manager</h2></div>
             <button type="button" className="flex h-6 w-6 items-center justify-center rounded text-slate-500 hover:bg-slate-200" aria-label="File manager menu"><Menu size={14} /></button>
@@ -1064,7 +1129,14 @@ export function ScientificAnalysisWorkspace({
           <div className="min-h-0 flex-1 overflow-y-auto p-2">
             <div className="mb-2 flex items-center justify-between px-1 text-[9.5px] font-semibold text-slate-500"><span>Source files</span><span>{filteredFiles.length}</span></div>
             <div className="space-y-1.5">
-              {filteredFiles.map((item) => {
+              {filteredFiles.length === 0 ? (
+                <div className="rounded-md border border-dashed border-slate-300 bg-white px-3 py-4 text-center">
+                  <FileText size={18} className="mx-auto text-slate-400" aria-hidden="true" />
+                  <p className="mt-2 text-[10px] font-bold text-slate-700">{files.length === 0 ? 'No source files yet' : 'No matching files'}</p>
+                  <p className="mt-1 text-[9px] leading-4 text-slate-500">{files.length === 0 ? 'Upload your measured data to start this workspace.' : 'Try another filename or clear the search.'}</p>
+                  {files.length === 0 && <button type="button" onClick={() => setIsUploadOpen(true)} className="mt-3 inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-[9px] font-semibold text-white hover:bg-blue-600"><Upload size={11} aria-hidden="true" /> Upload source file</button>}
+                </div>
+              ) : filteredFiles.map((item) => {
                 const itemMeta = TECHNIQUE_META[item.technique];
                 const selected = item.id === file.id;
                 return (
@@ -1146,7 +1218,7 @@ export function ScientificAnalysisWorkspace({
                                 <Download size={12} className="text-slate-600" /> Export raw data
                               </button>
                             </div>
-                            {files.length > 1 && (
+                            {files.length > 0 && (
                               <div className="border-t border-slate-100 pt-0.5">
                                 <button
                                   type="button"
@@ -1168,7 +1240,7 @@ export function ScientificAnalysisWorkspace({
           </div>
           <div className="shrink-0 border-t border-slate-200 bg-white p-2">
             <button type="button" onClick={() => setIsUploadOpen(true)} className="flex h-8 w-full items-center gap-2 rounded-md bg-primary px-2.5 text-[10px] font-semibold text-white hover:bg-blue-600"><Upload size={13} /> Upload files</button>
-            <button type="button" onClick={openPreviousWorkspace} className="mt-1 flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"><RotateCcw size={13} /> Classic workspace</button>
+            {dataMode === 'demo' && <button type="button" onClick={openPreviousWorkspace} className="mt-1 flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"><RotateCcw size={13} /> Classic workspace</button>}
           </div>
         </aside>
 
@@ -1186,16 +1258,16 @@ export function ScientificAnalysisWorkspace({
                 <p className="min-w-0 flex-1 truncate text-[9.5px] text-slate-500">{meta.role} · {file.technique === 'xps' ? (xpsRegionWindow ? `${xpsRegionSelection} survey-derived region` : 'Survey spectrum') : 'Observed signal'} · bounded reference markers · {graphPoints.length} points</p>
               </div>
               <div className="flex shrink-0 items-center gap-1">
-                {([{ id: 'zoom', icon: ZoomIn, label: 'Zoom' }, { id: 'pan', icon: Move, label: 'Pan' }, { id: 'select', icon: MousePointer2, label: 'Select point' }] as const).map(({ id, icon: Icon, label }) => <button key={id} type="button" onClick={() => setActiveGraphTool(id)} title={label} aria-label={label} className={`flex h-7 w-7 items-center justify-center rounded-md border ${activeGraphTool === id ? 'border-primary bg-blue-50 text-primary' : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'}`}><Icon size={13} /></button>)}
-                <button type="button" onClick={() => setSelectedPoint(null)} title="Reset view" aria-label="Reset graph view" className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:bg-slate-50"><RotateCcw size={13} /></button>
-                <button type="button" onClick={() => exportSource()} title="Export graph data" aria-label="Export graph data" className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:bg-slate-50"><Download size={13} /></button>
-                <button type="button" onClick={fullscreenGraph} title="Fullscreen graph" aria-label="Fullscreen graph" className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:bg-slate-50"><Maximize2 size={13} /></button>
+                {([{ id: 'zoom', icon: ZoomIn, label: 'Zoom' }, { id: 'pan', icon: Move, label: 'Pan' }, { id: 'select', icon: MousePointer2, label: 'Select point' }] as const).map(({ id, icon: Icon, label }) => <button key={id} type="button" onClick={() => setActiveGraphTool(id)} title={label} aria-label={label} disabled={!hasSourceFile} className={`flex h-7 w-7 items-center justify-center rounded-md border ${activeGraphTool === id ? 'border-primary bg-blue-50 text-primary' : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'} disabled:cursor-not-allowed disabled:opacity-40`}><Icon size={13} /></button>)}
+                <button type="button" onClick={() => setSelectedPoint(null)} title="Reset view" aria-label="Reset graph view" disabled={!hasSourceFile} className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"><RotateCcw size={13} /></button>
+                <button type="button" onClick={() => exportSource()} title="Export graph data" aria-label="Export graph data" disabled={!hasSourceFile} className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"><Download size={13} /></button>
+                <button type="button" onClick={fullscreenGraph} title="Fullscreen graph" aria-label="Fullscreen graph" disabled={!hasSourceFile} className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"><Maximize2 size={13} /></button>
               </div>
             </div>
             <div className="relative min-h-0 flex-1 bg-white p-2">
-              <Graph type={file.technique} height="100%" externalData={graphPoints} baselineData={baselinePoints} overlaySeries={overlaySeries} peakMarkers={showPeakMarkers ? peakMarkers : []} xAxisLabel={file.xLabel} yAxisLabel={file.yLabel} showLegend showReferencePeaks={showReferences} hideGrid={!showGrid} showBackground={showBackgroundContribution} showCalculated={false} showResidual={false} onChartClick={(x, y) => { if (activeGraphTool === 'select') setSelectedPoint({ x, y }); }} />
-              <div className="pointer-events-none absolute left-4 top-3 flex items-center gap-3 rounded-md bg-white/95 px-2 py-1 text-[9px] font-medium text-slate-600 ring-1 ring-slate-200"><span className="inline-flex items-center gap-1"><span className="h-0.5 w-4 bg-primary" /> Observed signal</span><span className="inline-flex items-center gap-1"><span className="h-3 border-l border-dashed border-rose-500" /> Reference</span><span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-slate-950" /> Peak marker</span></div>
-              {selectedPoint && <div className="absolute bottom-4 right-4 rounded-md bg-slate-950 px-2.5 py-1.5 text-[9.5px] text-white">Selected · <span className="font-mono">{selectedPoint.x.toFixed(2)}, {selectedPoint.y.toFixed(2)}</span></div>}
+              {hasSourceFile ? <Graph type={file.technique} height="100%" externalData={graphPoints} baselineData={baselinePoints} overlaySeries={overlaySeries} peakMarkers={showPeakMarkers ? peakMarkers : []} xAxisLabel={file.xLabel} yAxisLabel={file.yLabel} showLegend showReferencePeaks={showReferences} hideGrid={!showGrid} showBackground={showBackgroundContribution} showCalculated={false} showResidual={false} onChartClick={(x, y) => { if (activeGraphTool === 'select') setSelectedPoint({ x, y }); }} /> : <div className="flex h-full items-center justify-center"><div className="max-w-xs rounded-lg border border-dashed border-slate-300 bg-white px-6 py-5 text-center"><Upload size={22} className="mx-auto text-primary" aria-hidden="true" /><p className="mt-2 text-[12px] font-bold text-slate-900">Upload measured evidence to begin</p><p className="mt-1 text-[10px] leading-4 text-slate-500">This user workspace is empty. Demo datasets are not loaded here.</p><button type="button" onClick={() => setIsUploadOpen(true)} className="mt-3 inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-[10px] font-semibold text-white hover:bg-blue-600"><Upload size={12} aria-hidden="true" /> Upload source file</button></div></div>}
+              {hasSourceFile && <div className="pointer-events-none absolute left-4 top-3 flex items-center gap-3 rounded-md bg-white/95 px-2 py-1 text-[9px] font-medium text-slate-600 ring-1 ring-slate-200"><span className="inline-flex items-center gap-1"><span className="h-0.5 w-4 bg-primary" /> Observed signal</span><span className="inline-flex items-center gap-1"><span className="h-3 border-l border-dashed border-rose-500" /> Reference</span><span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-slate-950" /> Peak marker</span></div>}
+              {selectedPoint && hasSourceFile && <div className="absolute bottom-4 right-4 rounded-md bg-slate-950 px-2.5 py-1.5 text-[9.5px] text-white">Selected · <span className="font-mono">{selectedPoint.x.toFixed(2)}, {selectedPoint.y.toFixed(2)}</span></div>}
             </div>
           </section>
 
@@ -1244,40 +1316,49 @@ export function ScientificAnalysisWorkspace({
           <div className="grid shrink-0 grid-cols-3 border-b border-slate-200 bg-white p-1.5">
             {([{ id: 'settings', label: 'Settings', icon: SlidersHorizontal }, { id: 'data', label: 'Data', icon: Database }, { id: 'discuss', label: 'Discuss', icon: MessageSquareText }] as const).map(({ id, label, icon: Icon }) => <button key={id} type="button" onClick={() => setActiveInspectorTab(id)} className={`flex h-8 items-center justify-center gap-1 rounded-md text-[9.5px] font-semibold ${activeInspectorTab === id ? 'bg-slate-950 text-white' : 'text-slate-600 hover:bg-slate-100'}`}><Icon size={11} />{label}</button>)}
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          <div className="h-full min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
             {activeInspectorTab === 'settings' && <div className="space-y-4">
               <div className="rounded-md border border-slate-200 bg-white p-2">
                 <div className="flex items-center justify-between gap-2"><SectionLabel>Signal processing</SectionLabel><span className="text-[8.5px] font-semibold text-slate-500">Schema {PARAMETER_SCHEMA_VERSION}</span></div>
                 <p className="mt-1 text-[9px] leading-4 text-slate-500">{file.technique === 'xps' ? (xpsRegionWindow ? `${xpsRegionSelection} element-region controls are active. The graph is a survey-derived region, not an independent high-resolution scan.` : 'Survey controls are active for broad elemental screening. Element fitting and charge-reference controls remain stored until an element region is selected.') : `Shared with the ${meta.label} Workspace and Agent context.`}</p>
-                <ProcessingPlanStepper steps={processingPlan} selectedStepId={selectedProcessingStep.id} onSelect={setSelectedProcessingStepId} />
+                <ProcessingPlanStepper steps={processingPlan} selectedStepId={selectedProcessingStep.id} onSelect={setSelectedProcessingStepId} disabled={!hasSourceFile} />
                 <div className="mt-2 flex items-center gap-2 text-[8px] font-medium text-slate-500" aria-label="Processing step status legend">
                   <span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: '#94A3B8' }} />Not used</span>
-                  <span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: '#2563EB' }} />Configuring</span>
-                  <span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: '#16A34A' }} />Ready</span>
+                  {hasSourceFile ? <>
+                    <span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: '#2563EB' }} />Configuring</span>
+                    <span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: '#16A34A' }} />Ready</span>
+                  </> : <span className="text-slate-400">Upload a source file to activate processing</span>}
                 </div>
-                <details open className="group mt-2 rounded-md border border-slate-200 bg-slate-50">
-                  <summary className="flex cursor-pointer list-none items-start justify-between gap-2 px-2.5 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
-                    <span className="flex min-w-0 items-start gap-1.5"><ChevronDown size={13} className="mt-0.5 shrink-0 text-slate-400 transition-transform group-open:rotate-180" aria-hidden="true" /><span className="min-w-0"><span className="block text-[10.5px] font-bold text-slate-900">{selectedProcessingStep.title}</span><span className="mt-0.5 block text-[9px] leading-4 text-slate-500">{selectedProcessingStep.description}</span></span></span>
-                    <span className={`shrink-0 rounded px-1.5 py-0.5 text-[8px] font-bold ${selectedProcessingStep.configured ? 'bg-green-50 text-green-700' : 'bg-slate-100 text-slate-600'}`}>
-                      {selectedProcessingStep.configured ? 'Ready' : 'Review'}
-                    </span>
-                  </summary>
-                  <div id={`processing-step-${selectedProcessingStep.id}`} role="tabpanel" className="border-t border-slate-200 bg-white p-2.5">
-                    {selectedProcessingStep.controls.length > 0 ? (
-                      <div className="space-y-2">
-                        {selectedProcessingStep.controls.map((control) => <CompactParameterControl key={control.id} control={control} value={effectiveParameterValues[control.id] ?? control.defaultValue} onChange={(value) => updateCanonicalControl(control, value)} />)}
-                      </div>
-                    ) : (
-                      <div className="rounded-md bg-slate-50 px-2 py-1.5 text-[9px] leading-4 text-slate-600">No additional processing parameter is applied in this step. Review the generated evidence and validation boundary.</div>
-                    )}
-                    {selectedProcessingStep.controls.some((control) => control.id !== 'regionSelection' && !control.locked) && (
-                      <button type="button" onClick={() => applyRecommendedStepSettings(selectedProcessingStep)} className="mt-2 flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-blue-600 bg-white text-[9.5px] font-semibold text-blue-700 hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1">
-                        <Sparkles size={11} aria-hidden="true" /> Use recommended settings
-                      </button>
-                    )}
+                {!hasSourceFile ? (
+                  <div className="mt-2 rounded-md border border-dashed border-slate-300 bg-slate-50 px-3 py-3 text-center">
+                    <p className="text-[10px] font-bold text-slate-700">Waiting for source file</p>
+                    <p className="mt-1 text-[9px] leading-4 text-slate-500">Upload measured evidence before configuring signal processing.</p>
                   </div>
-                </details>
-                {storedProcessingControls.length > 0 && <details className="mt-2 rounded-md bg-slate-100 p-2"><summary className="cursor-pointer text-[9.5px] font-semibold text-slate-700">Advanced / stored parameters ({storedProcessingControls.length})</summary><p className="mt-1 text-[8.5px] leading-4 text-slate-500">Stored for reproducibility but not applied to the current result.</p><div className="mt-2 space-y-2">{storedProcessingControls.map((control) => <CompactParameterControl key={control.id} control={control} value={effectiveParameterValues[control.id] ?? control.defaultValue} onChange={(value) => updateCanonicalControl(control, value)} />)}</div></details>}
+                ) : <>
+                  <details open className="group mt-2 rounded-md border border-slate-200 bg-slate-50">
+                    <summary className="flex cursor-pointer list-none items-start justify-between gap-2 px-2.5 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
+                      <span className="flex min-w-0 items-start gap-1.5"><ChevronDown size={13} className="mt-0.5 shrink-0 text-slate-400 transition-transform group-open:rotate-180" aria-hidden="true" /><span className="min-w-0"><span className="block text-[10.5px] font-bold text-slate-900">{selectedProcessingStep.title}</span><span className="mt-0.5 block text-[9px] leading-4 text-slate-500">{selectedProcessingStep.description}</span></span></span>
+                      <span className={`shrink-0 rounded px-1.5 py-0.5 text-[8px] font-bold ${selectedProcessingStep.configured ? 'bg-green-50 text-green-700' : 'bg-slate-100 text-slate-600'}`}>
+                        {selectedProcessingStep.configured ? 'Ready' : 'Review'}
+                      </span>
+                    </summary>
+                    <div id={`processing-step-${selectedProcessingStep.id}`} role="tabpanel" className="border-t border-slate-200 bg-white p-2.5">
+                      {selectedProcessingStep.controls.length > 0 ? (
+                        <div className="space-y-2">
+                          {selectedProcessingStep.controls.map((control) => <CompactParameterControl key={control.id} control={control} value={effectiveParameterValues[control.id] ?? control.defaultValue} onChange={(value) => updateCanonicalControl(control, value)} />)}
+                        </div>
+                      ) : (
+                        <div className="rounded-md bg-slate-50 px-2 py-1.5 text-[9px] leading-4 text-slate-600">No additional processing parameter is applied in this step. Review the generated evidence and validation boundary.</div>
+                      )}
+                      {selectedProcessingStep.controls.some((control) => control.id !== 'regionSelection' && !control.locked) && (
+                        <button type="button" onClick={() => applyRecommendedStepSettings(selectedProcessingStep)} className="mt-2 flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-blue-600 bg-white text-[9.5px] font-semibold text-blue-700 hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1">
+                          <Sparkles size={11} aria-hidden="true" /> Use recommended settings
+                        </button>
+                      )}
+                    </div>
+                  </details>
+                  {storedProcessingControls.length > 0 && <details className="mt-2 rounded-md bg-slate-100 p-2"><summary className="cursor-pointer text-[9.5px] font-semibold text-slate-700">Advanced / stored parameters ({storedProcessingControls.length})</summary><p className="mt-1 text-[8.5px] leading-4 text-slate-500">Stored for reproducibility but not applied to the current result.</p><div className="mt-2 space-y-2">{storedProcessingControls.map((control) => <CompactParameterControl key={control.id} control={control} value={effectiveParameterValues[control.id] ?? control.defaultValue} onChange={(value) => updateCanonicalControl(control, value)} />)}</div></details>}
+                </>}
               </div>
               <details className="group rounded-md border border-slate-200 bg-white px-2">
                 <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-md px-1 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 [&::-webkit-details-marker]:hidden">
@@ -1352,7 +1433,7 @@ export function ScientificAnalysisWorkspace({
             {activeInspectorTab === 'data' && <div className="space-y-4">
               <div>
                 <div className="mb-2 flex items-center justify-between"><SectionLabel>Source metadata</SectionLabel><span className={`rounded px-1.5 py-0.5 text-[8.5px] font-semibold ${statusClass[file.status]}`}>{file.status}</span></div>
-                <dl><MetadataRow label="Filename" value={file.filename} /><MetadataRow label="File type" value={`.${file.extension.toLowerCase()} · ${file.points.length} rows`} /><MetadataRow label="Technique" value={meta.label} /><MetadataRow label="Upload date" value={file.uploadedAt} /><MetadataRow label="Instrument" value={file.instrument} /><MetadataRow label="Sample ID" value={file.sampleId} /><MetadataRow label="Conditions" value="Ambient · standard scan · condition lock CL-074" /><MetadataRow label="Units" value={`${file.xLabel} · ${file.yLabel}`} /><MetadataRow label="Parser status" value="Accepted · schema mapped" /><MetadataRow label="Data quality" value={file.quality} /><MetadataRow label="Provenance" value="sha256:9f2…c18 · immutable source" /></dl>
+                <dl><MetadataRow label="Filename" value={file.filename} /><MetadataRow label="File type" value={`.${file.extension.toLowerCase()} · ${file.points.length} rows`} /><MetadataRow label="Technique" value={meta.label} /><MetadataRow label="Upload date" value={file.uploadedAt} /><MetadataRow label="Instrument" value={file.instrument} /><MetadataRow label="Sample ID" value={file.sampleId} /><MetadataRow label="Conditions" value="Not recorded" /><MetadataRow label="Units" value={`${file.xLabel} · ${file.yLabel}`} /><MetadataRow label="Data quality" value={file.quality} /><WorkspaceSourceMetadata source={file} /></dl>
               </div>
               <div className="border-t border-slate-200 pt-3">
                 <SectionLabel>Run context</SectionLabel>
@@ -1383,7 +1464,7 @@ export function ScientificAnalysisWorkspace({
 
       {isExpanded && isMinimized && <button type="button" onClick={() => setIsMinimized(false)} className="fixed bottom-4 right-4 z-[75] flex h-10 items-center gap-2 rounded-lg bg-slate-950 px-3 text-[10px] font-semibold text-white shadow-lg"><PanelBottomOpen size={14} /> {RESULT_TABS.find((tab) => tab.id === activeResultTab)?.label} · {file.filename}<Maximize2 size={12} /></button>}
 
-      <RawFileUploadModal open={isUploadOpen} onClose={() => setIsUploadOpen(false)} technique={file.technique} onUploadSuccess={handleUploadSuccess} />
+      <RawFileUploadModal open={isUploadOpen} onClose={() => setIsUploadOpen(false)} onUploadSuccess={handleUploadSuccess} />
 
       {/* File Details & Metadata Modal */}
       {fileDetailsModalItem && (
@@ -1428,8 +1509,8 @@ export function ScientificAnalysisWorkspace({
               </div>
 
               <div className="rounded-lg bg-slate-950 p-3 text-white">
-                <p className="text-[10px] font-bold text-slate-300">File Provenance Digest</p>
-                <p className="mt-1 font-mono text-[9.5px] text-emerald-400">sha256:9f2b84e1a09c4d28e71c89f029a17c18</p>
+                <p className="text-[10px] font-bold text-slate-300">Source provenance</p>
+                <dl><WorkspaceSourceMetadata source={fileDetailsModalItem} /></dl>
                 <p className="mt-1 text-[9px] text-slate-400">Points count: {fileDetailsModalItem.points.length} | Peak count: {fileDetailsModalItem.peaks.length}</p>
               </div>
             </div>

@@ -297,8 +297,9 @@ class LocalObjectStore(ObjectStore):
                             if now - mtime > ORPHAN_GRACE_PERIOD:
                                 p.unlink()
                                 deleted_count += 1
-                    except Exception:
-                        pass
+                    except FileNotFoundError:
+                        # Another sweep or an upload promotion already removed it.
+                        continue
         return deleted_count
 
 

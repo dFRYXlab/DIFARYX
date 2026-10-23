@@ -1,3 +1,5 @@
+import { subscribeWebSession } from './webSession';
+
 export interface AccessTokenProvider {
   getAccessToken(): Promise<string | null>;
   subscribe?(listener: () => void): () => void;
@@ -5,8 +7,10 @@ export interface AccessTokenProvider {
 
 class DefaultAccessTokenProvider implements AccessTokenProvider {
   private listeners: (() => void)[] = [];
+  private developmentBearer: string | null = null;
 
   constructor() {
+    subscribeWebSession(() => this.notifyListeners());
     if (typeof window !== 'undefined') {
       // Listen to storage events to notify of auth changes/signouts
       window.addEventListener('storage', (e) => {
@@ -26,30 +30,19 @@ class DefaultAccessTokenProvider implements AccessTokenProvider {
     const isDev = import.meta.env.DEV;
     const isTestProvider = import.meta.env.VITE_AUTH_PROVIDER === 'test';
 
-    // DEV test auth adapter
-    if (isDev && isTestProvider) {
-      const profileStr = localStorage.getItem('demoProfile');
-      if (!profileStr) return null;
-      try {
-        const user = JSON.parse(profileStr);
-        if (user && user.email) {
-          const email = user.email;
-          const emailPrefix = email.split('@')[0];
-          const subject = emailPrefix.match(/^[a-z]+[0-9]+$/) ? `sub-${emailPrefix}` : `sub-${email}`;
-          return `mock:firebase|${subject}|${email}`;
-        }
-      } catch {
-        return null;
-      }
-    }
+    // Explicit, ephemeral API-test adapter. Demo storage is never an identity source.
+    if (isDev && isTestProvider) return this.developmentBearer;
 
-    // Production Firebase integration placeholder
-    const firebaseUser = (window as any).firebaseAuthUser;
-    if (firebaseUser) {
-      return await firebaseUser.getIdToken();
-    }
-
+    // Customer Web requests use HttpOnly DIFARYX sessions. This adapter remains
+    // separable for explicitly enabled development/API bearer clients.
     return null;
+  }
+
+  setDevelopmentBearer(token: string | null): void {
+    if (!import.meta.env.DEV || import.meta.env.VITE_AUTH_PROVIDER !== 'test') {
+      throw new Error('Development bearer adapter is disabled');
+    }
+    this.developmentBearer = token;
   }
 
   subscribe(listener: () => void): () => void {

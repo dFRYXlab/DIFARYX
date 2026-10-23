@@ -1,3 +1,4 @@
+import { getRecordStorage } from '../utils/recordNamespace';
 import type { AnalysisModeId, CanonicalParameterContext } from './parameterDefinitions';
 
 export interface AgentRun {
@@ -38,7 +39,7 @@ export function saveRun(run: AgentRun): void {
     runs.push(run);
   }
   
-  localStorage.setItem(RUNS_KEY, JSON.stringify(runs));
+  getRecordStorage().setItem(RUNS_KEY, JSON.stringify(runs));
 }
 
 export function getRun(runId: string): AgentRun | null {
@@ -48,7 +49,7 @@ export function getRun(runId: string): AgentRun | null {
 
 export function getAllRuns(): AgentRun[] {
   try {
-    const stored = localStorage.getItem(RUNS_KEY);
+    const stored = getRecordStorage().getItem(RUNS_KEY);
     return stored ? JSON.parse(stored) : [];
   } catch {
     return [];
@@ -61,7 +62,7 @@ export function getRunsByProject(projectId: string): AgentRun[] {
 
 export function deleteRun(runId: string): void {
   const runs = getAllRuns().filter((r) => r.id !== runId);
-  localStorage.setItem(RUNS_KEY, JSON.stringify(runs));
+  getRecordStorage().setItem(RUNS_KEY, JSON.stringify(runs));
 }
 
 export function generateRunId(): string {

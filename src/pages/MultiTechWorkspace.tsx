@@ -15,15 +15,32 @@ import {
   getDatasetsByTechnique,
   getNotebookPath,
   getProject,
+  getDataset,
   getWorkspaceRoute,
+  type DemoDataset,
+  type DemoPeak,
+  type DemoProject,
+  type TechniqueMetadata,
+  type ProcessingRun,
 } from '../data/demoProjects';
 import { formatChemicalFormula } from '../utils';
-import { evaluate as evaluateFusionEngine, createEvidenceNodes, type EvidenceNode, type FusionResult, type EvidenceCategory, type PeakInput } from '../engines/fusionEngine';
-import { runUniversalFusionAgent } from '../agents/fusionAgent/runner';
+import { evaluateFusionEngine, type FusedFinding, type FusionTier, type EvidenceNode, type FusionResult } from '../engines/fusionEngine';
+import type { UniversalEvidenceNode } from '../types/universalEvidence';
+import { resolveFusionSource, fusionObservationNodes, fusionTechniqueBoundary, fusionIntensityLabel } from '../utils/fusionSourceSelection';
+import { formatScientificMeasurement, formatScientificTimestamp, MEASUREMENT_DISPLAY_NOTE } from '../utils/scientificPresentation';
 import {
-  createProcessingResultFromXrdDemo,
-  saveProcessingResult,
+  getLatestProcessingResult,
+  type ProcessingResult,
 } from '../data/workflowPipeline';
+import {
+  readAllXrdBackendEvidenceResults,
+  type XRDBackendEvidenceRecord,
+} from '../data/xrdBackendEvidence';
+import {
+  readXpsElementEvidenceForProject,
+  type XpsElementEvidenceRecord,
+} from '../data/xpsElementEvidence';
+import { getProcessingRuns } from '../data/demoProjects';
 import {
   readProjectWorkspaceParameters,
 } from '../utils/workspaceParameterOverrides';
@@ -40,8 +57,9 @@ import {
   getUploadedSignalStorageStatus,
   mapUploadedSignalColumns,
   parseUploadedSignalText,
+  persistCanonicalUploadedDataset,
   readUploadedSignalRuns,
-  saveUploadedSignalRun,
+  updateUploadedDatasetDerivedState,
   type ParsedUploadedSignalSuccess,
   type Technique as UploadedTechnique,
   type UploadedSignalRun,
@@ -78,6 +96,455 @@ import {
   type EvidenceRouteContext,
 } from '../utils/evidenceRouteContext';
 import { runWhenIdle } from '../utils/idle';
+
+export type SampleProvenanceTier =
+  | 'EXPLICIT_STABLE_IDENTITY'
+  | 'EXPLICIT_SAMPLE_NAME'
+  | 'DISPLAY_FALLBACK'
+  | 'PROJECT_FALLBACK'
+  | 'FILENAME_FALLBACK'
+  | 'SENTINEL'
+  | 'MISSING';
+
+export type SampleAlignmentState = 'ALIGNED' | 'UNVERIFIED' | 'MISMATCHED';
+
+export type SampleIdentitySourceType =
+  | 'stable_id'
+  | 'dataset_sample_name'
+  | 'uploaded_run_identity'
+  | 'route_param'
+  | 'session_param'
+  | 'project_fallback'
+  | 'filename_fallback'
+  | 'display_fallback'
+  | 'sentinel'
+  | 'missing'
+  | 'unspecified';
+
+export interface SampleIdentityInput {
+  value?: string | null;
+  sourceType?: SampleIdentitySourceType;
+  datasetId?: string;
+  technique?: string;
+}
+
+export interface SampleProvenanceClassification {
+  tier: SampleProvenanceTier;
+  value: string;
+  isExplicit: boolean;
+  sourceType?: SampleIdentitySourceType;
+}
+
+const SENTINEL_VALUES = new Set([
+  'unknown sample',
+  'unassigned',
+  'unknown',
+  'none',
+  'n/a',
+  'na',
+  'undefined',
+  'null',
+  'test sample',
+  'sample',
+  'default',
+]);
+
+const DISPLAY_FALLBACK_VALUES = new Set([
+  'selected sample',
+  'current specimen',
+  'display sample',
+  'demo sample',
+  'workspace specimen',
+]);
+
+export function classifySampleProvenance(
+  input: string | SampleIdentityInput | undefined | null,
+  project?: { title?: string; name?: string; material?: string; materialSystem?: string }
+): SampleProvenanceClassification {
+  const isInputObj = typeof input === 'object' && input !== null;
+  const rawValue = isInputObj ? input.value : input;
+  const sourceType = isInputObj ? input.sourceType : undefined;
+
+  if (!rawValue || typeof rawValue !== 'string') {
+    return { tier: 'MISSING', value: '', isExplicit: false, sourceType: sourceType || 'missing' };
+  }
+  const trimmed = rawValue.trim();
+  if (trimmed.length === 0 || sourceType === 'missing') {
+    return { tier: 'MISSING', value: '', isExplicit: false, sourceType: sourceType || 'missing' };
+  }
+
+  const lower = trimmed.toLowerCase();
+
+  // 1. Sentinels (by explicit source or value match)
+  if (sourceType === 'sentinel' || SENTINEL_VALUES.has(lower)) {
+    return { tier: 'SENTINEL', value: trimmed, isExplicit: false, sourceType: sourceType || 'sentinel' };
+  }
+
+  // 2. Display fallbacks
+  if (sourceType === 'display_fallback' || DISPLAY_FALLBACK_VALUES.has(lower)) {
+    return { tier: 'DISPLAY_FALLBACK', value: trimmed, isExplicit: false, sourceType: sourceType || 'display_fallback' };
+  }
+
+  // 3. Filename fallback
+  if (sourceType === 'filename_fallback' || /\.(csv|xy|txt|dat|json|raw|xrdml|ras|spc)$/i.test(trimmed)) {
+    return { tier: 'FILENAME_FALLBACK', value: trimmed, isExplicit: false, sourceType: sourceType || 'filename_fallback' };
+  }
+
+  // 4. Project fallback: applies when the identity was actually derived from project metadata as fallback
+  if (sourceType === 'project_fallback') {
+    return { tier: 'PROJECT_FALLBACK', value: trimmed, isExplicit: false, sourceType: 'project_fallback' };
+  }
+
+  // 5. Explicit stable identity
+  if (
+    sourceType === 'stable_id' ||
+    /^(SMP|SAM|SPEC|BATCH|SAMPLE|ID|REF)[-_][A-Za-z0-9-_]+/i.test(trimmed) ||
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)
+  ) {
+    return { tier: 'EXPLICIT_STABLE_IDENTITY', value: trimmed, isExplicit: true, sourceType: sourceType || 'stable_id' };
+  }
+
+  // 6. Explicit sample name
+  return { tier: 'EXPLICIT_SAMPLE_NAME', value: trimmed, isExplicit: true, sourceType: sourceType || 'dataset_sample_name' };
+}
+
+export interface SampleAlignmentItem {
+  technique: string;
+  sampleValue?: string | null;
+  sourceType?: SampleIdentitySourceType;
+  datasetId?: string;
+}
+
+export function checkSampleAlignment(
+  items: (SampleAlignmentItem | { technique: string; sampleValue?: string | null })[],
+  project?: { title?: string; name?: string; material?: string; materialSystem?: string }
+): {
+  state: SampleAlignmentState;
+  sampleName?: string;
+  reason: string;
+  classifications: Record<string, SampleProvenanceClassification>;
+} {
+  const classifications: Record<string, SampleProvenanceClassification> = {};
+  if (!items || items.length === 0) {
+    return {
+      state: 'UNVERIFIED',
+      reason: 'No technique datasets provided for alignment.',
+      classifications,
+    };
+  }
+
+  for (const item of items) {
+    const input: SampleIdentityInput = {
+      value: item.sampleValue,
+      sourceType: 'sourceType' in item ? (item.sourceType as SampleIdentitySourceType) : undefined,
+      technique: item.technique,
+      datasetId: 'datasetId' in item ? (item as SampleAlignmentItem).datasetId : undefined,
+    };
+    classifications[item.technique] = classifySampleProvenance(input, project);
+  }
+
+  const nonExplicit = items.filter((it) => !classifications[it.technique].isExplicit);
+  if (nonExplicit.length > 0) {
+    const details = nonExplicit.map((it) => `${it.technique} (${classifications[it.technique].tier})`).join(', ');
+    return {
+      state: 'UNVERIFIED',
+      reason: `Sample identity unverified across techniques: ${details}`,
+      classifications,
+    };
+  }
+
+  const explicitValues = items.map((it) => classifications[it.technique].value.trim());
+  const normalizedSet = new Set(explicitValues.map((v) => v.toLowerCase()));
+
+  if (normalizedSet.size === 1) {
+    return {
+      state: 'ALIGNED',
+      sampleName: explicitValues[0],
+      reason: `Sample identity aligned across all techniques: ${explicitValues[0]}`,
+      classifications,
+    };
+  }
+
+  return {
+    state: 'MISMATCHED',
+    reason: `Mismatched sample identities across techniques: ${items.map((it) => `${it.technique}=${classifications[it.technique].value}`).join(', ')}`,
+    classifications,
+  };
+}
+
+export type DatasetResolutionResult =
+  | { state: 'EXPLICIT_ROUTE_DATASET'; dataset: DemoDataset }
+  | { state: 'EXPLICIT_SESSION_DATASET'; dataset: DemoDataset }
+  | { state: 'UNIQUE_ACTIVE_DATASET'; dataset: DemoDataset }
+  | { state: 'SAMPLE_MISMATCH'; dataset?: undefined; reason: string }
+  | { state: 'AMBIGUOUS_DATASET_SELECTION'; dataset?: undefined; candidates: DemoDataset[]; reason: string }
+  | { state: 'UNVERIFIED_SAMPLE'; dataset?: undefined; reason: string }
+  | { state: 'NO_DATASET'; dataset?: undefined };
+
+export function resolveActiveDataset(
+  project: { id: string; title?: string; name?: string; material?: string; materialSystem?: string },
+  technique: Technique,
+  searchParams?: URLSearchParams | Record<string, string | null>,
+  sampleAlignment?: { state: SampleAlignmentState; sampleName?: string }
+): DatasetResolutionResult {
+  const allTechniqueDatasets = getDatasetsByTechnique(project.id, technique);
+  if (!allTechniqueDatasets || allTechniqueDatasets.length === 0) {
+    return { state: 'NO_DATASET' };
+  }
+
+  const getParam = (key: string): string | null => {
+    if (!searchParams) return null;
+    if (typeof (searchParams as URLSearchParams).get === 'function') {
+      return (searchParams as URLSearchParams).get(key);
+    }
+    return (searchParams as Record<string, string | null>)[key] ?? null;
+  };
+
+  const techniqueDatasetId = getParam(`${technique.toLowerCase()}DatasetId`);
+  const genericDatasetId = getParam('dataset') || getParam('datasetId');
+  const genericDataset = genericDatasetId ? getDataset(genericDatasetId) : null;
+  if (genericDatasetId && (!genericDataset || genericDataset.projectId !== project.id)) {
+    return { state: 'NO_DATASET' };
+  }
+  const routeDatasetId = techniqueDatasetId || (genericDataset?.technique === technique ? genericDatasetId : null);
+  if (routeDatasetId) {
+    const matched = allTechniqueDatasets.find((d) => d.id === routeDatasetId);
+    if (matched) {
+      if (sampleAlignment?.state === 'MISMATCHED'
+        || (sampleAlignment?.state === 'ALIGNED' && sampleAlignment.sampleName
+          && matched.sampleName.trim().toLowerCase() !== sampleAlignment.sampleName.trim().toLowerCase())) {
+        return { state: 'SAMPLE_MISMATCH', reason: 'Selected dataset does not match the active sample metadata.' };
+      }
+      return { state: 'EXPLICIT_ROUTE_DATASET', dataset: matched };
+    }
+    return { state: 'NO_DATASET' };
+  }
+
+  const sessionId = getParam('upload') || getParam('uploadedRunId') || getParam('sessionId') || getParam('analysisId');
+  if (sessionId) {
+    const matched = allTechniqueDatasets.find((d) => d.id === sessionId || d.savedRuns?.includes(sessionId));
+    if (matched) {
+      if (sampleAlignment?.state === 'MISMATCHED'
+        || (sampleAlignment?.state === 'ALIGNED' && sampleAlignment.sampleName
+          && matched.sampleName.trim().toLowerCase() !== sampleAlignment.sampleName.trim().toLowerCase())) {
+        return { state: 'SAMPLE_MISMATCH', reason: 'Selected session dataset does not match the active sample metadata.' };
+      }
+      return { state: 'EXPLICIT_SESSION_DATASET', dataset: matched };
+    }
+  }
+
+  if (sampleAlignment?.state === 'ALIGNED' && sampleAlignment.sampleName) {
+    const targetSample = sampleAlignment.sampleName.trim().toLowerCase();
+    const matchingDatasets = allTechniqueDatasets.filter((d) => {
+      const s1 = (d.sampleName || '').trim().toLowerCase();
+      const s2 = (d.metadata?.sampleName || '').trim().toLowerCase();
+      return s1 === targetSample || s2 === targetSample;
+    });
+
+    if (matchingDatasets.length === 1) {
+      return { state: 'UNIQUE_ACTIVE_DATASET', dataset: matchingDatasets[0] };
+    }
+    if (matchingDatasets.length === 0) {
+      return {
+        state: 'SAMPLE_MISMATCH',
+        reason: `No dataset for ${technique} matches active sample identity "${sampleAlignment.sampleName}".`,
+      };
+    }
+    return {
+      state: 'AMBIGUOUS_DATASET_SELECTION',
+      candidates: matchingDatasets,
+      reason: `Multiple (${matchingDatasets.length}) datasets found for ${technique} with sample "${sampleAlignment.sampleName}". Select an explicit dataset.`,
+    };
+  }
+
+  if (sampleAlignment?.state === 'MISMATCHED') {
+    return {
+      state: 'SAMPLE_MISMATCH',
+      reason: (sampleAlignment as any).reason || 'Sample identity mismatch across techniques.',
+    };
+  }
+
+  if (allTechniqueDatasets.length > 1) {
+    return {
+      state: 'AMBIGUOUS_DATASET_SELECTION',
+      candidates: allTechniqueDatasets,
+      reason: `Multiple (${allTechniqueDatasets.length}) datasets available for ${technique}, but sample identity is unverified.`,
+    };
+  }
+
+  return {
+    state: 'UNVERIFIED_SAMPLE',
+    reason: `Dataset exists for ${technique}, but sample identity is unverified. Fusion requires proven sample alignment.`,
+  };
+}
+/**
+ * Verifies whether a persisted XRD backend evidence record is truthfully bound
+ * to the resolved active dataset and sample context.
+ *
+ * Rules:
+ * 1. Project match alone is NOT sufficient.
+ * 2. Record must have narrow binding (uploadedRunId, matching fileName, or matching sample).
+ * 3. If uploadedRunId is present, it MUST match dataset.id.
+ * 4. If fileName is present and dataset has fileName, they MUST match.
+ * 5. If record carries sample identity, it MUST match targetSample.
+ */
+export function isXrdBackendRecordBoundToActiveDataset(
+  record: XRDBackendEvidenceRecord,
+  dataset: DemoDataset,
+  targetSample?: string | null,
+): boolean {
+  if (!record || !dataset) return false;
+  if (record.projectId !== dataset.projectId) return false;
+
+  const hasUploadedRunId = Boolean(record.uploadedRunId);
+  const hasMatchingFileName = Boolean(
+    record.fileName && dataset.fileName && record.fileName.trim() === dataset.fileName.trim()
+  );
+  const recordSample = (
+    record.datasetContextEcho?.sample_name ||
+    record.datasetContextEcho?.sample_id ||
+    ''
+  )?.trim();
+  const normalizedTargetSample = targetSample?.trim();
+
+  // Rule: Project match alone is NOT sufficient.
+  // If record contains only projectId and cannot be bound more narrowly: EXCLUDE.
+  if (!hasUploadedRunId && !hasMatchingFileName && !recordSample) {
+    return false;
+  }
+
+  // If uploadedRunId is present, it MUST match dataset.id
+  if (hasUploadedRunId && record.uploadedRunId !== dataset.id) {
+    return false;
+  }
+
+  // If fileName is present and dataset has fileName, they MUST match
+  if (record.fileName && dataset.fileName && record.fileName.trim() !== dataset.fileName.trim()) {
+    return false;
+  }
+
+  // If record carries sample identity, it MUST match the active target sample
+  if (recordSample && normalizedTargetSample) {
+    if (recordSample.toLowerCase() !== normalizedTargetSample.toLowerCase()) {
+      return false;
+    }
+  }
+
+  return (
+    (hasUploadedRunId && record.uploadedRunId === dataset.id) ||
+    hasMatchingFileName ||
+    Boolean(
+      recordSample &&
+        normalizedTargetSample &&
+        recordSample.toLowerCase() === normalizedTargetSample.toLowerCase()
+    )
+  );
+}
+
+/**
+ * Verifies whether a persisted ProcessingResult is truthfully bound
+ * to the resolved active dataset and sample context.
+ *
+ * Rules:
+ * 1. Project match alone is NOT sufficient.
+ * 2. Result must have technique === 'XRD'.
+ * 3. Result must have explicit non-empty sampleId.
+ * 4. sampleId MUST match targetSample.
+ */
+export function isProcessingResultBoundToActiveDataset(
+  result: ProcessingResult | null | undefined,
+  dataset: DemoDataset,
+  targetSample?: string | null,
+): boolean {
+  if (!result || !dataset) return false;
+  if (result.projectId !== dataset.projectId) return false;
+  if (result.technique !== 'XRD') return false;
+
+  const resultSample = result.sampleId?.trim();
+  const normalizedTargetSample = targetSample?.trim();
+
+  if (!resultSample || !normalizedTargetSample) {
+    return false;
+  }
+
+  return resultSample.toLowerCase() === normalizedTargetSample.toLowerCase();
+}
+
+/**
+ * Verifies whether a persisted XPS element evidence record is truthfully bound
+ * to the resolved active dataset and sample context.
+ *
+ * Rules:
+ * 1. Project match alone is NOT sufficient.
+ * 2. Record must have narrow binding (datasetId, sourceId, sampleName, or sampleId).
+ * 3. If record carries only projectId and cannot distinguish specimens: EXCLUDE
+ * 4. If datasetId is present, it MUST match dataset.id.
+ * 5. If sample identity is present, it MUST match targetSample.
+ */
+export function isXpsRecordBoundToActiveDataset(
+  record: XpsElementEvidenceRecord,
+  dataset: DemoDataset,
+  targetSample?: string | null,
+): boolean {
+  if (!record || !dataset) return false;
+  if (record.projectId !== dataset.projectId) return false;
+
+  const recDatasetId =
+    (record as any).datasetId ||
+    (record as any).evidence?.datasetId ||
+    (record as any).evidence?.sourceId;
+  const recSample = (
+    (record as any).sampleName ||
+    (record as any).sampleId ||
+    (record as any).evidence?.sampleName ||
+    (record as any).evidence?.sampleId ||
+    ''
+  )?.trim();
+  const normalizedTargetSample = targetSample?.trim();
+
+  // Rule: Project match alone is NOT sufficient.
+  // If record contains only projectId and cannot be bound more narrowly: EXCLUDE
+  if (!recDatasetId && !recSample) {
+    return false;
+  }
+
+  // If datasetId is present, it MUST match dataset.id
+  if (recDatasetId && recDatasetId !== dataset.id) {
+    return false;
+  }
+
+  // If sample is present, it MUST match targetSample
+  if (recSample && normalizedTargetSample) {
+    if (recSample.toLowerCase() !== normalizedTargetSample.toLowerCase()) {
+      return false;
+    }
+  }
+
+  return Boolean(
+    (recDatasetId && recDatasetId === dataset.id) ||
+      (recSample &&
+        normalizedTargetSample &&
+        recSample.toLowerCase() === normalizedTargetSample.toLowerCase())
+  );
+}
+
+
+export function getUnitForTechnique(technique: Technique): string {
+  switch (technique) {
+    case 'XRD':
+      return '°2θ';
+    case 'FTIR':
+    case 'Raman':
+      return 'cm⁻¹';
+    case 'XPS':
+      return 'eV';
+    default:
+      return 'a.u.';
+  }
+}
+
+export const CROSS_TECH_TABS = ['fusion', 'matrix'] as const;
+export type CrossTechTab = (typeof CROSS_TECH_TABS)[number];
 
 // Cross-tech evidence types
 interface CrossTechEvidence {
@@ -117,8 +584,8 @@ interface GraphHighlight {
   role: 'selected' | 'linked';
 }
 
-const INTELLIGENCE_TABS = ['inference', 'comparison', 'references', 'limits'] as const;
-type IntelligenceTab = (typeof INTELLIGENCE_TABS)[number];
+const INTELLIGENCE_TABS = CROSS_TECH_TABS;
+type IntelligenceTab = CrossTechTab;
 
 // Local interaction anchors for graph highlighting. Project claims and summaries come from the registry.
 const demoEvidenceItems: CrossTechEvidence[] = [
@@ -582,32 +1049,8 @@ Use spinel ferrite assignment as a working interpretation for ${projectName}; ph
 }
 
 export function generateCrossTechConsistency(claim: CrossTechClaim, evidence: CrossTechEvidence[]): string {
-  const findings = runUniversalFusionAgent();
-  if (!findings || findings.length === 0) {
-    return 'No verified canonical phase matches produced by unweighted fusion evaluation.';
-  }
-
-  const matchingFinding = findings.find(f => 
-    claim.interpretation?.toLowerCase().includes(f.canonicalFormula.toLowerCase()) ||
-    claim.description?.toLowerCase().includes(f.canonicalFormula.toLowerCase())
-  ) || findings[0];
-
-  const supportingTechs = matchingFinding.supportingContributions.map(c => c.technique).join(', ') || 'None';
-  const contestingTechs = matchingFinding.contestingContributions.map(c => c.technique).join(', ') || 'None';
-  const absentTechs = matchingFinding.absentTechniques.join(', ') || 'None';
-
-  let summary = `Evaluation Tier: [${matchingFinding.formulaTier}] for ${matchingFinding.canonicalFormula}. Supporting techniques: ${supportingTechs}.`;
-  if (matchingFinding.contestingContributions.length > 0) {
-    summary += ` Contesting techniques: ${contestingTechs}.`;
-  }
-  if (matchingFinding.isSurfaceBulkDiscrepancy) {
-    summary += ` Surface vs. Bulk Discrepancy identified between XPS and bulk structural probes.`;
-  }
-  if (matchingFinding.absentTechniques.length > 0) {
-    summary += ` Absent techniques: ${absentTechs}.`;
-  }
-
-  return summary;
+  // Legacy narrative objects have no exact saved Result contract. Never run Demo processors here.
+  return 'No source-bound phase matches available for unweighted fusion evaluation. Review exact saved Results; narrative context is not scientific validation.';
 }
 
 function generateDecision(claim: CrossTechClaim): string {
@@ -788,7 +1231,7 @@ function UploadedMultiTechWorkspace({ routeContext }: { routeContext: EvidenceRo
           <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
             <Card className="rounded-lg bg-white p-5">
               <h2 className="text-lg font-bold text-text-main">No evidence bundle created yet</h2>
-              <p className="mt-2 text-sm text-text-muted">Add another evidence source to compare techniques.</p>
+              <p className="mt-2 text-sm text-text-muted">Saved multi-technique Result selection is unavailable in this User workflow. The current view inspects one uploaded source.</p>
               <div className="mt-4 rounded-md border border-border bg-slate-50 p-3">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-text-muted">Uploaded coverage</p>
                 <p className="mt-1 text-sm font-bold text-text-main">{activeDataset?.fileName ?? snapshot.sampleIdentity}</p>
@@ -835,7 +1278,7 @@ function UploadedMultiTechWorkspace({ routeContext }: { routeContext: EvidenceRo
                   Create Report
                 </Link>
                 <Link to="/workspace?action=upload&source=user_uploaded" className="inline-flex h-9 items-center justify-center rounded-md border border-primary bg-primary/10 px-3 text-xs font-bold text-primary hover:bg-primary/20">
-                  Add another evidence source
+                  Open upload workspace
                 </Link>
               </div>
               <p className="mt-4 text-xs font-semibold text-amber-700">External writes disabled</p>
@@ -844,6 +1287,155 @@ function UploadedMultiTechWorkspace({ routeContext }: { routeContext: EvidenceRo
         </div>
       </div>
     </DashboardLayout>
+  );
+}
+
+function TechniqueGraphCard({
+  project,
+  technique,
+  metadata,
+  resolution,
+  highlights,
+  height,
+  withDemoMode,
+  hasNodes,
+  isEvidenceUnavailable,
+  source,
+  onSelectRun,
+}: {
+  project: DemoProject;
+  technique: Technique;
+  metadata?: TechniqueMetadata;
+  resolution: DatasetResolutionResult;
+  highlights: GraphHighlight[];
+  height: string;
+  withDemoMode: (path: string) => string;
+  hasNodes?: boolean;
+  isEvidenceUnavailable?: boolean;
+  source?: ReturnType<typeof resolveFusionSource>;
+  onSelectRun?: (technique: Technique, runId: string) => void;
+}) {
+  const isResolved =
+    resolution.state === 'EXPLICIT_ROUTE_DATASET' ||
+    resolution.state === 'EXPLICIT_SESSION_DATASET' ||
+    resolution.state === 'UNIQUE_ACTIVE_DATASET';
+  const dataset = isResolved ? resolution.dataset : undefined;
+  const displayedPoints = source?.run?.outputData ?? dataset?.dataPoints;
+
+  const compactStatus = !dataset
+    ? resolution.state === 'AMBIGUOUS_DATASET_SELECTION'
+      ? 'Ambiguous dataset selection'
+      : resolution.state === 'UNVERIFIED_SAMPLE' || resolution.state === 'SAMPLE_MISMATCH'
+      ? 'Sample unverified'
+      : 'No dataset available'
+    : source?.run
+    ? `${technique} saved observations available`
+    : isEvidenceUnavailable
+    ? `${technique} evidence unavailable (sample mismatch)`
+    : `${technique} Result unavailable: ${source?.reason ?? 'No saved Result selected.'}`;
+
+  return (
+    <Card className="min-w-0 max-w-full overflow-hidden">
+      <div className="border-b border-border bg-surface-hover/40 px-3 py-1.5">
+        <div className="flex items-center justify-between">
+          <h2 className="min-w-0 truncate text-sm font-bold text-text-main">
+            {technique} - {metadata?.role || 'Analysis'}
+          </h2>
+          {dataset ? (
+            <Link to={`${withDemoMode(getWorkspaceRoute(project, technique, source?.run?.datasetId ?? dataset.id))}${source?.run ? `&run=${encodeURIComponent(source.run.id)}` : ''}`}>
+              <Button variant="ghost" size="sm" className="h-7 gap-1.5 text-xs px-3">
+                Open <ArrowRight size={12} />
+              </Button>
+            </Link>
+          ) : (
+            <Link to={withDemoMode(getWorkspaceRoute(project, technique))}>
+              <Button variant="ghost" size="sm" className="h-7 gap-1.5 text-xs px-3">
+                Open <ArrowRight size={12} />
+              </Button>
+            </Link>
+          )}
+        </div>
+      </div>
+      <div className="p-2">
+        {dataset ? (
+          <>
+            <div style={{ height }} className="rounded-md border border-border">
+              {displayedPoints?.length ? (
+              <Graph
+                type={technique.toLowerCase() as 'xrd' | 'xps' | 'ftir' | 'raman'}
+                height="100%"
+                externalData={displayedPoints}
+                xAxisLabel={dataset.xLabel}
+                yAxisLabel={source?.run ? fusionIntensityLabel(source.run, dataset) : dataset.yLabel}
+                showCalculated={false}
+                showResidual={false}
+                showLegend={false}
+                peakMarkers={highlights.map((h) => ({
+                  position: h.position,
+                  intensity: h.intensity,
+                  label: h.role === 'selected' ? h.label : undefined,
+                }))}
+              />
+              ) : <p className="p-3 text-xs text-slate-700">No signal points recorded for this source.</p>}
+            </div>
+            <div className="mt-2 space-y-1 text-xs text-slate-700 break-words">
+              <p>{source?.run ? 'Saved ProcessingRun output' : 'Preloaded or raw dataset context; no saved Result selected'}</p>
+              <p>Dataset: {dataset.id}</p>
+              <p>{compactStatus}</p>
+              {source && source.candidates.length > 1 && <label className="block">
+                <span>Select {technique} saved run</span>
+                <select aria-label={`Select ${technique} saved run`} value={source.run?.id ?? ''}
+                  onChange={event => onSelectRun?.(technique, event.target.value)} className="mt-1 w-full rounded border border-border bg-white p-1 text-xs">
+                  <option value="" disabled>Select an exact saved run</option>
+                  {source.candidates.map(run => <option key={run.id} value={run.id}>{run.id} · {run.timestamp}</option>)}
+                </select>
+              </label>}
+              {source?.run && <p>Run: {source.run.id}<br />Result: {source.run.canonicalResult?.resultId ?? 'Local ProcessingRun output; no separate canonical Result ID'}</p>}
+            </div>
+          </>
+        ) : resolution.state === 'AMBIGUOUS_DATASET_SELECTION' ? (
+          <div style={{ height }} className="flex flex-col justify-center rounded-md border border-dashed border-amber-300 bg-amber-50/40 p-3 text-center">
+            <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-amber-800">
+              <AlertTriangle size={14} /> Multiple Datasets Available
+            </div>
+            <p className="mt-1 text-[10px] text-amber-700">
+              Select explicit dataset via <code>?dataset=</code> query parameter.
+            </p>
+            <div className="mt-2 flex flex-wrap justify-center gap-1">
+              {resolution.candidates.map((c) => (
+                <Link
+                  key={c.id}
+                  to={`/workspace/multi?project=${project.id}&dataset=${c.id}`}
+                  className="rounded border border-amber-300 bg-white px-1.5 py-0.5 text-[9px] font-medium text-amber-900 hover:bg-amber-100"
+                >
+                  {c.id}
+                </Link>
+              ))}
+            </div>
+          </div>
+        ) : resolution.state === 'SAMPLE_MISMATCH' ? (
+          <div style={{ height }} className="flex flex-col justify-center rounded-md border border-dashed border-rose-300 bg-rose-50/40 p-3 text-center">
+            <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-rose-800">
+              <AlertTriangle size={14} /> Sample Mismatch
+            </div>
+            <p className="mt-1 text-[10px] text-rose-700">{resolution.reason}</p>
+          </div>
+        ) : resolution.state === 'UNVERIFIED_SAMPLE' ? (
+          <div style={{ height }} className="flex flex-col justify-center rounded-md border border-dashed border-slate-300 bg-slate-50/40 p-3 text-center">
+            <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-text-muted">
+              <AlertTriangle size={14} /> Unverified Sample Identity
+            </div>
+            <p className="mt-1 text-[10px] text-text-muted">
+              Sample identity unverified across techniques.
+            </p>
+          </div>
+        ) : (
+          <div style={{ height }} className="flex items-center justify-center rounded-md border border-dashed border-slate-300 bg-slate-50/40 text-[10px] text-text-muted">
+            No dataset available for {technique}
+          </div>
+        )}
+      </div>
+    </Card>
   );
 }
 
@@ -873,7 +1465,7 @@ export default function MultiTechWorkspace() {
           <Card className="mx-auto max-w-5xl rounded-lg border-dashed bg-white p-10 text-center">
             <Upload size={42} className="mx-auto text-text-dim" />
             <h1 className="mt-4 text-lg font-bold text-text-main">No active user project</h1>
-            <p className="mt-2 text-sm text-text-muted">Upload evidence to start multi-tech comparison.</p>
+            <p className="mt-2 text-sm text-text-muted">Saved multi-technique Result selection is unavailable in User Workspace. Upload opens single-source analysis.</p>
             <div className="mt-6 flex justify-center">
               <Link
                 to="/workspace?action=upload&source=user_uploaded&next=workspace"
@@ -888,11 +1480,19 @@ export default function MultiTechWorkspace() {
     );
   }
 
-  return <MultiTechWorkspaceContent />;
+  if (requestedProjectId && !isKnownProjectId(requestedProjectId)) {
+    return <DashboardLayout><div className="p-6"><Card className="bg-white p-6">
+      <h1 className="text-lg font-semibold">Project unavailable</h1>
+      <p className="mt-2 text-sm text-slate-700">The requested project is not available in this Demo comparison workflow. Select an existing project from Workspace.</p>
+      <Link to="/workspace?mode=demo" className="mt-4 inline-block text-sm font-semibold text-primary">Open Workspace</Link>
+    </Card></div></DashboardLayout>;
+  }
+
+  return <MultiTechWorkspaceContent key={requestedProjectId ?? DEFAULT_PROJECT_ID} />;
 }
 
 function MultiTechWorkspaceContent() {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const requestedProjectId = searchParams.get('project');
   const resolvedProjectId = normalizeRegistryProjectId(requestedProjectId) ?? DEFAULT_PROJECT_ID;
@@ -974,11 +1574,13 @@ function MultiTechWorkspaceContent() {
   const [hoveredEvidenceId, setHoveredEvidenceId] = useState<string | null>(null);
   const [selectedClaimId, setSelectedClaimId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'conclusion' | 'justification' | 'evidence' | 'interpretation'>('conclusion');
-  const [activeRightTab, setActiveRightTab] = useState<IntelligenceTab>('inference');
+  const [activeRightTab, setActiveRightTab] = useState<CrossTechTab>('fusion');
   const [reviewOutput, setReviewOutput] = useState<FusionResult | null>(null);
   const [isTechniqueDropdownOpen, setIsTechniqueDropdownOpen] = useState(false);
   const [workflowFeedback, setWorkflowFeedback] = useState('');
   const [uploadedFileName, setUploadedFileName] = useState('');
+  // DATA-R1B-2: store the original File object for canonical ingest with exact source bytes
+  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [parsedUpload, setParsedUpload] = useState<ParsedUploadedSignalSuccess | null>(null);
   const [uploadError, setUploadError] = useState('');
   const [uploadErrorQuality, setUploadErrorQuality] = useState<UploadedSignalRun['evidenceQuality'] | null>(null);
@@ -1006,6 +1608,8 @@ function MultiTechWorkspaceContent() {
   const [handoffPrepared, setHandoffPrepared] = useState(false);
   const [uploadFeedback, setUploadFeedback] = useState('');
   const [uploadPanelExpanded, setUploadPanelExpanded] = useState(false);
+  // DATA-R1B-2: truthful canonical-persistence-in-progress gate for the confirm button
+  const [isPersistingUpload, setIsPersistingUpload] = useState(false);
   const experimentConditionLock = useMemo(
     () => getLatestExperimentConditionLock(project.id),
     [project.id],
@@ -1020,13 +1624,113 @@ function MultiTechWorkspaceContent() {
   );
   const conditionLockStatus = getConditionLockStatusLabel(experimentConditionLock);
 
+  const sampleAlignment = useMemo(() => {
+    const items: SampleAlignmentItem[] = availableTechniques.filter(technique => activeTechniques.has(technique)).map((technique) => {
+      const techniqueDatasets = getDatasetsByTechnique(project.id, technique);
+      const explicitId =
+        searchParams.get('dataset') ||
+        searchParams.get('datasetId') ||
+        searchParams.get(`${technique.toLowerCase()}DatasetId`);
+      const explicitDataset = explicitId
+        ? techniqueDatasets.find((d) => d.id === explicitId)
+        : undefined;
+      const targetDataset =
+        explicitDataset || (techniqueDatasets.length === 1 ? techniqueDatasets[0] : undefined);
+
+      if (targetDataset?.sampleName && targetDataset.sampleName.trim()) {
+        return {
+          technique,
+          sampleValue: targetDataset.sampleName,
+          sourceType: 'dataset_sample_name' as const,
+          datasetId: targetDataset.id,
+        };
+      }
+
+      if (targetDataset?.metadata?.sampleName && targetDataset.metadata.sampleName.trim()) {
+        return {
+          technique,
+          sampleValue: targetDataset.metadata.sampleName,
+          sourceType: 'dataset_sample_name' as const,
+          datasetId: targetDataset.id,
+        };
+      }
+
+      if (targetDataset?.fileName && targetDataset.fileName.trim()) {
+        return {
+          technique,
+          sampleValue: targetDataset.fileName,
+          sourceType: 'filename_fallback' as const,
+          datasetId: targetDataset.id,
+        };
+      }
+
+      if (project?.name || project?.material) {
+        return {
+          technique,
+          sampleValue: project.name || project.material,
+          sourceType: 'project_fallback' as const,
+          datasetId: targetDataset?.id,
+        };
+      }
+
+      return {
+        technique,
+        sampleValue: '',
+        sourceType: 'missing' as const,
+      };
+    });
+
+    const alignment = checkSampleAlignment(items, project);
+    const requestedSample = searchParams.get('sample') || searchParams.get('sampleId');
+    if (requestedSample && alignment.state === 'ALIGNED'
+      && requestedSample.trim().toLowerCase() !== alignment.sampleName?.trim().toLowerCase()) {
+      return { ...alignment, state: 'MISMATCHED' as const, reason: 'Requested sample does not match dataset sample metadata.' };
+    }
+    return alignment;
+  }, [project, availableTechniques, activeTechniques, searchParams]);
+
+  const savedRunCatalog = useMemo(() => {
+    try { return { runs: getProcessingRuns(undefined, { strict: true }), error: '' }; }
+    catch { return { runs: [] as ProcessingRun[], error: 'Saved processing catalog is unavailable or invalid.' }; }
+  }, [project.id]);
+
+  const sourceSelections = availableTechniques.map(technique => {
+    const resolution = resolveActiveDataset(project, technique, searchParams, sampleAlignment);
+    const dataset = resolution.dataset;
+    const explicitRun = searchParams.get(`${technique.toLowerCase()}RunId`);
+    const genericRun = searchParams.get('run') || searchParams.get('runId');
+    const genericRecord = genericRun ? savedRunCatalog.runs.find(run => run.id === genericRun) : undefined;
+    const requestedRun = explicitRun || (genericRecord?.technique === technique || (genericRun && !genericRecord) ? genericRun : null);
+    return { technique, resolution, dataset, source: dataset ? resolveFusionSource(dataset, savedRunCatalog.runs, requestedRun) : undefined };
+  });
+  const selectedSources = sourceSelections.filter(item => activeTechniques.has(item.technique));
+  const availableResultCount = selectedSources.filter(item => item.source?.state === 'AVAILABLE').length;
+  const activeTechniqueNodes = selectedSources.flatMap(item => item.dataset && item.source?.run
+    && sampleAlignment.state === 'ALIGNED' ? fusionObservationNodes(item.source.run, item.dataset) : []);
+  const selectSavedRun = (technique: Technique, runId: string) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('mode', 'demo');
+    next.delete('run'); next.delete('runId');
+    next.set(`${technique.toLowerCase()}RunId`, runId);
+    setSearchParams(next);
+  };
+
+  useEffect(() => { setWorkflowFeedback(''); }, [searchParams, activeTechniques]);
+
+  const fusedFindings: FusedFinding[] = useMemo(() => {
+    if (activeTechniqueNodes.length === 0) {
+      return [];
+    }
+    return evaluateFusionEngine(activeTechniqueNodes);
+  }, [activeTechniqueNodes]);
+
   useEffect(() => {
     setActiveTechniques(new Set(availableTechniques));
     setPrimaryTechniqueKey(availableTechniques.includes('XRD') ? 'XRD' : availableTechniques[0]);
     setSelectedEvidenceId(null);
     setHoveredEvidenceId(null);
     setSelectedClaimId(null);
-    setActiveRightTab('inference');
+    setActiveRightTab('fusion');
   }, [project.id]);
 
   useEffect(() => {
@@ -1099,6 +1803,7 @@ function MultiTechWorkspaceContent() {
     setUploadError('');
     setUploadErrorQuality(null);
     setParsedUpload(null);
+    setUploadedFile(null);
     setXColumn(1);
     setYColumn(2);
 
@@ -1108,6 +1813,9 @@ function MultiTechWorkspaceContent() {
     }
 
     setUploadedFileName(file.name);
+    // DATA-R1B-2: retain the exact selected File object so canonical ingest can hash the
+    // original source bytes (VERIFIED_SOURCE_BYTES) instead of parsed text.
+    setUploadedFile(file);
     setUploadPanelExpanded(true);
 
     try {
@@ -1142,40 +1850,73 @@ function MultiTechWorkspaceContent() {
     }
   };
 
-  const handleConfirmContextAndAnalyze = () => {
-    if (!parsedUpload || !canAnalyzeUpload) return;
-    const mappedPoints = mapUploadedSignalColumns(parsedUpload, xColumn, yColumn);
+  // DATA-R1B-2 CANONICAL_RAW_INGEST (Multi-Tech narrow persistence exception CT-R1):
+  // Confirmation now awaits canonical IndexedDB persistence before any success state.
+  // No legacy saveUploadedSignalRun call represents user scientific persistence here.
+  const handleConfirmContextAndAnalyze = async () => {
+    if (!parsedUpload || !canAnalyzeUpload || isPersistingUpload) return;
+    setIsPersistingUpload(true);
+    try {
+      const mappedPoints = mapUploadedSignalColumns(parsedUpload, xColumn, yColumn);
 
-    const run = createUploadedSignalRun({
-      fileName: parsedUpload.fileName,
-      technique: selectedUploadTechnique,
-      sampleIdentity,
-      xAxisLabel,
-      yAxisLabel,
-      referenceScope,
-      points: mappedPoints,
-    });
+      const run = createUploadedSignalRun({
+        fileName: parsedUpload.fileName,
+        technique: selectedUploadTechnique,
+        sampleIdentity,
+        xAxisLabel,
+        yAxisLabel,
+        referenceScope,
+        points: mappedPoints,
+      });
 
-    setLatestUploadedRun(run);
-    setUploadedRuns((current) => [
-      run,
-      ...current.filter((existingRun) => existingRun.id !== run.id),
-    ].slice(0, 12));
-    const saved = saveUploadedSignalRun(run);
-    setUploadStorageStatus(getUploadedSignalStorageStatus());
-    const feedbackMessage = saved
-      ? (run.evidenceQuality.canInterpret
-        ? 'Bounded feature extraction ready; beta run saved'
-        : 'Evidence gate applied; beta run saved')
-      : (run.evidenceQuality.canInterpret
-        ? 'Bounded feature extraction ready in this session'
-        : 'Evidence gate applied in this session');
+      // rawPoints provenance (pre-binning invariant): mappedPoints comes from
+      // parseUploadedSignalText().numericRowsData (original file row order) projected 1:1
+      // by mapUploadedSignalColumns with a finite-value filter. No grouping/binning, no
+      // sorting, and no compaction has been applied at this point, so it is the pre-binning
+      // full-resolution coordinate set. run.points is binned/sorted only for runtime
+      // display/processing and is NOT stored canonically (DATA-R1B-3 will cutover runtime).
+      const persisted = await persistCanonicalUploadedDataset({
+        fileName: parsedUpload.fileName,
+        technique: selectedUploadTechnique,
+        file: uploadedFile ?? undefined,
+        run,
+        rawPoints: mappedPoints,
+        sampleName: sampleIdentity.trim() || null,
+      });
 
-    setHandoffPrepared(false);
-    setTemporaryUploadFeedback(feedbackMessage);
+      if (!persisted.ok) {
+        // Truthful persistence failure: no run success state, no legacy fallback,
+        // no synthetic dataset. The upload is NOT reported as persisted.
+        setUploadError(
+          'Canonical persistence failed and the upload was NOT persisted. ' +
+          (persisted.error ?? 'IndexedDB storage was unavailable.'),
+        );
+        setTemporaryUploadFeedback('Evidence not persisted - canonical storage error. No success was recorded.');
+        return;
+      }
+
+      setLatestUploadedRun(run);
+      setUploadedRuns((current) => [
+        run,
+        ...current.filter((existingRun) => existingRun.id !== run.id),
+      ].slice(0, 12));
+      setUploadStorageStatus(getUploadedSignalStorageStatus());
+      setHandoffPrepared(false);
+      setTemporaryUploadFeedback(
+        run.evidenceQuality.canInterpret
+          ? 'Bounded feature extraction ready; canonical dataset persisted'
+          : 'Evidence gate applied; canonical dataset persisted',
+      );
+    } finally {
+      setIsPersistingUpload(false);
+    }
   };
 
-  const handleAddUploadedRunToEvidenceBundle = () => {
+  // DATA-R1B-2 DERIVED_UPDATE: canonical raw evidence was already persisted to IndexedDB
+  // in handleConfirmContextAndAnalyze. Association must NOT re-ingest or mutate the
+  // canonical dataset (rawPoints, originalSourceBlob, contentSha256, parserContractVersion
+  // remain immutable in updateUploadedDatasetDerivedState).
+  const handleAddUploadedRunToEvidenceBundle = async () => {
     if (!latestUploadedRun) return;
 
     setUploadedRuns((current) => [
@@ -1183,12 +1924,15 @@ function MultiTechWorkspaceContent() {
       ...current.filter((run) => run.id !== latestUploadedRun.id),
     ].slice(0, 12));
 
-    const saved = saveUploadedSignalRun(latestUploadedRun);
+    const associated = await updateUploadedDatasetDerivedState({
+      datasetInstanceId: latestUploadedRun.id,
+      projectId: project.id,
+    });
     setUploadStorageStatus(getUploadedSignalStorageStatus());
     setTemporaryUploadFeedback(
-      saved
-        ? 'Uploaded signal added to evidence bundle'
-        : 'Uploaded signal retained in this session; browser storage was unavailable',
+      associated
+        ? 'Uploaded signal added to evidence bundle; canonical dataset linked to project'
+        : 'Uploaded signal added to evidence bundle in this session; canonical dataset not found',
     );
   };
 
@@ -1342,73 +2086,29 @@ function MultiTechWorkspaceContent() {
   };
 
   const handleRunReview = () => {
-    // Convert demoEvidenceItems to PeakInput format and call fusionEngine
-    const peakInputsByTechnique = new Map<Technique, PeakInput[]>();
-
-    // Group evidence by technique
-    demoEvidenceItems
-      .filter((e) => activeTechniques.has(e.technique))
-      .forEach((e) => {
-        if (!peakInputsByTechnique.has(e.technique)) {
-          peakInputsByTechnique.set(e.technique, []);
-        }
-
-        // Handle array xValue by creating multiple peaks
-        const xValues = Array.isArray(e.xValue) ? e.xValue : [e.xValue];
-
-        xValues.forEach((xVal, index) => {
-          if (xVal && xVal > 0) {
-            peakInputsByTechnique.get(e.technique)!.push({
-              id: Array.isArray(e.xValue) ? `${e.id}-${index}` : e.id,
-              position: xVal,
-              intensity: 100, // Default intensity
-              label: e.highlightLabel || e.description,
-            });
-          }
-        });
-      });
-
-    // Create evidence nodes for each technique using central function
-    const allEvidenceNodes: EvidenceNode[] = [];
-    peakInputsByTechnique.forEach((peaks, technique) => {
-      const nodes = createEvidenceNodes({ technique, peaks });
-      allEvidenceNodes.push(...nodes);
-    });
-
-    // Call fusionEngine with evidence nodes - single source of truth
-    const fusionResult: FusionResult = evaluateFusionEngine({ evidence: allEvidenceNodes });
-
-    // Use FusionResult directly - no wrapper conversion
-    setReviewOutput(fusionResult);
+    setWorkflowFeedback(availableResultCount < 2
+      ? 'Cross-technique review unavailable: select saved Results from at least two techniques. No review or validation was executed.'
+      : 'Saved observations inspected. Scientific compatibility and independent validation remain unestablished. No review record was saved.');
   };
 
-  const handleSaveProcessingResult = () => {
-    const processingResult = createProcessingResultFromXrdDemo(project.id, workspaceParameters);
-    saveProcessingResult(processingResult);
-    setWorkflowFeedback('Processing result saved');
-    window.setTimeout(() => setWorkflowFeedback(''), 1800);
-  };
-
-  const handleRefineInterpretation = () => {
-    const processingResult = createProcessingResultFromXrdDemo(project.id, workspaceParameters);
-    saveProcessingResult(processingResult);
-    navigate(`/demo/agent?project=${project.id}&mode=demo&scope=fusion&processing=${processingResult.id}&template=research`);
+  const handleOpenInAgent = () => {
+    setWorkflowFeedback('Fusion execution in Agent is unavailable. Inspect the original saved Results below.');
   };
 
   const handleIntelligenceTabKeyDown = (
     event: React.KeyboardEvent<HTMLButtonElement>,
-    currentTab: IntelligenceTab,
+    currentTab: CrossTechTab,
   ) => {
-    const currentIndex = INTELLIGENCE_TABS.indexOf(currentTab);
+    const currentIndex = CROSS_TECH_TABS.indexOf(currentTab);
     const nextIndex = event.key === 'ArrowRight'
-      ? (currentIndex + 1) % INTELLIGENCE_TABS.length
+      ? (currentIndex + 1) % CROSS_TECH_TABS.length
       : event.key === 'ArrowLeft'
-        ? (currentIndex - 1 + INTELLIGENCE_TABS.length) % INTELLIGENCE_TABS.length
+        ? (currentIndex - 1 + CROSS_TECH_TABS.length) % CROSS_TECH_TABS.length
         : -1;
 
     if (nextIndex === -1) return;
     event.preventDefault();
-    const nextTab = INTELLIGENCE_TABS[nextIndex];
+    const nextTab = CROSS_TECH_TABS[nextIndex];
     setActiveRightTab(nextTab);
     requestAnimationFrame(() => document.getElementById(`intelligence-tab-${nextTab}`)?.focus());
   };
@@ -1454,12 +2154,9 @@ ${result.decision}
               {evidenceBundle ? (
                 <div
                   className="inline-flex h-8 max-w-[320px] items-center gap-1.5 rounded border border-cyan-200 bg-cyan-50 px-2.5 text-[10px] font-semibold text-cyan-700"
-                  title={evidenceBundle.lifecycleState === 'preview'
-                    ? bundleTechniqueCoverage.map((item) => `${item.technique} ${item.status}`).join(', ')
-                    : `${evidenceBundle.bundleId}: ${bundleTechniqueCoverage.map((item) => `${item.technique} ${item.status}`).join(', ')}`
-                  }
+                  title="Counts exact selected saved Results. Preloaded context is excluded. Scientific validation is not established."
                 >
-                  <span className="truncate">{getEvidenceBundleBadgeLabel(evidenceBundle)} · Coverage {evidenceBundle.evidenceCompletenessScore}%</span>
+                  <span className="truncate">Saved Results {availableResultCount}/{selectedSources.length} selected techniques</span>
                   {evidenceBundle.lifecycleState === 'preview' && (
                     <span className="rounded border border-cyan-200 bg-cyan-100 px-1.5 py-0.5 text-[9px] font-bold text-cyan-700">
                       Validation-limited
@@ -1468,7 +2165,7 @@ ${result.decision}
                 </div>
               ) : (
                 <div className="inline-flex h-8 max-w-[360px] items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2.5 text-[10px] font-semibold text-slate-600">
-                  <span className="truncate">No evidence bundle created yet · Select 2+ sources to compare</span>
+                  <span className="truncate">Saved Results {availableResultCount}/{selectedSources.length} selected techniques</span>
                 </div>
               )}
               <select
@@ -1476,7 +2173,7 @@ ${result.decision}
                 value={project.id}
                 onChange={(event) => {
                   const newProjectId = event.target.value;
-                  navigate(`/workspace/multi?project=${newProjectId}`);
+                  navigate(`/workspace/multi?project=${newProjectId}&mode=demo`);
                 }}
                 className="h-7 max-w-[180px] rounded-[5px] border border-border bg-background px-2 text-[11px] font-semibold text-text-main outline-none hover:border-primary/40 focus:border-primary"
               >
@@ -1521,50 +2218,30 @@ ${result.decision}
               <button
                 onClick={handleRunReview}
                 className="tip inline-flex h-7 w-7 items-center justify-center rounded-[5px] bg-indigo text-white transition-colors hover:bg-indigo/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo"
-                title="Run Review"
-                aria-label="Run Review"
-                data-tip="Run cross-tech review"
+                title="Inspect evidence status"
+                aria-label="Inspect evidence status"
+                data-tip="Inspect evidence status"
               >
                 <Play size={14} />
               </button>
               <button
                 type="button"
-                onClick={handleSaveProcessingResult}
+                onClick={handleOpenInAgent}
                 className="tip inline-flex h-7 w-7 items-center justify-center rounded-[5px] border border-border bg-background text-text-muted transition-colors hover:border-primary/40 hover:bg-blue-soft hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                title="Save Result"
-                aria-label="Save Result"
-                data-tip="Export comparison result"
-              >
-                <CheckCircle2 size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={handleRefineInterpretation}
-                className="tip inline-flex h-7 w-7 items-center justify-center rounded-[5px] border border-border bg-background text-text-muted transition-colors hover:border-primary/40 hover:bg-blue-soft hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                title="Refine"
-                aria-label="Refine"
-                data-tip="Refine inference"
+                disabled
+                title="Fusion execution in Agent is unavailable"
+                aria-label="Open in Agent"
+                data-tip="Open in Agent"
               >
                 <FileText size={14} />
               </button>
-              <Link to={`/workspace/fusion?project=${project.id}`}>
-                <button
-                  type="button"
-                  className="tip inline-flex h-7 w-7 items-center justify-center rounded-[5px] border border-border bg-background text-text-muted transition-colors hover:border-primary/40 hover:bg-blue-soft hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                  title="Report"
-                  aria-label="Report"
-                  data-tip="Add comparison to report"
-                >
-                  <BookOpen size={14} />
-                </button>
-              </Link>
               <Link to={`/notebook?project=${project.id}&mode=demo&source=fusion&template=research`}>
                 <button
                   type="button"
                   className="tip inline-flex h-7 w-7 items-center justify-center rounded-[5px] border border-border bg-background text-text-muted transition-colors hover:border-primary/40 hover:bg-blue-soft hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                  title="Notebook"
+                  title="Open project notebook; Fusion observations are not transferred or saved"
                   aria-label="Notebook"
-                  data-tip="Open references in notebook"
+                  data-tip="Open project notebook"
                 >
                   <Save size={14} />
                 </button>
@@ -1574,23 +2251,17 @@ ${result.decision}
           <div className="comparisonToolbar flex h-9 min-w-0 items-center gap-2 border-t border-border px-3">
             <div className="comparisonStatus flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden whitespace-nowrap text-[10px] text-text-muted">
               <span className="shrink-0 rounded-full bg-green-soft px-2 py-1 font-bold text-green">
-                {evidenceBundle?.lifecycleState === 'preview'
-                  ? 'Comparison Preview Ready'
-                  : evidenceBundle
-                    ? 'Comparison Package Ready'
-                    : Array.from(activeTechniques).length === 1
-                      ? 'Processed Signal Ready'
-                      : 'No comparison package yet'
-                }
+                {availableResultCount === 0 ? 'No saved Result selected'
+                  : availableResultCount === 1 ? 'Single saved Result selected' : 'Saved observations selected'}
               </span>
               <span className="shrink-0 rounded-full bg-soft px-2 py-1">Techniques {Array.from(activeTechniques).length}</span>
-              <span className="shrink-0 rounded-full bg-soft px-2 py-1">Coverage {evidenceBundle?.evidenceCompletenessScore ?? 0}%</span>
-              <span className="max-w-[260px] shrink truncate rounded-full bg-soft px-2 py-1">Assignment {formatChemicalFormula(project.material)}</span>
-              <span className="shrink-0 rounded-full bg-soft px-2 py-1">{agreementLabel(crossTech.agreementLevel)}</span>
+              <span className="shrink-0 rounded-full bg-soft px-2 py-1">Saved Results {availableResultCount}/{selectedSources.length}</span>
+              <span className="max-w-[260px] shrink truncate rounded-full bg-soft px-2 py-1">Project context: {project.name}</span>
+              <span className="shrink-0 rounded-full bg-soft px-2 py-1">Agreement not evaluated</span>
               <span className="shrink-0 rounded-full bg-orange-soft px-2 py-1 text-orange">Validation-limited</span>
-              {workflowFeedback && <span className="font-semibold text-primary">{workflowFeedback}</span>}
             </div>
           </div>
+          {workflowFeedback && <p role="status" aria-live="polite" className="border-t border-border px-3 py-2 text-xs text-slate-800">{workflowFeedback}</p>}
         </div>
 
         {invalidProjectRequested && (
@@ -1698,7 +2369,7 @@ ${result.decision}
                     type="button"
                     className="w-full gap-2"
                     onClick={handleConfirmContextAndAnalyze}
-                    disabled={!canAnalyzeUpload}
+                    disabled={!canAnalyzeUpload || isPersistingUpload}
                   >
                     <LockKeyhole size={14} /> Confirm context and analyze
                   </Button>
@@ -2117,8 +2788,8 @@ ${result.decision}
           <div className="min-h-0 min-w-0 max-w-full overflow-y-auto overflow-x-hidden">
             <div className="mb-1.5 flex items-center justify-between gap-2 rounded-[5px] border border-border bg-white px-2.5 py-1.5">
               <div className="min-w-0">
-                <h2 className="text-[13px] font-bold text-text-main">Signal agreement</h2>
-                <p className="truncate text-[10px] text-text-muted">Aligned technique signals retain source-specific axes and bounded evidence markers.</p>
+                <h2 className="text-[13px] font-bold text-text-main">Selected scientific sources</h2>
+                <p className="truncate text-[10px] text-text-muted">Signals retain technique-specific axes. Preloaded context and reference markers are not saved experimental Results.</p>
               </div>
               <button
                 type="button"
@@ -2142,119 +2813,64 @@ ${result.decision}
               const selectedTechniques = availableTechniques.filter(t => activeTechniques.has(t));
               const techniqueCount = selectedTechniques.length;
 
-              // Ensure primaryTechniqueKey is valid for current selection
-              React.useEffect(() => {
-                if (techniqueCount === 3 && !selectedTechniques.includes(primaryTechniqueKey)) {
-                  const newPrimary = selectedTechniques.includes('XRD') ? 'XRD' : selectedTechniques[0];
-                  setPrimaryTechniqueKey(newPrimary);
-                }
-              }, [selectedTechniques.join(',')]);
-
+              if (techniqueCount === 0) {
+                return <p className="p-3 text-sm text-slate-700">No techniques selected. Choose a technique to inspect its original source.</p>;
+              }
               if (techniqueCount === 1) {
-                // Single technique: one full-width card with large graph
                 const technique = selectedTechniques[0];
-                const metadata = project.techniqueMetadata.find(t => t.key === technique);
-                const techniqueDatasets = getDatasetsByTechnique(project.id, technique);
-                const dataset = techniqueDatasets[0];
-
-                const compactStatus = technique === 'XRD' ? 'Reflections detected - Supported'
-                  : technique === 'Raman' ? 'A1g mode detected - Supported'
-                  : technique === 'FTIR' ? 'M-O band detected - Supported'
-                  : 'Surface assignment pending';
-
+                const metadata = project.techniqueMetadata.find((t) => t.key === technique);
+                const resolution = resolveActiveDataset(project, technique, searchParams, sampleAlignment);
                 return (
-                  <Card className="min-w-0 max-w-full overflow-hidden">
-                    <div className="border-b border-border bg-surface-hover/40 px-3 py-1.5">
-                      <div className="flex items-center justify-between">
-                        <h2 className="min-w-0 truncate text-sm font-bold text-text-main">{technique} - {metadata?.role || 'Analysis'}</h2>
-                      <Link to={withDemoMode(getWorkspaceRoute(project, technique, dataset?.id))}>
-                          <Button variant="ghost" size="sm" className="h-7 gap-1.5 text-xs px-3">
-                            Open <ArrowRight size={12} />
-                          </Button>
-                        </Link>
-                      </div>
-                    </div>
-                    <div className="p-2">
-                      <div className="h-[250px] rounded-md border border-border">
-                        <Graph
-                          type={technique.toLowerCase() as 'xrd' | 'xps' | 'ftir' | 'raman'}
-                          height="100%"
-                          externalData={dataset?.dataPoints}
-                          showCalculated={false}
-                          showResidual={false}
-                          showLegend={false}
-                          peakMarkers={getGraphHighlights(technique).map((h) => ({
-                            position: h.position,
-                            intensity: h.intensity,
-                            label: h.role === 'selected' ? h.label : undefined,
-                          }))}
-                        />
-                      </div>
-                      <div className="mt-2 text-[10px] leading-tight text-text-muted">{compactStatus}</div>
-                    </div>
-                  </Card>
+                  <TechniqueGraphCard
+                    project={project}
+                    technique={technique}
+                    metadata={metadata}
+                    resolution={resolution}
+                    highlights={getGraphHighlights(technique)}
+                    height="250px"
+                    source={sourceSelections.find(item => item.technique === technique)?.source}
+                    onSelectRun={selectSavedRun}
+                    withDemoMode={withDemoMode}
+                    hasNodes={activeTechniqueNodes.some((n) => n.technique === technique)}
+                  />
                 );
               } else if (techniqueCount === 2) {
-                // Two techniques: two stacked full-width rows
                 return (
                   <div className="space-y-1">
                     {selectedTechniques.map((technique) => {
-                      const metadata = project.techniqueMetadata.find(t => t.key === technique);
-                      const techniqueDatasets = getDatasetsByTechnique(project.id, technique);
-                      const dataset = techniqueDatasets[0];
-
-                      const compactStatus = technique === 'XRD' ? 'Reflections detected - Supported'
-                  : technique === 'Raman' ? 'A1g mode detected - Supported'
-                  : technique === 'FTIR' ? 'M-O band detected - Supported'
-                  : 'Surface assignment pending';
-
+                      const metadata = project.techniqueMetadata.find((t) => t.key === technique);
+                      const resolution = resolveActiveDataset(project, technique, searchParams, sampleAlignment);
                       return (
-                        <Card key={technique} className="min-w-0 max-w-full overflow-hidden">
-                          <div className="border-b border-border bg-surface-hover/40 px-3 py-1.5">
-                            <div className="flex items-center justify-between">
-                              <h2 className="min-w-0 truncate text-sm font-bold text-text-main">{technique} - {metadata?.role || 'Analysis'}</h2>
-                              <Link to={withDemoMode(getWorkspaceRoute(project, technique, dataset?.id))}>
-                                <Button variant="ghost" size="sm" className="h-7 gap-1.5 text-xs px-3">
-                                  Open <ArrowRight size={12} />
-                                </Button>
-                              </Link>
-                            </div>
-                          </div>
-                          <div className="p-2">
-                            <div className="h-[155px] rounded-md border border-border">
-                              <Graph
-                                type={technique.toLowerCase() as 'xrd' | 'xps' | 'ftir' | 'raman'}
-                                height="100%"
-                                externalData={dataset?.dataPoints}
-                                showCalculated={false}
-                                showResidual={false}
-                                showLegend={false}
-                                peakMarkers={getGraphHighlights(technique).map((h) => ({
-                                  position: h.position,
-                                  intensity: h.intensity,
-                                  label: h.role === 'selected' ? h.label : undefined,
-                                }))}
-                              />
-                            </div>
-                            <div className="mt-2 text-[10px] leading-tight text-text-muted">{compactStatus}</div>
-                          </div>
-                        </Card>
+                        <TechniqueGraphCard
+                          key={technique}
+                          project={project}
+                          technique={technique}
+                          metadata={metadata}
+                          resolution={resolution}
+                          highlights={getGraphHighlights(technique)}
+                          height="155px"
+                          source={sourceSelections.find(item => item.technique === technique)?.source}
+                          onSelectRun={selectSavedRun}
+                          withDemoMode={withDemoMode}
+                          hasNodes={activeTechniqueNodes.some((n) => n.technique === technique)}
+                        />
                       );
                     })}
                   </div>
                 );
               } else if (techniqueCount === 3) {
-                // Three techniques: 1+2 layout (primary full-width top, two supporting below)
-                const supportingTechniques = selectedTechniques.filter(t => t !== primaryTechniqueKey);
+                const displayedPrimary = selectedTechniques.includes(primaryTechniqueKey) ? primaryTechniqueKey : selectedTechniques[0];
+                const supportingTechniques = selectedTechniques.filter((t) => t !== displayedPrimary);
+                const primaryMetadata = project.techniqueMetadata.find((t) => t.key === displayedPrimary);
+                const primaryResolution = resolveActiveDataset(project, displayedPrimary, searchParams, sampleAlignment);
 
                 return (
                   <div className="space-y-1">
-                    {/* Primary selector */}
                     <div className="flex items-center gap-2 px-1">
                       <span className="text-[10px] font-semibold text-text-muted">Primary:</span>
                       <select
                         aria-label="Select primary technique"
-                        value={primaryTechniqueKey}
+                        value={displayedPrimary}
                         onChange={(e) => setPrimaryTechniqueKey(e.target.value as Technique)}
                         className="h-7 rounded border border-border bg-background px-2 text-xs font-semibold text-text-main outline-none hover:border-primary/40 focus:border-primary"
                       >
@@ -2264,145 +2880,61 @@ ${result.decision}
                       </select>
                     </div>
 
-                    {/* Primary card */}
-                    {(() => {
-                      const technique = primaryTechniqueKey;
-                      const metadata = project.techniqueMetadata.find(t => t.key === technique);
-                      const techniqueDatasets = getDatasetsByTechnique(project.id, technique);
-                      const dataset = techniqueDatasets[0];
+                    <TechniqueGraphCard
+                      project={project}
+                      technique={displayedPrimary}
+                      metadata={primaryMetadata}
+                      resolution={primaryResolution}
+                      highlights={getGraphHighlights(displayedPrimary)}
+                      height="155px"
+                      source={sourceSelections.find(item => item.technique === displayedPrimary)?.source}
+                      onSelectRun={selectSavedRun}
+                      withDemoMode={withDemoMode}
+                      hasNodes={activeTechniqueNodes.some((n) => n.technique === displayedPrimary)}
+                    />
 
-                      const compactStatus = technique === 'XRD' ? 'Reflections detected - Supported'
-                  : technique === 'Raman' ? 'A1g mode detected - Supported'
-                  : technique === 'FTIR' ? 'M-O band detected - Supported'
-                  : 'Surface assignment pending';
-
-                      return (
-                        <Card className="min-w-0 max-w-full overflow-hidden">
-                          <div className="border-b border-border bg-surface-hover/40 px-3 py-1.5">
-                            <div className="flex items-center justify-between">
-                              <h2 className="min-w-0 truncate text-sm font-bold text-text-main">{technique} - {metadata?.role || 'Analysis'}</h2>
-                              <Link to={withDemoMode(getWorkspaceRoute(project, technique, dataset?.id))}>
-                                <Button variant="ghost" size="sm" className="h-7 gap-1.5 text-xs px-3">
-                                  Open <ArrowRight size={12} />
-                                </Button>
-                              </Link>
-                            </div>
-                          </div>
-                          <div className="p-2">
-                            <div className="h-[155px] rounded-md border border-border">
-                              <Graph
-                                type={technique.toLowerCase() as 'xrd' | 'xps' | 'ftir' | 'raman'}
-                                height="100%"
-                                externalData={dataset?.dataPoints}
-                                showCalculated={false}
-                                showResidual={false}
-                                showLegend={false}
-                                peakMarkers={getGraphHighlights(technique).map((h) => ({
-                                  position: h.position,
-                                  intensity: h.intensity,
-                                  label: h.role === 'selected' ? h.label : undefined,
-                                }))}
-                              />
-                            </div>
-                            <div className="mt-2 text-[10px] leading-tight text-text-muted">{compactStatus}</div>
-                          </div>
-                        </Card>
-                      );
-                    })()}
-
-                    {/* Two supporting cards in columns */}
                     <div className="grid min-w-0 grid-cols-2 gap-1 overflow-hidden">
                       {supportingTechniques.map((technique) => {
-                        const metadata = project.techniqueMetadata.find(t => t.key === technique);
-                        const techniqueDatasets = getDatasetsByTechnique(project.id, technique);
-                        const dataset = techniqueDatasets[0];
-
-                        const compactStatus = technique === 'XRD' ? 'Reflections detected - Supported'
-                  : technique === 'Raman' ? 'A1g mode detected - Supported'
-                  : technique === 'FTIR' ? 'M-O band detected - Supported'
-                  : 'Surface assignment pending';
-
+                        const metadata = project.techniqueMetadata.find((t) => t.key === technique);
+                        const resolution = resolveActiveDataset(project, technique, searchParams, sampleAlignment);
                         return (
-                          <Card key={technique} className="min-w-0 max-w-full overflow-hidden">
-                            <div className="border-b border-border bg-surface-hover/40 px-2 py-1">
-                              <div className="flex items-center justify-between">
-                                <h2 className="min-w-0 truncate text-xs font-bold text-text-main">{technique} - {metadata?.role || 'Analysis'}</h2>
-                                <Link to={withDemoMode(getWorkspaceRoute(project, technique, dataset?.id))}>
-                                  <Button variant="ghost" size="sm" className="h-6 gap-1 text-[10px] px-2">
-                                    Open <ArrowRight size={10} />
-                                  </Button>
-                                </Link>
-                              </div>
-                            </div>
-                            <div className="p-1.5">
-                              <div className="h-[120px] rounded-md border border-border">
-                                <Graph
-                                  type={technique.toLowerCase() as 'xrd' | 'xps' | 'ftir' | 'raman'}
-                                  height="100%"
-                                  externalData={dataset?.dataPoints}
-                                  showCalculated={false}
-                                  showResidual={false}
-                                  showLegend={false}
-                                  peakMarkers={getGraphHighlights(technique).map((h) => ({
-                                    position: h.position,
-                                    intensity: h.intensity,
-                                    label: h.role === 'selected' ? h.label : undefined,
-                                  }))}
-                                />
-                              </div>
-                              <div className="mt-1.5 text-[9px] leading-tight text-text-muted">{compactStatus}</div>
-                            </div>
-                          </Card>
+                          <TechniqueGraphCard
+                            key={technique}
+                            project={project}
+                            technique={technique}
+                            metadata={metadata}
+                            resolution={resolution}
+                            highlights={getGraphHighlights(technique)}
+                            height="120px"
+                            source={sourceSelections.find(item => item.technique === technique)?.source}
+                            onSelectRun={selectSavedRun}
+                            withDemoMode={withDemoMode}
+                          />
                         );
                       })}
                     </div>
                   </div>
                 );
               } else {
-                // Four techniques: 2x2 grid
                 return (
                   <div className="grid h-full min-w-0 grid-cols-2 grid-rows-2 gap-0.5 overflow-hidden">
                     {selectedTechniques.map((technique) => {
-                      const metadata = project.techniqueMetadata.find(t => t.key === technique);
-                      const techniqueDatasets = getDatasetsByTechnique(project.id, technique);
-                      const dataset = techniqueDatasets[0];
-
-                      const compactStatus = technique === 'XRD' ? 'Reflections detected - Supported'
-                  : technique === 'Raman' ? 'A1g mode detected - Supported'
-                  : technique === 'FTIR' ? 'M-O band detected - Supported'
-                  : 'Surface assignment pending';
-
+                      const metadata = project.techniqueMetadata.find((t) => t.key === technique);
+                      const resolution = resolveActiveDataset(project, technique, searchParams, sampleAlignment);
                       return (
-                        <Card key={technique} className="min-w-0 max-w-full overflow-hidden">
-                          <div className="border-b border-border bg-surface-hover/40 px-2 py-1">
-                            <div className="flex items-center justify-between">
-                              <h2 className="min-w-0 truncate text-xs font-bold text-text-main">{technique} - {metadata?.role || 'Analysis'}</h2>
-                              <Link to={withDemoMode(getWorkspaceRoute(project, technique, dataset?.id))}>
-                                <Button variant="ghost" size="sm" className="h-6 gap-1 text-[10px] px-2">
-                                  Open <ArrowRight size={10} />
-                                </Button>
-                              </Link>
-                            </div>
-                          </div>
-                          <div className="p-1.5">
-                            <div className="h-[125px] rounded-md border border-border">
-                              <Graph
-                                type={technique.toLowerCase() as 'xrd' | 'xps' | 'ftir' | 'raman'}
-                                height="100%"
-                                externalData={dataset?.dataPoints}
-                                showCalculated={false}
-                                showResidual={false}
-                                showLegend={false}
-                                peakMarkers={getGraphHighlights(technique).map((h) => ({
-                                  position: h.position,
-                                  intensity: h.intensity,
-                                  label: h.role === 'selected' ? h.label : undefined,
-                                }))}
-                              />
-                            </div>
-                            <div className="mt-1.5 text-[9px] leading-tight text-text-muted">{compactStatus}</div>
-                          </div>
-                        </Card>
+                        <TechniqueGraphCard
+                          key={technique}
+                          project={project}
+                          technique={technique}
+                          metadata={metadata}
+                          resolution={resolution}
+                          highlights={getGraphHighlights(technique)}
+                          height="125px"
+                          source={sourceSelections.find(item => item.technique === technique)?.source}
+                          onSelectRun={selectSavedRun}
+                          withDemoMode={withDemoMode}
+                          hasNodes={activeTechniqueNodes.some((n) => n.technique === technique)}
+                        />
                       );
                     })}
                   </div>
@@ -2416,8 +2948,8 @@ ${result.decision}
             <Card className="flex h-full min-w-0 max-w-full flex-col overflow-hidden bg-white shadow-none">
               {/* Tab Navigation */}
               <div className="sticky top-0 z-10 shrink-0 border-b border-border bg-white px-2 py-1.5">
-                <div className="flex gap-1" role="tablist" aria-label="Cross-technique intelligence">
-                  {INTELLIGENCE_TABS.map((tab) => (
+                <div className="flex gap-1" role="tablist" aria-label="Cross-technique evidence fusion">
+                  {CROSS_TECH_TABS.map((tab) => (
                     <button
                       key={tab}
                       id={`intelligence-tab-${tab}`}
@@ -2428,17 +2960,13 @@ ${result.decision}
                       tabIndex={activeRightTab === tab ? 0 : -1}
                       onClick={() => setActiveRightTab(tab)}
                       onKeyDown={(event) => handleIntelligenceTabKeyDown(event, tab)}
-                      className={`rounded-[5px] px-2 py-1.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                      className={`rounded-[5px] px-2.5 py-1.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                         activeRightTab === tab
                           ? 'bg-primary/10 text-primary'
                           : 'text-text-muted hover:bg-surface-hover hover:text-text-main'
                       }`}
                     >
-                      {tab === 'references'
-                        ? `References ${crossTech.references.filter((reference) => reference.status === 'available').length}/${crossTech.references.length}`
-                        : tab === 'limits'
-                          ? `Limits ${registryProject.validationGapCount}`
-                          : tab.charAt(0).toUpperCase() + tab.slice(1)}
+                      {tab === 'fusion' ? 'Evidence Fusion' : 'Alignment Matrix'}
                     </button>
                   ))}
                 </div>
@@ -2451,215 +2979,232 @@ ${result.decision}
                 aria-labelledby={`intelligence-tab-${activeRightTab}`}
                 className="panelScroll min-h-0 flex-1 overflow-y-auto p-3"
               >
-                {activeRightTab === 'inference' && (
+                {activeRightTab === 'fusion' && (
                   <div className="space-y-3">
                     <div>
-                      <h3 className="text-xs font-bold text-text-main">Working Inference</h3>
+                      <h3 className="text-xs font-bold text-text-main">Multi-Technique Evidence Fusion</h3>
                       <p className="mt-0.5 text-[10px] text-text-muted">
-                        {Array.from(activeTechniques).length === 1
-                          ? `Single-technique analysis from ${Array.from(activeTechniques)[0]}.`
-                          : `Cross-tech synthesis from ${Array.from(activeTechniques).join(', ')}.`
-                        }
+                        Read-only saved observations. Source count is not scientific agreement, confidence or validation.
                       </p>
                     </div>
 
-                    <div className="space-y-2">
-                      <div className="rounded-lg border border-border bg-surface p-2">
-                        <div className="text-[9px] font-semibold uppercase tracking-wider text-text-muted">Current assignment</div>
-                        <div className="mt-1 text-sm font-bold text-text-main">{formatChemicalFormula(registryProject.materialSystem)}</div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2">
-                        <div className="rounded border border-border bg-background p-2">
-                          <div className="text-[9px] font-semibold uppercase tracking-wider text-text-muted">Inference state</div>
-                          <div className="mt-1 text-[10px] font-semibold text-text-main">{claimStatusLabel(registryProject.claimStatus)}</div>
-                        </div>
-                        <div className="rounded border border-border bg-background p-2">
-                          <div className="text-[9px] font-semibold uppercase tracking-wider text-text-muted">Agreement</div>
-                          <div className="mt-1 text-[10px] font-semibold text-text-main">{agreementLabel(crossTech.agreementLevel)}</div>
-                        </div>
-                      </div>
-
-                      <div className="rounded-lg border border-border bg-surface p-2">
-                        <div className="text-[9px] font-semibold uppercase tracking-wider text-text-muted">Reasoning summary</div>
-                        <p className="mt-1 text-[10px] leading-relaxed text-text-main">{crossTech.agreementSummary}</p>
-                      </div>
-
-                      <div className="space-y-1">
-                        {crossTech.matrix.filter((row) => activeTechniques.has(row.techniqueLabel as Technique)).map((row) => {
-                          return (
-                            <div key={row.techniqueId} className="flex items-center justify-between rounded border border-border bg-background px-2 py-1">
-                              <span className="text-[10px] text-text-muted">{row.techniqueLabel}: {row.role}</span>
-                              <span className="text-[10px] font-semibold text-text-main">
-                                {row.supportsClaim === 'yes' ? 'Supported' : row.supportsClaim === 'partial' ? 'Partial' : 'Limited'}
-                              </span>
-                            </div>
-                          );
-                        })}
-                        <div className="flex items-center justify-between rounded border border-border bg-background px-2 py-1">
-                          <span className="text-[10px] text-text-muted">Claim status:</span>
-                          <span className="text-[10px] font-semibold text-text-main">{claimStatusLabel(registryProject.claimStatus)}</span>
-                        </div>
-                        <div className="flex items-center justify-between rounded border border-border bg-background px-2 py-1">
-                          <span className="text-[10px] text-text-muted">Report readiness:</span>
-                          <span className="text-[10px] font-semibold text-text-main">{registryProject.reportReadiness}%</span>
-                        </div>
-                      </div>
-
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="sm"
-                        className="w-full gap-1.5"
-                        onClick={handleRefineInterpretation}
-                      >
-                        <FileText size={14} /> Refine Inference
-                      </Button>
-                    </div>
-                  </div>
-                )}
-
-                {activeRightTab === 'comparison' && (
-                  <div className="space-y-3">
-                    <div>
-                      <h3 className="text-xs font-bold text-text-main">Comparison Matrix</h3>
-                      <p className="mt-0.5 text-[10px] text-text-muted">
-                        Registry evidence mapped by technique, role, support, limitation, and next action.
-                      </p>
-                    </div>
-
-                    <div className="space-y-2">
-                      {crossTech.matrix.map((row) => (
-                        <div key={row.techniqueId} className="rounded-lg border border-border bg-surface p-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <h4 className="text-[10px] font-bold text-text-main">{row.techniqueLabel}</h4>
-                            <span
-                              className={`rounded border px-1.5 py-0.5 text-[8px] font-semibold uppercase ${
-                                row.supportsClaim === 'yes'
-                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                  : row.supportsClaim === 'partial'
-                                    ? 'border-amber-200 bg-amber-50 text-amber-700'
-                                    : row.supportsClaim === 'na'
-                                      ? 'border-slate-200 bg-slate-50 text-slate-600'
-                                      : 'border-red-200 bg-red-50 text-red-700'
-                              }`}
-                            >
-                              {row.supportsClaim === 'yes' ? 'supports' : row.supportsClaim}
-                            </span>
-                          </div>
-                          <div className="mt-1 grid gap-1 text-[9px] text-text-main">
-                            <div>
-                              <span className="font-semibold text-text-muted">Role: </span>
-                              {row.role}
-                            </div>
-                            <div>
-                              <span className="font-semibold text-text-muted">Key finding: </span>
-                              {row.keyFinding}
-                            </div>
-                            <div>
-                              <span className="font-semibold text-text-muted">Limitation: </span>
-                              {row.limitation}
-                            </div>
-                            <div>
-                              <span className="font-semibold text-text-muted">Next action: </span>
-                              {row.nextAction}
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {activeRightTab === 'references' && (
-                  <div className="space-y-3">
-                    <div>
-                      <h3 className="text-xs font-bold text-text-main">References</h3>
-                      <p className="mt-0.5 text-[10px] text-text-muted">
-                        Evidence validation inputs required by the selected project.
-                      </p>
-                    </div>
-
-                    <div className="space-y-2">
-                      {crossTech.references.map((ref) => (
-                        <div key={ref.label} className="rounded-lg border border-border bg-surface p-2">
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <h4 className="text-[10px] font-bold text-text-main">{ref.label}</h4>
-                              <p className="mt-0.5 text-[9px] text-text-muted">{ref.type.replace('_', ' ')}</p>
-                            </div>
-                            <span
-                              className={`rounded border px-1.5 py-0.5 text-[8px] font-semibold uppercase ${
-                                ref.status === 'available'
-                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                  : ref.status === 'required' || ref.status === 'missing'
-                                    ? 'border-amber-200 bg-amber-50 text-amber-700'
-                                    : 'border-slate-200 bg-slate-50 text-slate-600'
-                              }`}
-                            >
-                              {ref.status.replace('_', ' ')}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-[9px] leading-relaxed text-text-main">{ref.note}</p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {activeRightTab === 'limits' && (
-                  <div className="space-y-3">
-                    <div>
-                      <h3 className="text-xs font-bold text-text-main">Claim Limits</h3>
-                      <p className="mt-0.5 text-[10px] text-text-muted">Validation gaps, uncertainty, and evidence boundaries.</p>
-                    </div>
-
-                    <div className="space-y-2">
-                      <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <h4 className="text-[10px] font-bold text-amber-700">Validation gap</h4>
-                          <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[8px] font-semibold text-amber-700">
-                            {registryProject.validationGapCount} open
+                    {/* Sample Alignment Status */}
+                    {sampleAlignment.state === 'ALIGNED' ? (
+                      <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-emerald-800 flex items-center gap-1.5">
+                            <CheckCircle2 size={14} className="text-emerald-600" />
+                            Matching sample metadata: {sampleAlignment.sampleName}
+                          </span>
+                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-800">
+                            IDENTITY NOT INDEPENDENTLY VERIFIED
                           </span>
                         </div>
-                        <p className="mt-1.5 text-[9px] leading-relaxed text-text-muted">{crossTech.validationGap}</p>
                       </div>
-
-                      <div className="rounded-lg border border-border bg-surface p-2">
-                        <h4 className="text-[10px] font-bold text-text-main">Cannot conclude</h4>
-                        <ul className="mt-1 space-y-1 text-[9px] text-text-muted">
-                          {registryProject.agentWorkflow.claimBoundary.cannotConclude.map((item) => (
-                            <li key={item} className="flex gap-1">
-                              <span>-</span>
-                              <span>{item}</span>
-                            </li>
-                          ))}
-                        </ul>
+                    ) : sampleAlignment.state === 'MISMATCHED' ? (
+                      <div className="rounded-lg border border-rose-200 bg-rose-50/60 p-2 text-xs">
+                        <div className="flex items-center gap-1.5 font-bold text-rose-800">
+                          <AlertTriangle size={14} className="text-rose-600" />
+                          Sample Mismatch Across Techniques
+                        </div>
+                        <p className="mt-1 text-[10px] text-rose-700">{sampleAlignment.reason}</p>
                       </div>
-
-                      <div className="rounded-lg border border-border bg-surface p-2">
-                        <h4 className="text-[10px] font-bold text-text-main">Missing evidence</h4>
-                        <ul className="mt-1 space-y-1 text-[9px] text-text-muted">
-                          {crossTech.missingEvidence.map((item) => (
-                            <li key={item} className="flex gap-1">
-                              <span>-</span>
-                              <span>{item}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-
-                      <div className="rounded-lg border border-border bg-surface p-2">
-                        <h4 className="text-[10px] font-bold text-text-main">Required next validation action</h4>
-                        <p className="mt-1 text-[9px] text-text-muted">{crossTech.recommendedNextAction}</p>
-                      </div>
-
-                      <div className="rounded-lg border border-border bg-surface p-2">
-                        <h4 className="text-[10px] font-bold text-text-main">Claim boundary</h4>
-                        <p className="mt-1 text-[9px] leading-relaxed text-text-muted">
-                          {registryProject.notebook.validationBoundary}
+                    ) : (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-2 text-xs">
+                        <div className="flex items-center gap-1.5 font-bold text-amber-800">
+                          <AlertTriangle size={14} className="text-amber-600" />
+                          Sample Identity Unverified
+                        </div>
+                        <p className="mt-1 text-[10px] text-amber-700">
+                          Multi-technique fusion unavailable: Sample identity unverified across techniques.
                         </p>
                       </div>
+                    )}
+
+                    {/* Condition Lock Status */}
+                    <div className="flex items-center justify-between rounded border border-border bg-background px-2.5 py-1 text-[10px]">
+                      <span className="text-text-muted flex items-center gap-1">
+                        <LockKeyhole size={11} /> Project conditions (run linkage unverified):
+                      </span>
+                      <span className="font-semibold text-text-main">{conditionLockStatus}</span>
+                    </div>
+
+                    {/* Fused Findings */}
+                    <div className="space-y-2">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-text-muted">
+                        Fused Findings ({fusedFindings.length})
+                      </div>
+
+                      {sampleAlignment.state !== 'ALIGNED' ? (
+                        <div className="rounded-lg border border-dashed border-amber-300 bg-amber-50/30 p-3 text-center text-xs text-amber-800">
+                          Multi-technique fusion unavailable: Sample identity unverified across techniques.
+                        </div>
+                      ) : fusedFindings.length === 0 ? (
+                        <div className="rounded-lg border border-dashed border-border bg-surface p-3 text-center text-xs text-text-muted">
+                          No eligible source-bound phase findings. Saved feature observations do not establish phase or oxidation-state assignments. Missing, conflicting and unreviewed evidence require Human Review.
+                        </div>
+                      ) : (
+                        fusedFindings.map((finding) => {
+                          const supportingOrigins = new Set(finding.supportingContributions.map((c) => c.technique)).size;
+                          return (
+                            <div key={`${finding.canonicalFormula}:${finding.canonicalPolymorph ?? ''}`} className="rounded-lg border border-border bg-surface p-2.5 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-sm font-bold text-text-main">
+                                  {formatChemicalFormula(finding.canonicalFormula)}
+                                  {finding.canonicalPolymorph ? ` (${finding.canonicalPolymorph})` : ''}
+                                </span>
+                                <span className={`rounded border px-2 py-0.5 text-[9px] font-semibold ${
+                                  finding.formulaTier === 'CORROBORATED'
+                                    ? 'border-emerald-300 bg-emerald-100 text-emerald-800'
+                                    : finding.formulaTier === 'SUPPORTED'
+                                    ? 'border-blue-300 bg-blue-100 text-blue-800'
+                                    : finding.formulaTier === 'SINGLE-SOURCE'
+                                    ? 'border-amber-300 bg-amber-100 text-amber-800'
+                                    : finding.formulaTier === 'CONTESTED'
+                                    ? 'border-rose-300 bg-rose-100 text-rose-800'
+                                    : 'border-slate-300 bg-slate-100 text-slate-800'
+                                }`}>
+                                  {finding.formulaTier}
+                                </span>
+                              </div>
+
+                              <div className="text-[10px] text-text-muted">
+                                Supporting techniques count: <span className="font-semibold text-text-main">{supportingOrigins} technique{supportingOrigins === 1 ? '' : 's'}</span>
+                              </div>
+
+                              {/* Surface vs Bulk Discrepancy Alert */}
+                              {finding.isSurfaceBulkDiscrepancy && (
+                                <div className="rounded border border-amber-300 bg-amber-50/80 p-2 text-[10px] text-amber-800 flex items-start gap-1.5">
+                                  <AlertTriangle size={13} className="shrink-0 text-amber-600 mt-0.5" />
+                                  <div>
+                                    <span className="font-bold">Surface vs Bulk Discrepancy:</span> Surface chemistry (XPS) shows conflicting state with bulk crystallographic assignment.
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Supporting Contributions */}
+                              {finding.supportingContributions.length > 0 && (
+                                <div className="space-y-1">
+                                  <span className="text-[9px] font-bold text-text-muted uppercase">Supporting Evidence:</span>
+                                  {finding.supportingContributions.map((c, cIdx) => (
+                                    <div key={cIdx} className="rounded border border-border bg-background px-2 py-1 text-[10px]">
+                                      <span className="font-bold text-text-main">{c.technique}: </span>
+                                      <span className="text-text-muted">{c.sourceNode.label || c.contributionType.replace(/_/g, ' ')}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {/* Contesting Contributions */}
+                              {finding.contestingContributions.length > 0 && (
+                                <div className="space-y-1">
+                                  <span className="text-[9px] font-bold text-rose-700 uppercase">Contesting Evidence:</span>
+                                  {finding.contestingContributions.map((c, cIdx) => (
+                                    <div key={cIdx} className="rounded border border-rose-200 bg-rose-50/50 px-2 py-1 text-[10px]">
+                                      <span className="font-bold text-rose-800">{c.technique}: </span>
+                                      <span className="text-rose-700">{c.sourceNode.label || c.contributionType.replace(/_/g, ' ')}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {/* Absent Techniques */}
+                              {finding.absentTechniques.length > 0 && (
+                                <div className="text-[9px] text-text-muted">
+                                  <span className="font-semibold">Absent techniques: </span>
+                                  {finding.absentTechniques.join(', ')}
+                                </div>
+                              )}
+
+                              {/* Inherited Caveats */}
+                              {finding.inheritedCaveats.length > 0 && (
+                                <ul className="space-y-0.5 text-[9px] text-text-muted">
+                                  {finding.inheritedCaveats.map((cav, idx) => (
+                                    <li key={idx} className="flex gap-1">
+                                      <span>•</span>
+                                      <span>{cav}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* Technique Evidence Coverage */}
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-text-muted">
+                        Technique Evidence Coverage
+                      </div>
+                      {sourceSelections.map(item => <div key={item.technique} className="rounded border border-border bg-background px-2 py-1 text-xs text-slate-700">
+                        <span className="font-semibold">{item.technique}: </span>
+                        {!activeTechniques.has(item.technique) ? 'Not selected' : item.source?.state === 'AVAILABLE' ? 'Saved observations available' : item.source?.state === 'AMBIGUOUS' ? 'Run selection required' : 'Result unavailable'}
+                      </div>)}
+                      {savedRunCatalog.error && <p role="alert" className="text-xs text-rose-800">{savedRunCatalog.error}</p>}
+
+                    </div>
+                    {/* Agent Handoff Button */}
+                    <p className="text-xs text-slate-700">Fusion execution in Agent and durable Fusion output are unavailable. The Notebook action opens project context only; these observations are not transferred or saved.</p>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      className="w-full gap-1.5"
+                      disabled
+                      title="Fusion execution in Agent is unavailable"
+                      onClick={handleOpenInAgent}
+                    >
+                      <FileText size={14} /> Open in Agent
+                    </Button>
+                  </div>
+                )}
+
+                {activeRightTab === 'matrix' && (
+                  <div className="space-y-3">
+                    <div>
+                      <h3 className="text-xs font-bold text-text-main">Technique Alignment Matrix</h3>
+                      <p className="mt-0.5 text-[10px] text-text-muted">
+                        Exact saved observations and their source text. No cross-technique validation or new interpretation is performed.
+                      </p>
+                    </div>
+
+                    <div className="space-y-2">
+                      {selectedSources.map(item => <div key={item.technique} className="rounded-lg border border-border bg-surface p-3 text-xs text-slate-700 break-words">
+                        <h4 className="font-semibold text-slate-900">{item.technique}</h4>
+                        <p>Dataset: {item.dataset?.id ?? 'Unavailable'}</p>
+                        <p>{item.source?.reason ?? item.resolution.state.replaceAll('_', ' ')}</p>
+                        <p className="mt-2">{fusionTechniqueBoundary(item.technique)}</p>
+                        {item.source?.run && <>
+                          <p className="mt-2">Run: {item.source.run.id}</p>
+                          <p>Result: {item.source.run.canonicalResult?.resultId ?? 'Local ProcessingRun output; no separate canonical Result ID'}</p>
+                          <p>Algorithm version: {item.source.run.processingAlgorithmVersion ?? 'Not recorded'}</p>
+                          <p>Source file: {item.dataset?.fileName}</p>
+                          <p>Processing time: <time dateTime={item.source.run.timestamp} title={item.source.run.timestamp}>{formatScientificTimestamp(item.source.run.timestamp)}</time></p>
+                          <p>Source validation: {item.source.run.canonicalResult?.validationStatus ?? 'Not recorded'}. Fusion validation not run. Uncertainty not recorded.</p>
+                          <details><summary className="cursor-pointer font-semibold">Recorded processing parameters</summary>
+                            <pre className="whitespace-pre-wrap break-words">{JSON.stringify(item.source.run.parameters, null, 2)}</pre>
+                          </details>
+                          <ul className="my-2 space-y-1">
+                            {item.source.run.detectedFeatures.map((feature, index) => <li key={index}>
+                              Feature {index + 1}: {formatScientificMeasurement(feature.position)} {getUnitForTechnique(item.technique)}; intensity {formatScientificMeasurement(feature.intensity)} ({item.dataset && item.source?.run ? fusionIntensityLabel(item.source.run, item.dataset) : 'Unit unavailable'}).
+                            </li>)}
+                          </ul>
+                          {item.source.run.detectedFeatures.length === 0 && <p>No features recorded in this saved run.</p>}
+                          <p>{MEASUREMENT_DISPLAY_NOTE}</p>
+                          <details><summary className="cursor-pointer font-semibold">Recorded source text (unreviewed)</summary>
+                            <p>Historical wording is transcribed unchanged. It is not an independently validated Fusion conclusion. Survey screening does not confirm oxidation state.</p>
+                            {item.source.run.evidence.map(evidence => <div key={evidence.id} className="mt-2">
+                              <p>Evidence ID: {evidence.id} · Dataset: {evidence.datasetId} · {evidence.technique}</p>
+                              <p>{evidence.claim}</p><p>{evidence.support}</p><p>{evidence.limitations ?? 'No source limitation recorded.'}</p>
+                            </div>)}
+                            {item.source.run.matchResult && <p className="mt-2">Recorded candidate: {item.source.run.matchResult.phase}. {item.source.run.matchResult.caveat}</p>}
+                          </details>
+                        </>}
+                      </div>)}
+                      {selectedSources.length === 0 && <p className="text-xs text-slate-700">No techniques selected.</p>}
+
                     </div>
                   </div>
                 )}

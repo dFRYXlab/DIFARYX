@@ -1,3 +1,4 @@
+import { getRecordStorage } from '../utils/recordNamespace';
 import { useState, useEffect } from 'react';
 import { UNIVERSAL_SPECTRAL_LIBRARY } from '../constants/spectralLibrary';
 import { UNIVERSAL_MASTER_LIBRARY } from '../constants/universalKnowledgeBase';
@@ -580,7 +581,7 @@ const STORAGE_KEYS = {
 export function useX7UniversalHook(): UseX7UniversalHookResult {
   // 1. Stripe Monetization State Setup
   const [quotaState, setQuotaState] = useState<StripeQuotaState>(() => {
-    const stored = localStorage.getItem(STORAGE_KEYS.STRIPE_QUOTA);
+    const stored = getRecordStorage().getItem(STORAGE_KEYS.STRIPE_QUOTA);
     if (stored) {
       try {
         return JSON.parse(stored);
@@ -600,7 +601,7 @@ export function useX7UniversalHook(): UseX7UniversalHookResult {
 
   // 2. Google Drive Storage State Setup
   const [driveStorage, setDriveStorage] = useState<GoogleDriveStorageState>(() => {
-    const stored = localStorage.getItem(STORAGE_KEYS.DRIVE_STORAGE);
+    const stored = getRecordStorage().getItem(STORAGE_KEYS.DRIVE_STORAGE);
     if (stored) {
       try {
         return JSON.parse(stored);
@@ -610,20 +611,20 @@ export function useX7UniversalHook(): UseX7UniversalHookResult {
     }
     return {
       serviceAccount: 'difaryx-storage@difaryx-enterprise.iam.gserviceaccount.com',
-      connected: true,
-      storageUsageBytes: 34521098, // Start with ~32MB default mock files
+      connected: false,
+      storageUsageBytes: 0, // Start with ~32MB default mock files
       storageLimitBytes: 10 * 1024 * 1024 * 1024, // 10 GB
     };
   });
 
   // 3. Gmail OAuth connection based on localStorage token presence
   const [gmailConnected, setGmailConnected] = useState<boolean>(() => {
-    return !!localStorage.getItem(STORAGE_KEYS.TOKEN);
+    return false;
   });
 
   // 4. Immutable Snapshots State Setup
   const [snapshots, setSnapshots] = useState<ImmutableResearchSnapshot[]>(() => {
-    const stored = localStorage.getItem(STORAGE_KEYS.SNAPSHOTS);
+    const stored = getRecordStorage().getItem(STORAGE_KEYS.SNAPSHOTS);
     if (stored) {
       try {
         return JSON.parse(stored);
@@ -635,13 +636,13 @@ export function useX7UniversalHook(): UseX7UniversalHookResult {
   });
 
   // 5. Dynamic Profile State and Error handlers
-  const [connectedEmail, setConnectedEmail] = useState<string>('nwrps.yingyuen@gmail.com');
+  const [connectedEmail, setConnectedEmail] = useState<string>('Not connected');
   const [brightDataError, setBrightDataError] = useState<string | null>(null);
   const clearBrightDataError = () => setBrightDataError(null);
 
   // Synchronize Google Profile email dynamically via OAuth token if connected
   useEffect(() => {
-    const token = localStorage.getItem(STORAGE_KEYS.TOKEN);
+    const token: string | null = null; // Separate connected-account adapter required.
     if (token) {
       fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
         headers: { Authorization: `Bearer ${token}` }
@@ -657,41 +658,31 @@ export function useX7UniversalHook(): UseX7UniversalHookResult {
       })
       .catch(err => {
         console.warn('Failed to load Google user info:', err);
-        setConnectedEmail('nwrps.yingyuen@gmail.com'); // default fallback
+        setConnectedEmail('Not connected'); // default fallback
       });
     } else {
-      setConnectedEmail('nwrps.yingyuen@gmail.com');
+      setConnectedEmail('Not connected');
     }
   }, [gmailConnected]);
 
-  // URL Hash Listener for OAuth Implicit Flow Token Capture
   useEffect(() => {
-    if (window.location.hash) {
-      const hash = window.location.hash.substring(1);
-      const params = new URLSearchParams(hash);
-      const accessToken = params.get('access_token');
-      if (accessToken) {
-        localStorage.setItem(STORAGE_KEYS.TOKEN, accessToken);
-        setGmailConnected(true);
-        console.log('[OAuth 2.0 Flow] Access Token captured and stored successfully.');
-
-        // Remove hash from URL to keep address bar clean
-        window.history.replaceState(null, '', window.location.pathname + window.location.search);
-      }
-    }
+    localStorage.removeItem(STORAGE_KEYS.TOKEN);
+    const clear = () => { setGmailConnected(false); setConnectedEmail('Not connected'); };
+    window.addEventListener('difaryx-connected-accounts-clear', clear);
+    return () => window.removeEventListener('difaryx-connected-accounts-clear', clear);
   }, []);
 
   // Synchronize States to Local Storage on Change
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.STRIPE_QUOTA, JSON.stringify(quotaState));
+    getRecordStorage().setItem(STORAGE_KEYS.STRIPE_QUOTA, JSON.stringify(quotaState));
   }, [quotaState]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.DRIVE_STORAGE, JSON.stringify(driveStorage));
+    getRecordStorage().setItem(STORAGE_KEYS.DRIVE_STORAGE, JSON.stringify(driveStorage));
   }, [driveStorage]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.SNAPSHOTS, JSON.stringify(snapshots));
+    getRecordStorage().setItem(STORAGE_KEYS.SNAPSHOTS, JSON.stringify(snapshots));
   }, [snapshots]);
 
   // ==========================================================================
@@ -764,29 +755,7 @@ export function useX7UniversalHook(): UseX7UniversalHookResult {
   // ==========================================================================
 
   const connectGmail = () => {
-    const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
-    if (!clientId) {
-      console.error('VITE_GOOGLE_CLIENT_ID is not configured in .env');
-      throw new Error('OAuth Redirect Failed: Client ID not configured.');
-    }
-
-    const redirectUri = window.location.origin + '/auth/callback'; // Always dynamic redirect URI matching client config
-    const scopes = [
-      'https://www.googleapis.com/auth/gmail.readonly',
-      'https://www.googleapis.com/auth/gmail.send',
-      'https://www.googleapis.com/auth/drive.file',
-      'https://www.googleapis.com/auth/cloud-platform',
-      'openid',
-      'email',
-      'profile'
-    ].join(' ');
-
-    const oauthUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${clientId}&redirect_uri=${encodeURIComponent(
-      redirectUri
-    )}&response_type=token&scope=${encodeURIComponent(scopes)}&prompt=consent`;
-
-    console.log('[OAuth 2.0 Flow] Redirecting user for Google Workspace permissions...');
-    window.location.assign(oauthUrl);
+    throw new Error('Gmail connected-account authorization is unavailable until its separate secure adapter is configured. DIFARYX login does not grant Gmail or Drive access.');
   };
 
   const disconnectGmail = () => {
@@ -799,10 +768,10 @@ export function useX7UniversalHook(): UseX7UniversalHookResult {
    * Uploads file containing lab research into VITE_GDRIVE_FOLDER_ID
    */
   const uploadToDrive = async (fileName: string, content: string): Promise<{ id: string; url: string }> => {
-    const token = localStorage.getItem(STORAGE_KEYS.TOKEN);
+    const token: string | null = null; // Separate connected-account adapter required.
     if (!token) {
       throw new Error(
-        'SaaS Hard Lock Exception: No active Google OAuth token. Connect your Google account first.'
+        'Google connected-account authorization is unavailable in this build.'
       );
     }
 
@@ -872,10 +841,10 @@ export function useX7UniversalHook(): UseX7UniversalHookResult {
    * Falls back to mock data lake results for demo continuity if search list is empty.
    */
   const scanGmail = async (query: string = ''): Promise<GmailEmailResult[]> => {
-    const token = localStorage.getItem(STORAGE_KEYS.TOKEN);
+    const token: string | null = null; // Separate connected-account adapter required.
     if (!token) {
       throw new Error(
-        'SaaS Hard Lock Exception: No active Google OAuth token. Connect your Google account first.'
+        'Google connected-account authorization is unavailable in this build.'
       );
     }
 
@@ -971,10 +940,10 @@ export function useX7UniversalHook(): UseX7UniversalHookResult {
    * Sends research summary email using user OAuth Token.
    */
   const sendGmailReport = async (to: string, subject: string, bodyText: string): Promise<void> => {
-    const token = localStorage.getItem(STORAGE_KEYS.TOKEN);
+    const token: string | null = null; // Separate connected-account adapter required.
     if (!token) {
       throw new Error(
-        'SaaS Hard Lock Exception: No active Google OAuth token. Connect your Google account first.'
+        'Google connected-account authorization is unavailable in this build.'
       );
     }
 
@@ -1030,10 +999,10 @@ export function useX7UniversalHook(): UseX7UniversalHookResult {
    * Google Drive API - List files in VITE_GDRIVE_FOLDER_ID
    */
   const listDriveFiles = async (): Promise<Array<{ id: string; name: string }>> => {
-    const token = localStorage.getItem(STORAGE_KEYS.TOKEN);
+    const token: string | null = null; // Separate connected-account adapter required.
     if (!token) {
       throw new Error(
-        'SaaS Hard Lock Exception: No active Google OAuth token. Connect your Google account first.'
+        'Google connected-account authorization is unavailable in this build.'
       );
     }
 
@@ -1093,10 +1062,10 @@ export function useX7UniversalHook(): UseX7UniversalHookResult {
       return generateMockRamanFileContent();
     }
 
-    const token = localStorage.getItem(STORAGE_KEYS.TOKEN);
+    const token: string | null = null; // Separate connected-account adapter required.
     if (!token) {
       throw new Error(
-        'SaaS Hard Lock Exception: No active Google OAuth token. Connect your Google account first.'
+        'Google connected-account authorization is unavailable in this build.'
       );
     }
 
@@ -1258,10 +1227,10 @@ export function useX7UniversalHook(): UseX7UniversalHookResult {
    * Utilizes projectId, location, and model parameters from environmental configuration.
    */
   const analyzeWithVertexAI = async (payload: any): Promise<any> => {
-    const token = localStorage.getItem(STORAGE_KEYS.TOKEN);
+    const token: string | null = null; // Separate connected-account adapter required.
     if (!token) {
       throw new Error(
-        'SaaS Hard Lock Exception: No active Google OAuth token. Connect your Google account first.'
+        'Google connected-account authorization is unavailable in this build.'
       );
     }
 
@@ -1443,7 +1412,8 @@ export function parseSpectrumFile(fileContent: string, technique: 'FTIR' | 'RAMA
 
 export function applyBaseline(
   data: Array<{ x: number; y: number }>,
-  method: 'Rubberband' | 'ALS' | 'Polynomial' | 'Rolling Ball'
+  method: 'Rubberband' | 'ALS' | 'Polynomial' | 'Rolling Ball',
+  options: { polynomialOrder?: number; iterations?: number } = {},
 ): Array<{ x: number; y: number }> {
   if (data.length === 0) return [];
   if ((method as string) === 'None') {
@@ -1468,9 +1438,10 @@ export function applyBaseline(
     }));
 
     let currentPoints = normPoints.map(p => ({ ...p }));
-    let coeffs = new Array(4).fill(0);
-    for (let iter = 0; iter < 10; iter++) {
-      coeffs = fitPolynomial(currentPoints, 3);
+    const degree = options.polynomialOrder ?? 3;
+    let coeffs = new Array(degree + 1).fill(0);
+    for (let iter = 0; iter < (options.iterations ?? 10); iter++) {
+      coeffs = fitPolynomial(currentPoints, degree);
       currentPoints = normPoints.map(p => {
         let polyVal = 0;
         for (let d = 0; d < coeffs.length; d++) {

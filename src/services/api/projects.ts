@@ -2,6 +2,7 @@ import { api, validateProjectResponse, validateProjectListResponse } from './cli
 import type { ProjectResponse, PaginatedProjectsResponse } from './types';
 
 export interface ProjectCreatePayload {
+  createKey?: string;
   title: string;
   description?: string;
 }

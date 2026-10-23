@@ -188,9 +188,21 @@ test('XPS Adapter preserves exact provenance and leaves missing fields undefined
     confidence: 'high',
     caveats: [],
     scientificSummary: 'Fe2O3 detected',
+    processingSteps: [],
+    parametersUsed: {},
+    processingAlgorithmVersion: 'xps-processing-v1',
   };
 
-  const nodes = adaptXpsEvidence(mockXps, 'ds-xps', 'Sample D');
+  const nodes = adaptXpsEvidence(mockXps, {
+    datasetId: 'ds-xps',
+    sampleName: 'Sample D',
+    requestedBackgroundMethod: 'Shirley',
+    effectiveBackgroundMethod: 'Shirley',
+    backgroundConverged: true,
+    backgroundIterations: 10,
+    backgroundStatus: 'CONVERGED',
+    fallbackReason: undefined,
+  });
   assert.equal(nodes.length, 1);
   const node = nodes[0];
   assert.equal(node.technique, 'XPS');

@@ -1,3 +1,14 @@
+import { AgentInvestigationOutput } from '../components/agent-demo/AgentInvestigationOutput';
+import { isAgentLinkedNotebookEntry } from '../data/agentInvestigationHandoffs';
+import { getCanonicalAgentInvestigation } from '../data/agentInvestigationRepository';
+import { AuthoredRecordDiscovery, AuthoredDraftSave, SavedAuthoredRecordView } from '../components/workspace/AuthoredRecordControls';
+import { cachedAuthoredRecord } from '../data/authoredRecordCache';
+import { resolveDemoWorkflowContext } from '../utils/demoWorkflowContext';
+import { WorkflowUnavailable } from '../components/workspace/WorkflowUnavailable';
+import { TechniqueRunNotebook } from '../components/workspace/TechniqueRunNotebook';
+import { LinkedInvestigationMap } from '../components/agent-demo/LinkedInvestigationMap';
+import type { InvestigationSelection } from '../components/agent-demo/investigationModel';
+import { getAnalysisSession } from '../data/analysisSessions';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowRight, BarChart3, ChevronDown, ChevronLeft, ChevronRight, Download, FileText, FlaskConical, MoreHorizontal, Plus, Printer, Save, Share2, Target, X, RotateCcw } from 'lucide-react';
@@ -6,6 +17,8 @@ import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { AIInsightPanel } from '../components/ui/AIInsightPanel';
 import { ExperimentModal } from '../components/workspace/ExperimentModal';
+import { ExperimentRecords, DemoExperimentRecords } from '../components/workspace/ExperimentRecords';
+import { experimentFeedback } from '../services/api/experiments';
 import { useAuth } from '../contexts/AuthContext';
 import { useXrdWorkflowRuntime } from '../context/XrdWorkflowRuntimeContext';
 import { useX7UniversalHook } from '../hooks/useX7UniversalHook';
@@ -43,24 +56,27 @@ import {
   type RegistryProject,
 } from '../data/demoProjectRegistry';
 import { DemoExportFormat, exportDemoArtifact } from '../utils/demoExport';
-import { reproduceAnalysis } from '../utils/reproduceAnalysis';
+import {
+  reproduceAnalysis,
+  isUploadedDatasetAvailable,
+  getCanonicalAvailabilityState,
+  type CanonicalAvailabilityState,
+} from '../utils/reproduceAnalysis';
 import { getRun, type AgentRun } from '../data/runModel';
 import { formatClaimStatus as formatSharedClaimStatus } from '../utils/claimBoundaryPresentation';
 import { EmptyStateCard } from '../components/ui/EmptyStateCard';
 import {
   NOTEBOOK_TEMPLATES,
   createNotebookEntryFromRefinement,
-  createProcessingResultFromXrdDemo,
   createReportSectionFromNotebookEntry,
+  getTechniqueRunNotebookEntryId,
   getLatestAgentDiscussionRefinement,
   getLatestNotebookEntry,
   getLatestProcessingResult,
   getNotebookEntry,
   normalizeNotebookTemplateMode,
   refineDiscussionFromProcessing,
-  saveAgentDiscussionRefinement,
   saveNotebookEntry,
-  saveProcessingResult,
   type NotebookTemplateMode,
 } from '../data/workflowPipeline';
 import {
@@ -86,7 +102,6 @@ import {
 } from '../data/experimentConditionLock';
 import { getProjectEvidenceSnapshot, type ProjectEvidenceSnapshot } from '../utils/evidenceSnapshot';
 import { createUploadedEvidenceRegistryProject } from '../utils/uploadedEvidenceProjectContext';
-import { ScientificConfidenceSummary } from '../components/ui/ScientificConfidenceSummary';
 import { ConnectedAccountStatus } from '../components/runtime/ConnectedAccountStatus';
 import { getRuntimeBadgeClass, getRuntimeBadgeLabel, requiresApproval } from '../runtime/difaryxRuntimeMode';
 import {
@@ -134,8 +149,14 @@ import { EvidenceVerificationTable } from '../components/notebook/EvidenceVerifi
 import { sanitizeExportContent } from '../utils/exportSanitizer';
 
 const NOTEBOOK_TEMPLATE_MODES: NotebookTemplateMode[] = ['research', 'rd', 'analytical'];
-const NOTEBOOK_TABS = ['Objective / Context', 'Evidence', 'Interpretation', 'Validation Gap', 'Decision'] as const;
+const NOTEBOOK_TABS = ['Overview', 'Objective / Context', 'Evidence', 'Interpretation', 'Validation Gap', 'Decision'] as const;
 type ActiveNotebookTab = typeof NOTEBOOK_TABS[number];
+
+export function resolveNotebookMicroFlow(microFlow?: string[] | null): string[] {
+  return microFlow?.length
+    ? microFlow
+    : ['Evidence', 'Interpretation', 'Validation boundary', 'Scientific record'];
+}
 
 function formatClaimStatus(status: string): string {
   return formatSharedClaimStatus(status);
@@ -585,7 +606,7 @@ function getSnapshotClaimBoundaryLines(snapshot: ProjectEvidenceSnapshot) {
   ];
 }
 
-function NotebookEmptyState({ email }: { email?: string }) {
+function NotebookEmptyState({ email, showExperiments=false }: { email?: string; showExperiments?:boolean }) {
   const { 
     gmailConnected, 
     scanGmail, 
@@ -761,12 +782,14 @@ function NotebookEmptyState({ email }: { email?: string }) {
 
   return (
     <DashboardLayout>
+      {showExperiments && <ExperimentRecords />}
       <div className="h-full overflow-y-auto bg-slate-50 p-6">
         <div className="mx-auto max-w-5xl">
           <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">Notebook Lab</p>
               <h1 className="mt-1 text-2xl font-bold tracking-tight text-text-main">User Notebook</h1>
+              <AuthoredRecordDiscovery kind="notebook"/>
               {email && <p className="mt-1 text-sm text-text-muted">Signed in as {email}</p>}
             </div>
 
@@ -998,6 +1021,47 @@ function UploadedNotebookContext({ routeContext }: { routeContext: EvidenceRoute
   const suffix = evidenceQuery ? `?${evidenceQuery}` : '';
   const technique = snapshot.primaryTechnique.toLowerCase();
   const workspacePath = `/workspace/${technique}?mode=quick${evidenceQuery ? `&${evidenceQuery}` : ''}`;
+  const effectiveUploadId = routeContext.uploadedRunId ?? dataset?.id ?? undefined;
+  const authoredPayload = {
+    id: `notebook-result-${dataset?.canonicalResult?.resultId ?? effectiveUploadId}`, projectId: dataset?.canonicalResult?.projectId,
+    title: `${dataset?.fileName ?? snapshot.sampleIdentity} evidence notebook`, technique: snapshot.primaryTechnique,
+    templateMode: 'research', templateLabel: 'Research', refinementId: '', processingResultId: dataset?.canonicalResult?.resultId,
+    createdAt: dataset?.canonicalResult?.createdAt, subtitle: 'Uploaded scientific evidence', sourceLabel: snapshot.sourceLabel,
+    stepperLabels: [], tabs: [], requiredSections: [], statusSummary: [], reportTemplate: 'manuscript',
+    sections: [
+      { heading: 'Uploaded evidence context', lines: [`Dataset: ${dataset?.fileName ?? snapshot.sampleIdentity}`, `Technique: ${snapshot.availableTechniques.join(', ')}`, `Source: ${snapshot.sourceLabel}`] },
+      { heading: 'Evidence Basis', lines: [snapshot.evidenceEntries[0]?.support ?? 'No interpretation evaluated'] },
+      { heading: 'Graph and detected reflections', lines: [
+        `Graph points: ${graphData.length}. ${Math.min(6, features.length)} shown of ${features.length} complete features.`,
+        ...features.slice(0, 6).map(feature => `${feature.label} / ${feature.position} / intensity ${feature.intensity}`),
+      ] },
+      { heading: 'Scientific source', lines: [`File: ${dataset?.fileName ?? snapshot.sampleIdentity}`, `Dataset: ${dataset?.id}`,
+        `Canonical result: ${dataset?.canonicalResult?.resultId ?? 'Not saved'}`, `Run: ${dataset?.canonicalResult?.runId}`,
+        `Source SHA-256: ${dataset?.canonicalResult?.sourceSha256}`, `Complete evidence: ${features.length}`] },
+      { heading: 'Validation Boundary', lines: snapshot.claimBoundary.requiresValidation },
+    ],
+  };
+  const [rawAvailability, setRawAvailability] = useState<CanonicalAvailabilityState>('LOADING');
+
+  useEffect(() => {
+    let active = true;
+    if (!effectiveUploadId) {
+      setRawAvailability('UNAVAILABLE');
+      return;
+    }
+    setRawAvailability('LOADING');
+    getCanonicalAvailabilityState(effectiveUploadId, 'user_uploaded')
+      .then((state) => {
+        if (active) setRawAvailability(state);
+      })
+      .catch(() => {
+        if (active) setRawAvailability('ERROR');
+      });
+    return () => {
+      active = false;
+    };
+  }, [effectiveUploadId]);
+
   const missingTitle = !dataset
     ? 'Uploaded evidence not found'
     : graphData.length === 0
@@ -1028,6 +1092,32 @@ function UploadedNotebookContext({ routeContext }: { routeContext: EvidenceRoute
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
             <Card className="rounded-lg bg-white p-5">
               <h2 className="text-lg font-bold text-text-main">Uploaded evidence summary</h2>
+              <AuthoredDraftSave kind="notebook" payload={authoredPayload} reference={dataset?.canonicalResult}/>
+              {rawAvailability === 'UNAVAILABLE' && (
+                <div className="mt-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <span className="inline-block w-2 h-2 rounded-full bg-amber-500"></span>
+                    Canonical Raw Source Missing / Deleted
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed">
+                    The underlying raw signal data for this upload (ID: {effectiveUploadId || 'unknown'}) is no longer present in local storage.
+                    Derived scientific reflections, observations, and validation boundaries remain preserved for historical auditability,
+                    but automated workflow reproduction is blocked.
+                  </p>
+                </div>
+              )}
+              {rawAvailability === 'ERROR' && (
+                <div className="mt-4 rounded-md border border-rose-300 bg-rose-50 p-3 text-sm text-rose-950">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <span className="inline-block w-2 h-2 rounded-full bg-rose-500"></span>
+                    Canonical Storage Verification Error
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed">
+                    Unable to verify canonical raw evidence availability due to a local storage error.
+                    Reproduction is blocked until storage access is restored.
+                  </p>
+                </div>
+              )}
               {missingTitle && (
                 <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
                   <p className="font-bold">{missingTitle}</p>
@@ -1063,7 +1153,7 @@ function UploadedNotebookContext({ routeContext }: { routeContext: EvidenceRoute
                 <section className="rounded-md border border-border bg-white p-3">
                   <h3 className="text-sm font-bold text-text-main">Graph and detected reflections</h3>
                   <p className="mt-2 text-sm leading-relaxed text-text-muted">
-                    Graph points: {graphData.length}. Detected features: {features.length}.
+                    Graph points: {graphData.length}. Detected features: {features.length}. {Math.min(6, features.length)} shown of {features.length}.
                   </p>
                   {features.length > 0 && (
                     <ul className="mt-2 space-y-1 text-sm text-text-muted">
@@ -1078,7 +1168,8 @@ function UploadedNotebookContext({ routeContext }: { routeContext: EvidenceRoute
                 <section className="rounded-md border border-border bg-white p-3">
                   <h3 className="text-sm font-bold text-text-main">Provenance</h3>
                   <p className="mt-2 text-sm leading-relaxed text-text-muted">
-                    File: {dataset?.fileName ?? routeContext.uploadedRunId ?? 'local upload'} / Session: {routeContext.sessionId ?? 'local'} / External writes disabled.
+                    File: {dataset?.fileName ?? routeContext.uploadedRunId ?? 'local upload'} / Session: {routeContext.sessionId ?? 'local'}.
+                    {dataset?.canonicalResult && ` Canonical result: ${dataset.canonicalResult.resultId}; run: ${dataset.canonicalResult.runId}; complete evidence: ${dataset.canonicalResult.featureCount}; project: ${dataset.canonicalResult.projectId}.`}
                   </p>
                 </section>
                 <section className="rounded-md border border-amber-200 bg-amber-50 p-3">
@@ -1095,6 +1186,45 @@ function UploadedNotebookContext({ routeContext }: { routeContext: EvidenceRoute
             <Card className="rounded-lg bg-white p-4">
               <h2 className="text-sm font-bold text-text-main">Next actions</h2>
               <div className="mt-3 grid gap-2">
+                <button
+                  type="button"
+                  disabled={rawAvailability !== 'AVAILABLE'}
+                  onClick={async () => {
+                    if (rawAvailability !== 'AVAILABLE') return;
+                    await reproduceAnalysis(
+                      routeContext.projectId ?? 'user-uploaded-workspace',
+                      {},
+                      technique as any,
+                      routeContext.sessionId ?? undefined,
+                      effectiveUploadId,
+                      'user_uploaded'
+                    );
+                  }}
+                  className={rawAvailability === 'AVAILABLE'
+                    ? "inline-flex h-9 items-center justify-center rounded-md border border-blue-200 bg-blue-50 px-3 text-xs font-bold text-blue-700 hover:bg-blue-100 transition-colors"
+                    : "inline-flex h-9 items-center justify-center rounded-md border border-slate-200 bg-slate-100 px-3 text-xs font-bold text-slate-400 cursor-not-allowed"}
+                  aria-label={
+                    rawAvailability === 'AVAILABLE'
+                      ? "Reproduce the analysis workflow using historical parameters"
+                      : rawAvailability === 'LOADING'
+                        ? "Checking canonical evidence availability…"
+                        : "Reproduction unavailable — canonical raw evidence is missing or deleted"
+                  }
+                  title={
+                    rawAvailability === 'AVAILABLE'
+                      ? "Reproduce the analysis workflow using historical parameters"
+                      : rawAvailability === 'LOADING'
+                        ? "Checking canonical evidence availability…"
+                        : "Reproduction unavailable: canonical raw evidence is missing or deleted."
+                  }
+                >
+                  <RotateCcw size={12} className={`mr-1.5 ${rawAvailability === 'AVAILABLE' ? '' : 'opacity-50'}`} />
+                  {rawAvailability === 'AVAILABLE'
+                    ? 'Reproduce Analysis'
+                    : rawAvailability === 'LOADING'
+                      ? 'Checking Availability…'
+                      : 'Reproduction Unavailable'}
+                </button>
                 <Link to={workspacePath} className="inline-flex h-9 items-center justify-center rounded-md bg-primary px-3 text-xs font-bold text-white hover:bg-primary/90">
                   Open Workspace
                 </Link>
@@ -1116,6 +1246,10 @@ function UploadedNotebookContext({ routeContext }: { routeContext: EvidenceRoute
 export default function NotebookLab() {
   const [searchParams] = useSearchParams();
   const { user } = useAuth();
+  const saved = import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server'
+    ? cachedAuthoredRecord(searchParams.get('authored') ?? searchParams.get('entry') ?? '', 'notebook') : null;
+  if (saved && !isAgentLinkedNotebookEntry(saved.payload as any)) return <DashboardLayout><SavedAuthoredRecordView record={saved}/></DashboardLayout>;
+  let linkedEntry = getNotebookEntry(searchParams.get('entry'));
   const requestedProjectId = searchParams.get('project');
   const routeContext = getEvidenceRouteContext({
     authUser: user,
@@ -1123,6 +1257,29 @@ export default function NotebookLab() {
     storedMode: getStoredWorkspaceMode(),
   });
   const effectiveWorkspaceMode = routeContext.effectiveWorkspaceMode;
+
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE !== 'server' && effectiveWorkspaceMode !== 'user' && !routeContext.isUploadedContext) {
+    const selection = resolveDemoWorkflowContext(searchParams);
+    if (selection.error) return <DashboardLayout><WorkflowUnavailable title="Scientific record unavailable" description={selection.error} projectId={requestedProjectId}/></DashboardLayout>;
+    if (isAgentLinkedNotebookEntry(selection.entry)) linkedEntry = selection.entry;
+    if (!requestedProjectId) return <DashboardLayout><WorkflowUnavailable title="Select a notebook project" description="Choose an existing project or source-linked notebook from History before opening its scientific context."/></DashboardLayout>;
+    if (selection.run && !searchParams.has('experiment')) return <DashboardLayout><TechniqueRunNotebook
+      key={`${selection.run.id}:${selection.entry?.id ?? ''}`} run={selection.run} entry={selection.entry}
+      session={searchParams.has('analysis') ? getAnalysisSession(searchParams.get('analysis')) : null}
+    /></DashboardLayout>;
+  }
+  if ((import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server' || effectiveWorkspaceMode !== 'user')
+    && isAgentLinkedNotebookEntry(linkedEntry) && (!requestedProjectId || linkedEntry.projectId === requestedProjectId)) return <DashboardLayout><AgentInvestigationOutput entry={linkedEntry} destination="Notebook" /></DashboardLayout>;
+
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE !== 'server' && effectiveWorkspaceMode !== 'user'
+    && requestedProjectId && searchParams.has('experiment') && !searchParams.has('entry')) {
+    return <DashboardLayout><DemoExperimentRecords projectId={requestedProjectId}/></DashboardLayout>;
+  }
+
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server' && effectiveWorkspaceMode === 'user'
+    && (!routeContext.isUploadedContext || searchParams.has('experiment')) && !searchParams.has('authored') && !searchParams.has('entry')) {
+    return <NotebookEmptyState email={user?.email} showExperiments />;
+  }
 
   if (routeContext.isUploadedContext) {
     return <UploadedNotebookContext routeContext={routeContext} />;
@@ -1144,9 +1301,31 @@ function NotebookLabContent({ routeContext }: { routeContext: EvidenceRouteConte
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const isUploadedContext = routeContext.isUploadedContext;
+  const requestedProjectParam = searchParams.get('project');
+  const isUnknownProject = Boolean(requestedProjectParam && !isKnownProjectId(requestedProjectParam));
   const project = isUploadedContext
     ? null
-    : (getProject(searchParams.get('project')) ?? getProject(null))!;
+    : (requestedProjectParam ? getProject(requestedProjectParam) : getProject(null));
+
+  if (isUnknownProject || (!isUploadedContext && !project)) {
+    return (
+      <DashboardLayout>
+        {!isUploadedContext && requestedProjectParam && <DemoExperimentRecords projectId={requestedProjectParam}/>}
+        <div className="flex-1 h-full flex flex-col items-center justify-center p-6 bg-background">
+          <div className="max-w-md w-full">
+            <EmptyStateCard
+              type="not_executed"
+              title="Project context unavailable"
+              className="[&_h4]:normal-case [&_h4]:tracking-normal [&_h4]:text-base [&_p]:text-sm [&_p]:max-w-none [&_p]:text-slate-700"
+              description="This project cannot be resolved in the current Demo context. Open its existing records from History; no analysis has been rerun."
+              actionText="Browse existing history"
+              onAction={() => navigate('/history?mode=demo')}
+            />
+          </div>
+        </div>
+      </DashboardLayout>
+    );
+  }
 
   // Get evidence snapshot first for uploaded context
   const initialEvidenceSnapshot = useMemo(() => getProjectEvidenceSnapshot(isUploadedContext ? null : project?.id, {
@@ -1181,11 +1360,12 @@ function NotebookLabContent({ routeContext }: { routeContext: EvidenceRouteConte
   const currentProject = registryProject._raw;
 
   const runId = searchParams.get('run');
+  const analysisId = searchParams.get('analysis');
   const entryId = searchParams.get('entry');
   const experimentId = searchParams.get('experiment');
   const agentRun = runId ? getRun(runId) : null;
   const [templateMode, setTemplateMode] = useState<NotebookTemplateMode>(
-    () => normalizeNotebookTemplateMode(searchParams.get('template')),
+    () => resolveDemoWorkflowContext(searchParams).entry?.templateMode ?? normalizeNotebookTemplateMode(searchParams.get('template')),
   );
   const [feedback, setFeedback] = useState('');
   const [approvalAction, setApprovalAction] = useState<ApprovalActionPreview | null>(null);
@@ -1198,6 +1378,9 @@ function NotebookLabContent({ routeContext }: { routeContext: EvidenceRouteConte
 
   // Bundle gating: only create bundle when appropriate (not for uploaded evidence)
   const evidenceBundle = useMemo(() => {
+    if (searchParams.get('run')) {
+      return null;
+    }
     if (isUploadedContext) {
       return null;
     }
@@ -1231,11 +1414,13 @@ function NotebookLabContent({ routeContext }: { routeContext: EvidenceRouteConte
     [evidenceBundle],
   );
   const [experimentModalOpen, setExperimentModalOpen] = useState(false);
+  const [editExperimentOpen, setEditExperimentOpen] = useState(false);
   const [isProjectRailCollapsed, setIsProjectRailCollapsed] = useState(false);
   const [expandedProjectIds, setExpandedProjectIds] = useState<string[]>(() => [searchParams.get('project') ?? 'cu-fe2o4-spinel']);
   const [selectedProjectId, setSelectedProjectId] = useState<string>(() => searchParams.get('project') ?? currentProject.id);
   const [selectedExperimentId, setSelectedExperimentId] = useState<string | null>(() => searchParams.get('experiment'));
-  const [activeNotebookTab, setActiveNotebookTab] = useState<ActiveNotebookTab>('Objective / Context');
+  const [activeNotebookTab, setActiveNotebookTab] = useState<ActiveNotebookTab>('Overview');
+  const [selectedInvestigationNode, setSelectedInvestigationNode] = useState<InvestigationSelection | null>(null);
   const [selectedEvidenceTechnique, setSelectedEvidenceTechnique] = useState<Technique>(() => evidenceSnapshot.primaryTechnique);
   const [isEvidenceDrawerOpen, setIsEvidenceDrawerOpen] = useState(false);
   const [localExperiments, setLocalExperiments] = useState<ReturnType<typeof getLocalExperiments>>([]);
@@ -1265,6 +1450,37 @@ function NotebookLabContent({ routeContext }: { routeContext: EvidenceRouteConte
   const [observationOpen, setObservationOpen] = useState(false);
   const [observationDraft, setObservationDraft] = useState('');
   const [attachRunOpen, setAttachRunOpen] = useState(false);
+  const [moreMenuTargetAvailability, setMoreMenuTargetAvailability] = useState<CanonicalAvailabilityState>(() => {
+    const targetUploadId = evidenceSnapshot.activeDataset?.id;
+    if (!targetUploadId) return 'AVAILABLE';
+    const isDemo = Boolean(getDataset(targetUploadId));
+    return isDemo ? 'AVAILABLE' : 'LOADING';
+  });
+
+  useEffect(() => {
+    let active = true;
+    const targetUploadId = evidenceSnapshot.activeDataset?.id;
+    if (!targetUploadId) {
+      setMoreMenuTargetAvailability('AVAILABLE');
+      return;
+    }
+    const isDemo = Boolean(getDataset(targetUploadId));
+    if (isDemo) {
+      setMoreMenuTargetAvailability('AVAILABLE');
+      return;
+    }
+    setMoreMenuTargetAvailability('LOADING');
+    getCanonicalAvailabilityState(targetUploadId, 'user_uploaded')
+      .then((state) => {
+        if (active) setMoreMenuTargetAvailability(state);
+      })
+      .catch(() => {
+        if (active) setMoreMenuTargetAvailability('ERROR');
+      });
+    return () => {
+      active = false;
+    };
+  }, [evidenceSnapshot.activeDataset?.id]);
 
   // Read workspace parameters for the current project
   const workspaceParameters = useMemo(
@@ -1282,7 +1498,16 @@ function NotebookLabContent({ routeContext }: { routeContext: EvidenceRouteConte
     }
   }, [currentProject.id, evidenceSnapshot.availableTechniques, evidenceSnapshot.primaryTechnique, selectedEvidenceTechnique]);
   const runResult = useMemo(() => loadAgentRunResult(currentProject.id), [currentProject.id]);
-  const workspaceRun = useMemo(() => getProcessingRun(runId), [runId]);
+  const workspaceRun = useMemo(() => {
+    const candidate = resolveDemoWorkflowContext(searchParams).run;
+    return candidate?.projectId === currentProject.id ? candidate : null;
+  }, [currentProject.id, runId, entryId, searchParams]);
+  const workspaceAnalysisSession = useMemo(() => {
+    const candidate = getAnalysisSession(analysisId ?? undefined);
+    return candidate && workspaceRun && candidate.projectId === currentProject.id && candidate.technique === workspaceRun.technique.toLowerCase()
+      ? candidate
+      : null;
+  }, [analysisId, currentProject.id, workspaceRun]);
   const workspaceDataset = useMemo(
     () => (workspaceRun ? getDataset(workspaceRun.datasetId) : null),
     [workspaceRun],
@@ -1293,8 +1518,8 @@ function NotebookLabContent({ routeContext }: { routeContext: EvidenceRouteConte
   );
   const selectedExperiment = useMemo(() => {
     const projectExperiments = localExperiments.filter((experiment) => experiment.projectId === currentProject.id);
+    if (experimentId) return projectExperiments.find(experiment=>experiment.id===experimentId) ?? null;
     return (
-      projectExperiments.find((experiment) => experiment.id === experimentId) ??
       [...projectExperiments].reverse().find((experiment) => experiment.conditionLock) ??
       null
     );
@@ -1304,7 +1529,9 @@ function NotebookLabContent({ routeContext }: { routeContext: EvidenceRouteConte
   const experimentConditionBoundaryNotes = getConditionBoundaryNotes(experimentConditionLock, currentProject.techniques);
   const experimentConditionStatus = getConditionLockStatusLabel(experimentConditionLock);
   const attachedRunRecord = useMemo(() => getProcessingRun(attachedRun), [attachedRun]);
-  const selectableExportTechniques = evidenceSnapshot.availableTechniques.length
+  const selectableExportTechniques = workspaceRun
+    ? [workspaceRun.technique]
+    : evidenceSnapshot.availableTechniques.length
     ? evidenceSnapshot.availableTechniques
     : [evidenceSnapshot.primaryTechnique];
   const selectedTechniqueForExport = selectableExportTechniques.includes(selectedEvidenceTechnique)
@@ -1312,41 +1539,81 @@ function NotebookLabContent({ routeContext }: { routeContext: EvidenceRouteConte
     : selectableExportTechniques[0] ?? evidenceSnapshot.primaryTechnique;
   const selectedEvidenceDataset = useMemo(
     () =>
+      (workspaceDataset?.technique === selectedTechniqueForExport ? workspaceDataset : null) ??
       getProjectDatasets(currentProject.id).find((dataset) => dataset.technique === selectedTechniqueForExport) ??
       (evidenceSnapshot.activeDataset?.technique === selectedTechniqueForExport ? evidenceSnapshot.activeDataset : null),
-    [currentProject.id, selectedTechniqueForExport, evidenceSnapshot.activeDataset],
+    [currentProject.id, selectedTechniqueForExport, evidenceSnapshot.activeDataset, workspaceDataset],
   );
   const hasUploadedEvidenceSnapshot = evidenceSnapshot.sourceMode === 'user_uploaded';
-  const hasMatchedNotebookData = hasUploadedEvidenceSnapshot
+  const hasMatchedNotebookData = workspaceRun ? true : hasUploadedEvidenceSnapshot
     ? evidenceSnapshot.evidenceEntries.length > 0
     : hasMatchedXrdDemoData(currentProject.id);
-  const projectNotebookContent = getProjectNotebookContent(currentProject.id);
   const notebookTemplate = NOTEBOOK_TEMPLATES[templateMode];
   const workflowProcessingResult = useMemo(
-    () => evidenceSnapshot.reportContext ?? getLatestProcessingResult(currentProject.id) ?? createProcessingResultFromXrdDemo(currentProject.id, workspaceParameters),
-    [currentProject.id, feedback, evidenceSnapshot.reportContext, workspaceParameters],
+    () => evidenceSnapshot.reportContext ?? getLatestProcessingResult(currentProject.id) ?? null,
+    [currentProject.id, feedback, evidenceSnapshot.reportContext],
   );
   const workflowRefinement = useMemo(
-    () =>
-      getLatestAgentDiscussionRefinement(currentProject.id, templateMode) ??
-      refineDiscussionFromProcessing(workflowProcessingResult, templateMode),
+    () => {
+      const latest = getLatestAgentDiscussionRefinement(currentProject.id, templateMode);
+      if (latest) return latest;
+      if (workflowProcessingResult) {
+        return refineDiscussionFromProcessing(workflowProcessingResult, templateMode);
+      }
+      return null;
+    },
     [currentProject.id, templateMode, workflowProcessingResult, feedback],
   );
+  const notebookMicroFlow = resolveNotebookMicroFlow(workflowRefinement?.microFlow);
   const workflowNotebookEntry = useMemo(() => {
-    const entryFromRoute = getNotebookEntry(entryId);
-    if (entryFromRoute?.templateMode === templateMode) return entryFromRoute;
-    return (
-      (evidenceSnapshot.notebookContext?.templateMode === templateMode ? evidenceSnapshot.notebookContext : null) ??
-      getLatestNotebookEntry(currentProject.id, templateMode) ??
-      createNotebookEntryFromRefinement(workflowRefinement, templateMode)
-    );
-  }, [entryId, currentProject.id, templateMode, workflowRefinement, feedback, evidenceSnapshot.notebookContext]);
+    const entryFromRoute = resolveDemoWorkflowContext(searchParams).entry;
+    if (
+      entryFromRoute?.projectId === currentProject.id &&
+      (!workspaceRun || entryFromRoute.processingResultId === workspaceRun.id)
+    ) return entryFromRoute;
+    if (workspaceRun) {
+      const canonicalEntry = getNotebookEntry(getTechniqueRunNotebookEntryId(workspaceRun.id));
+      return canonicalEntry?.projectId === currentProject.id && canonicalEntry.processingResultId === workspaceRun.id
+        ? canonicalEntry
+        : null;
+    }
+    const fromContext = evidenceSnapshot.notebookContext?.templateMode === templateMode ? evidenceSnapshot.notebookContext : null;
+    if (fromContext) return fromContext;
+    const latestSaved = getLatestNotebookEntry(currentProject.id, templateMode);
+    if (latestSaved) return latestSaved;
+    if (workflowRefinement) {
+      return createNotebookEntryFromRefinement(workflowRefinement, templateMode);
+    }
+    return null;
+  }, [entryId, currentProject.id, templateMode, workflowRefinement, feedback, evidenceSnapshot.notebookContext, workspaceRun]);
+  const workspaceValidationLines = workflowNotebookEntry?.sections.find((section) => section.heading === 'Validation Notes')?.lines ?? [];
+  const projectNotebookContent = workspaceRun ? {
+    experimentTitle: workflowNotebookEntry?.title ?? 'Saved processing record',
+    summary: `${workspaceRun.technique}: ${workspaceRun.detectedFeatures.length} recorded features.`,
+    discussion: workflowNotebookEntry?.sections.find(section => section.heading === 'Interpretation')?.lines.join(' ') ?? 'No interpretation recorded.',
+    reportPreview: workflowNotebookEntry?.sections.map(section => `${section.heading}: ${section.lines.join(' ')}`).join('\n') ?? 'No notebook entry linked.',
+    keyEvidence: workspaceRun.evidence.map(item => item.support).join(' '),
+    supportingData: workspaceRun.evidence.map(item => ({ technique: workspaceRun.technique, evidence: item.support,
+      strength: 'Recorded, not validated', dataset: workspaceRun.datasetId, caveat: item.limitations ?? 'Scientific validation not established.' })),
+    validationNotes: workspaceValidationLines.length ? workspaceValidationLines : ['Scientific validation not established.'],
+    runLog: [['Processing run', workspaceRun.id], ['Dataset', workspaceRun.datasetId],
+      ['Processing time', workspaceRun.timestamp], ['Algorithm', workspaceRun.processingAlgorithmVersion ?? 'Not recorded'],
+      ...workspaceRun.log.map(line => ['Recorded log', line])],
+    phaseLabel: workspaceRun.matchResult?.phase ?? 'No phase assignment recorded',
+    peakDetection: `${workspaceRun.detectedFeatures.length} ${workspaceRun.technique} features recorded in this run.`,
+  } : getProjectNotebookContent(currentProject.id);
+  const linkedAgentRecord = useMemo(
+    () => isAgentLinkedNotebookEntry(workflowNotebookEntry)
+      ? getCanonicalAgentInvestigation(workflowNotebookEntry.agentInvestigationId)
+      : null,
+    [workflowNotebookEntry],
+  );
   const workflowReportSection = useMemo(
-    () => createReportSectionFromNotebookEntry(workflowNotebookEntry),
+    () => (workflowNotebookEntry ? createReportSectionFromNotebookEntry(workflowNotebookEntry) : null),
     [workflowNotebookEntry],
   );
   const notebookTemplateDetails = NOTEBOOK_TEMPLATE_DETAILS[templateMode];
-  const displayNotebookStatus = hasMatchedNotebookData
+  const displayNotebookStatus = workspaceRun ? 'Saved locally; scientific validation not established' : hasMatchedNotebookData
     ? (evidenceBundle?.missingRequiredTechniques ?? []).length > 0 || (evidenceBundle?.validationGaps ?? []).length > 0
       ? 'Validation-limited'
       : getSnapshotStatusLabel(evidenceSnapshot, claimStatusLabel(registryProject.claimStatus))
@@ -1362,8 +1629,8 @@ function NotebookLabContent({ routeContext }: { routeContext: EvidenceRouteConte
     ? getGoogleConnectedShellState()
     : getDefaultConnectedAccountState();
   const canExportNotebook = hasMatchedNotebookData && registryProject.reportReadiness >= 80;
-  const primaryNotebookSection = workflowNotebookEntry.sections[0];
-  const supportingNotebookSections = workflowNotebookEntry.sections.slice(1);
+  const primaryNotebookSection = workflowNotebookEntry?.sections[0];
+  const supportingNotebookSections = workflowNotebookEntry?.sections.slice(1) ?? [];
   const notebook = useMemo(() => {
     // If we have an agent run, use that data
     if (agentRun) {
@@ -1390,14 +1657,14 @@ function NotebookLabContent({ routeContext }: { routeContext: EvidenceRouteConte
     const base = generateNotebookSections(currentProject, runResult);
     if (!workspaceRun) return base;
 
-    const claimStatus = workspaceRun.matchResult?.claimStatus ?? currentProject.claimStatus;
+    const claimStatus = workspaceRun.matchResult?.claimStatus ?? 'inconclusive';
 
     return {
       ...base,
       summary: `${workspaceRun.technique} workspace run generated from ${workspaceDataset?.fileName ?? 'selected dataset'} with ${workspaceRun.detectedFeatures.length} detected features and traceable processing parameters.`,
       decision: workspaceRun.matchResult?.phase ?? `${workspaceRun.technique} evidence saved for ${currentProject.name}`,
       claimStatus,
-      validationState: currentProject.validationState,
+      validationState: 'Scientific validation not established',
       evidence: workspaceRun.evidence.map((item) => item.claim),
       warnings: workspaceRun.matchResult?.missingPeaks.length
         ? [`Missing or weak references: ${workspaceRun.matchResult.missingPeaks.join(', ')}.`]
@@ -1413,10 +1680,12 @@ function NotebookLabContent({ routeContext }: { routeContext: EvidenceRouteConte
       peakDetection: `${workspaceRun.detectedFeatures.length} ${workspaceRun.technique === 'XRD' ? 'peaks' : 'features'} detected in the workspace run.`,
       phaseInterpretation: workspaceRun.matchResult
         ? `${workspaceRun.matchResult.phase}. ${workspaceRun.matchResult.caveat}`
-        : base.phaseInterpretation,
+        : 'No interpretation was recorded for this run.',
     };
   }, [project, runResult, workspaceDataset, workspaceRun]);
-  const keyEvidenceItems = hasMatchedNotebookData
+  const keyEvidenceItems = workspaceRun
+    ? workspaceRun.evidence.map((item) => `${item.technique}: ${item.support}${item.limitations ? ` (${item.limitations})` : ''}`).slice(0, 5)
+    : hasMatchedNotebookData
     ? evidenceSnapshot.evidenceEntries.map((entry) =>
         `${entry.technique}: ${entry.support}${entry.limitations ? ` (${entry.limitations})` : ''}`,
       ).slice(0, 5)
@@ -1425,9 +1694,40 @@ function NotebookLabContent({ routeContext }: { routeContext: EvidenceRouteConte
         'Evidence has not been generated for this project in the deterministic XRD demo workflow.',
         'Load a compatible dataset before saving notebook interpretation.',
       ];
-  const technicalTrace = hasMatchedNotebookData
+  const technicalTrace = workspaceRun ? workspaceRun.log : hasMatchedNotebookData
     ? registryProject.agentWorkflow.trace.map((event) => event.label)
-    : ['No matched processing result', 'Requires compatible dataset', 'Evidence not generated'];
+    : [];
+  const interpretationGroups = workspaceRun ? (workflowNotebookEntry?.sections ?? []).filter(section =>
+    ['Interpretation', 'Validation Notes'].includes(section.heading)).map(section => ({ heading: section.heading, lines: section.lines })) : [
+    {
+      heading: 'Supported interpretation',
+      lines: evidenceSnapshot.claimBoundary.supported.length > 0
+        ? evidenceSnapshot.claimBoundary.supported
+        : hasMatchedNotebookData ? [notebook.summary] : [],
+    },
+    {
+      heading: 'Cross-technique interpretation',
+      lines: projectNotebookContent.supportingData.map((item) => `${item.technique}: ${item.evidence}`),
+    },
+    {
+      heading: 'Contextual evidence',
+      lines: evidenceSnapshot.claimBoundary.contextual ?? [],
+    },
+    {
+      heading: 'Validation required',
+      lines: [
+        ...evidenceSnapshot.claimBoundary.requiresValidation,
+        ...evidenceSnapshot.claimBoundary.notSupportedYet,
+      ],
+    },
+    {
+      heading: 'Open actions',
+      lines: [
+        ...evidenceSnapshot.validationGaps.map((gap) => gap.suggestedResolution),
+        ...evidenceSnapshot.pendingTechniques.map((technique) => `Add ${technique} evidence before validation closure.`),
+      ],
+    },
+  ].filter((group) => group.lines.length > 0);
 
   const toggleProjectExpansion = (projectId: string) => {
     setExpandedProjectIds((current) =>
@@ -1496,20 +1796,18 @@ function NotebookLabContent({ routeContext }: { routeContext: EvidenceRouteConte
         'Processing complete - evidence saved',
       ];
     }
-    return [
-      'No active processing run detected for this notebook entry.',
-      'Load a dataset and run the agent to populate the processing log.',
-    ];
+    return [];
   }, [agentRun, workspaceRun, workspaceDataset]);
 
-  const confidenceLabel = claimStatusLabel(registryProject.claimStatus);
+  const confidenceLabel = workspaceRun ? 'Scientific validation not established' : claimStatusLabel(registryProject.claimStatus);
   const uploadedRouteSearch = isUploadedContext ? buildEvidenceRouteSearch(routeContext) : '';
   const withDemoMode = (path: string) => path.includes('?') ? `${path}&mode=demo` : `${path}?mode=demo`;
   const snapshotDiscussionLine = hasUploadedEvidenceSnapshot
     ? `${getSnapshotEvidenceLine(evidenceSnapshot)} ${getSnapshotClaimBoundaryLines(evidenceSnapshot)[0] ?? 'Uploaded evidence remains validation-limited.'}`
     : projectNotebookContent.discussion;
 
-  const evidenceTraceItems = [
+  const evidenceTraceItems = workspaceRun ? [{ technique: workspaceRun.technique, role: 'Recorded source',
+    status: 'saved locally', confidence: 'Scientific validation not established' }] : [
     ...evidenceSnapshot.availableTechniques.map((technique) => {
       const item = currentProject.techniqueMetadata.find((metadata) => metadata.key === technique);
       const entry = evidenceSnapshot.evidenceEntries.find((candidate) => candidate.technique === technique);
@@ -1827,18 +2125,19 @@ ${approvalLedgerMarkdown}
   };
 
   const addObservation = () => {
-    const text = observationDraft.trim() || `${currentProject.name} evidence reviewed in notebook.`;
+    const text = observationDraft.trim();
+    if (!text) { showFeedback('Enter an observation before adding it.'); return; }
     const nextObservation = `Added observation ${observations.length + 1}: ${text}`;
     setObservations((current) => [nextObservation, ...current]);
     setObservationDraft('');
     setObservationOpen(false);
-    showFeedback('Added observation saved');
+    showFeedback('Observation added to this open draft only. It is not saved after reload.');
   };
 
   const attachRunToNotebook = (run: ProcessingRun) => {
     setAttachedRun(run.id);
     setAttachRunOpen(false);
-    showFeedback(`${run.technique} data attached`);
+    showFeedback(`${run.technique} run selected for this open view only. No notebook attachment was saved.`);
   };
 
   const saveWorkflowNotebookEntry = () => {
@@ -1857,23 +2156,17 @@ ${approvalLedgerMarkdown}
       return;
     }
 
-    saveProcessingResult(workflowProcessingResult);
-    const refinement = refineDiscussionFromProcessing(workflowProcessingResult, templateMode);
-    saveAgentDiscussionRefinement(refinement);
-    const entry = createNotebookEntryFromRefinement(refinement, templateMode);
-    saveNotebookEntry(entry);
-    logLocalNotebookAction('notebook_commit', 'Notebook commit', 'Notebook scientific memory preview', 'low');
-    showFeedback(`${NOTEBOOK_TEMPLATES[templateMode].label} entry saved`);
+    try {
+      // Save only the displayed entry. Source runs/results and scientific validation are unchanged.
+      saveNotebookEntry(workflowNotebookEntry);
+      showFeedback('Notebook entry saved on this browser. Scientific validation is unchanged.');
+    } catch {
+      showFeedback('Notebook entry could not be saved. Check browser storage and retry.');
+    }
   };
 
   const handleReportHandoffClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (!requiresApproval(runtimeContext)) {
-      logLocalNotebookAction(
-        'report_generation',
-        'Report handoff',
-        'Evidence-to-report builder local preview',
-        'medium',
-      );
       return;
     }
     event.preventDefault();
@@ -1896,6 +2189,28 @@ ${approvalLedgerMarkdown}
       showFeedback('Summary ready to copy');
     }
   };
+
+  if (!workflowNotebookEntry) {
+    return (
+      <DashboardLayout>
+        {!isUploadedContext && <DemoExperimentRecords projectId={currentProject.id}/>}
+        <div className="flex-1 h-full flex flex-col items-center justify-center p-6 bg-background">
+          <div className="max-w-md w-full">
+            <EmptyStateCard
+              type="not_executed"
+              className="[&_h4]:normal-case [&_h4]:tracking-normal [&_h4]:text-base [&_p]:text-sm [&_p]:max-w-none [&_p]:text-slate-700"
+              title="No linked notebook entry"
+              description={workspaceRun
+                ? `Processing run ${workspaceRun.id} is saved locally, but no matching notebook entry is linked. Saving processing output does not create a notebook entry. This view cannot author that handoff.`
+                : 'No saved notebook entry or supported notebook context is linked to this project. History may contain saved processing runs; those records are separate from notebook entries. No new analysis is required to check existing history.'}
+              actionText="Browse existing history"
+              onAction={() => navigate(`/history?mode=demo&project=${encodeURIComponent(currentProject.id)}`)}
+            />
+          </div>
+        </div>
+      </DashboardLayout>
+    );
+  }
 
   return (
     <DashboardLayout>
@@ -2180,8 +2495,7 @@ ${approvalLedgerMarkdown}
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="text-sm font-bold text-text-main">Notebook Lab / {evidenceSnapshot.projectName}</span>
                     <span className={`h-6 px-2 flex items-center rounded text-[10px] font-semibold ${hasMatchedNotebookData ? claimStatusColorClass(registryProject.claimStatus) : 'bg-amber-50 border border-amber-200 text-amber-700'}`}>{displayNotebookStatus}</span>
-                    <span className="h-6 px-2 flex items-center rounded bg-blue-50 border border-blue-200 text-[10px] font-semibold text-blue-700">{registryProject.reportReadiness}% ready</span>
-                    <span className="h-6 px-2 flex items-center rounded bg-cyan-50 border border-cyan-200 text-[10px] font-semibold text-cyan-700">{evidenceSnapshot.availableTechniques.join(', ') || 'Pending'}</span>
+                    <span className="h-6 px-2 flex items-center rounded bg-cyan-50 border border-cyan-200 text-[10px] font-semibold text-cyan-700">{workspaceRun?.technique ?? (evidenceSnapshot.availableTechniques.join(', ') || 'Pending')}</span>
                     {/* Phase X6C: Runtime validation badge from workspace context */}
                     {runtimeIsValidated && runtimeEvidence && (
                       <span className="h-6 px-2 flex items-center rounded bg-emerald-50 border border-emerald-600 text-[10px] font-semibold text-emerald-700">
@@ -2198,7 +2512,7 @@ ${approvalLedgerMarkdown}
                     <Link
                       to={isUploadedContext && uploadedRouteSearch
                         ? `/report?${uploadedRouteSearch}&template=xrd-summary`
-                        : `/reports?project=${currentProject.id}&mode=demo&template=${templateMode}&entry=${workflowNotebookEntry.id}`}
+                        : `/reports?project=${currentProject.id}&mode=demo&template=${templateMode}&entry=${workflowNotebookEntry.id}${workspaceRun ? `&dataset=${encodeURIComponent(workspaceRun.datasetId)}&run=${encodeURIComponent(workspaceRun.id)}${workspaceAnalysisSession ? `&analysis=${encodeURIComponent(workspaceAnalysisSession.analysisId)}` : ''}` : ''}`}
                       onClick={handleReportHandoffClick}
                       className="inline-flex h-7 items-center rounded-md border border-primary/30 bg-primary/5 px-2 text-xs font-semibold text-primary hover:bg-primary/10 transition-colors"
                     >
@@ -2208,25 +2522,55 @@ ${approvalLedgerMarkdown}
                       <Button variant="outline" size="sm" className="h-7 gap-1.5 px-2 text-xs" onClick={() => setMoreMenuOpen((open) => !open)}><MoreHorizontal size={12} /> More</Button>
                       {moreMenuOpen && (
                         <div className="absolute right-0 top-9 z-20 w-56 rounded-lg border border-border bg-white p-2 shadow-xl">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              reproduceAnalysis(
-                                currentProject.id,
-                                workflowNotebookEntry.workspaceParameters || {},
-                                selectedEvidenceTechnique.toLowerCase() as any,
-                                undefined,
-                                evidenceSnapshot.activeDataset?.id
-                              );
-                              setMoreMenuOpen(false);
-                            }}
-                            className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs font-bold text-blue-700 bg-blue-50/50 hover:bg-blue-50 border-b border-border/50 mb-1 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
-                            aria-label="Reproduce the analysis workflow using historical parameters"
-                            title="Reproduce the analysis workflow using historical parameters"
-                          >
-                            <RotateCcw size={12} className="text-blue-700" />
-                            Reproduce Analysis
-                          </button>
+                          {(() => {
+                            const targetUploadId = evidenceSnapshot.activeDataset?.id;
+                            const isUpload = targetUploadId ? !getDataset(targetUploadId) : false;
+                            const isAvailable = isUpload ? moreMenuTargetAvailability === 'AVAILABLE' : true;
+                            const isLoading = isUpload && moreMenuTargetAvailability === 'LOADING';
+
+                            return (
+                              <button
+                                type="button"
+                                disabled={!isAvailable}
+                                onClick={async () => {
+                                  if (!isAvailable) return;
+                                  await reproduceAnalysis(
+                                    currentProject.id,
+                                    workflowNotebookEntry.workspaceParameters || {},
+                                    selectedEvidenceTechnique.toLowerCase() as any,
+                                    undefined,
+                                    targetUploadId,
+                                    isUpload ? 'user_uploaded' : undefined
+                                  );
+                                  setMoreMenuOpen(false);
+                                }}
+                                className={isAvailable
+                                  ? "flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs font-bold text-blue-700 bg-blue-50/50 hover:bg-blue-50 border-b border-border/50 mb-1 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+                                  : "flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs font-bold text-slate-400 bg-slate-100 border-b border-border/50 mb-1 cursor-not-allowed opacity-60"}
+                                aria-label={
+                                  isAvailable
+                                    ? "Reproduce the analysis workflow using historical parameters"
+                                    : isLoading
+                                      ? "Checking canonical evidence availability…"
+                                      : "Reproduction unavailable — canonical raw evidence is missing or deleted"
+                                }
+                                title={
+                                  isAvailable
+                                    ? "Reproduce the analysis workflow using historical parameters"
+                                    : isLoading
+                                      ? "Checking canonical evidence availability…"
+                                      : "Reproduction unavailable: canonical raw evidence is missing or deleted."
+                                }
+                              >
+                                <RotateCcw size={12} className={isAvailable ? "text-blue-700" : "text-slate-400"} />
+                                {isAvailable
+                                  ? "Reproduce Analysis"
+                                  : isLoading
+                                    ? "Checking Availability…"
+                                    : "Reproduction Unavailable"}
+                              </button>
+                            );
+                          })()}
                           <button
                             type="button"
                             onClick={() => { setIsEvidenceDrawerOpen(true); setMoreMenuOpen(false); }}
@@ -2419,7 +2763,7 @@ ${approvalLedgerMarkdown}
             <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/30 p-4">
               <div className="w-full max-w-2xl rounded-xl border border-border bg-white p-5 shadow-2xl">
                 <h2 className="text-base font-bold text-text-main">Attach Data</h2>
-                <p className="mt-1 text-sm text-text-muted">Select saved processing data to link into this notebook.</p>
+                <p className="mt-1 text-sm text-text-muted">Select a saved run for this open view. This action does not save a notebook attachment.</p>
                 <div className="mt-4 max-h-72 space-y-2 overflow-y-auto">
                   {availableRuns.length === 0 && (
                     <EmptyStateCard 
@@ -2470,16 +2814,59 @@ ${approvalLedgerMarkdown}
               return null;
             })()}
 
-            {/* Scientific Confidence Summary Component */}
-            <ScientificConfidenceSummary
-              claimStatus={registryProject?.claimStatus || 'partial'}
-              readinessPercent={registryProject?.reportReadiness || 30}
-              validationGaps={evidenceSnapshot.validationGaps}
-              availableTechniques={evidenceSnapshot.availableTechniques}
-              pendingTechniques={evidenceSnapshot.pendingTechniques}
-              className="mb-3"
-              projectId={registryProject?.id}
-            />
+            {activeNotebookTab === 'Overview' && (
+              <div className="space-y-3" data-testid="notebook-overview">
+                <div className="grid gap-3 lg:grid-cols-[1.2fr_0.8fr]">
+                  <section className="border-l-2 border-primary bg-surface px-4 py-3">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">Active scientific record</div>
+                    <h2 className="mt-1 text-base font-semibold text-text-main">{workflowNotebookEntry?.title ?? evidenceSnapshot.projectName}</h2>
+                    <p className="mt-1 text-xs leading-relaxed text-text-muted">{currentProject.objective || 'No research objective has been recorded for this work item.'}</p>
+                    <div className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+                      <div><div className="text-text-dim">Sample</div><div className="mt-1 font-medium text-text-main">{workspaceDataset?.sampleName ?? evidenceSnapshot.sampleIdentity ?? 'Not recorded'}</div></div>
+                      <div><div className="text-text-dim">Techniques</div><div className="mt-1 font-medium text-text-main">{evidenceSnapshot.availableTechniques.join(', ') || 'None linked'}</div></div>
+                      <div><div className="text-text-dim">Evidence</div><div className="mt-1 font-medium text-text-main">{evidenceSnapshot.evidenceEntries.length} record{evidenceSnapshot.evidenceEntries.length === 1 ? '' : 's'}</div></div>
+                      <div><div className="text-text-dim">Validation gaps</div><div className="mt-1 font-medium text-text-main">{evidenceSnapshot.validationGaps.length}</div></div>
+                    </div>
+                  </section>
+                  <section className="border border-border bg-surface px-4 py-3">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">Workflow handoff</div>
+                    <div className="mt-2 space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-3"><span className="text-text-muted">Notebook memory</span><span className="font-medium text-text-main">{workflowNotebookEntry ? 'Available' : 'Not committed'}</span></div>
+                      <div className="flex items-center justify-between gap-3"><span className="text-text-muted">Report projection</span><span className="font-medium text-text-main">{workflowReportSection ? 'Available' : 'Waiting for notebook record'}</span></div>
+                      <div className="flex items-center justify-between gap-3"><span className="text-text-muted">Source</span><span className="font-medium text-text-main">{evidenceSnapshot.sourceLabel || 'Existing project context'}</span></div>
+                    </div>
+                    {workflowNotebookEntry && (
+                      <Link
+                        to={isUploadedContext && uploadedRouteSearch ? `/report?${uploadedRouteSearch}&template=xrd-summary` : `/reports?project=${currentProject.id}&mode=demo&template=${templateMode}&entry=${workflowNotebookEntry.id}${workspaceRun ? `&dataset=${encodeURIComponent(workspaceRun.datasetId)}&run=${encodeURIComponent(workspaceRun.id)}${workspaceAnalysisSession ? `&analysis=${encodeURIComponent(workspaceAnalysisSession.analysisId)}` : ''}` : ''}`}
+                        onClick={handleReportHandoffClick}
+                        className="mt-3 inline-flex items-center text-xs font-semibold text-primary hover:underline"
+                      >
+                        Open structured Report <ArrowRight size={12} className="ml-1" />
+                      </Link>
+                    )}
+                  </section>
+                </div>
+                <section className="border border-border bg-surface px-4 py-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div><div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">Evidence and interpretation</div><p className="mt-1 text-xs text-text-muted">Only recorded outputs are shown here. Open the detailed tabs to continue the working analysis.</p></div>
+                    <span className="text-xs font-medium text-text-main">{displayNotebookStatus}</span>
+                  </div>
+                  <div className="mt-3 grid gap-2 md:grid-cols-3">
+                    <div className="border border-border/70 px-3 py-2"><div className="text-[10px] uppercase tracking-wider text-text-dim">Assignment</div><p className="mt-1 text-xs text-text-main">{evidenceSnapshot.supportedAssignment || 'No supported assignment recorded.'}</p></div>
+                    <div className="border border-border/70 px-3 py-2"><div className="text-[10px] uppercase tracking-wider text-text-dim">Interpretation</div><p className="mt-1 text-xs text-text-main">{workflowNotebookEntry?.sections.find((section) => section.heading === 'Interpretation')?.lines[0] || 'No interpretation recorded.'}</p></div>
+                    <div className="border border-border/70 px-3 py-2"><div className="text-[10px] uppercase tracking-wider text-text-dim">Validation boundary</div><p className="mt-1 text-xs text-text-main">{evidenceSnapshot.validationGaps[0]?.description || 'No validation gap recorded.'}</p></div>
+                  </div>
+                </section>
+                {linkedAgentRecord ? (
+                  <section className="border border-primary/20 bg-primary/[0.03] px-4 py-3">
+                    <div className="flex items-start justify-between gap-3"><div><div className="text-[10px] font-semibold uppercase tracking-wider text-primary">Linked Agent output</div><p className="mt-1 text-xs text-text-muted">Investigation {linkedAgentRecord.investigationId} · source attribution preserved</p></div><span className="text-[10px] font-semibold text-primary">{linkedAgentRecord.authority}</span></div>
+                    <div className="mt-3 border-t border-primary/10 pt-3"><LinkedInvestigationMap session={linkedAgentRecord.binding.session} selection={selectedInvestigationNode} onSelect={setSelectedInvestigationNode} /></div>
+                  </section>
+                ) : (
+                  <section className="border border-dashed border-border px-4 py-3"><div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">Linked Agent output</div><p className="mt-1 text-xs text-text-muted">No Agent investigation is linked to this notebook context.</p></section>
+                )}
+              </div>
+            )}
 
             {activeNotebookTab === 'Objective / Context' && (() => {
               const lockedContext = getLockedContext(currentProject.id);
@@ -2505,27 +2892,29 @@ ${approvalLedgerMarkdown}
                 {/* Compact Primary Summary */}
                 <div className="rounded-md border border-border bg-surface px-3 py-2.5 space-y-2">
                   <div>
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">Research Objective</div>
-                    <div className="mt-1 text-sm leading-snug text-text-main">{currentProject.objective}</div>
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">{workspaceRun ? 'Scientific Record' : 'Research Objective'}</div>
+                    <div className="mt-1 text-sm leading-snug text-text-main">{workspaceRun ? workflowNotebookEntry.title : currentProject.objective}</div>
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">Sample Identity</div>
-                      <div className="mt-1 text-sm text-text-main">{lockedContext?.sampleIdentity ?? evidenceSnapshot.sampleIdentity}</div>
+                      <div className="mt-1 text-sm text-text-main">{workspaceDataset?.sampleName ?? lockedContext?.sampleIdentity ?? evidenceSnapshot.sampleIdentity}</div>
                     </div>
                     <div>
                       <div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">Active Dataset</div>
-                      <div className="mt-1 text-sm text-text-main">{evidenceSnapshot.activeDataset?.fileName ?? evidenceSnapshot.evidenceEntries?.[0]?.datasetLabel ?? 'Pending evidence source'}</div>
+                      <div className="mt-1 text-sm text-text-main">{workspaceAnalysisSession?.fileName ?? workspaceDataset?.fileName ?? evidenceSnapshot.activeDataset?.fileName ?? evidenceSnapshot.evidenceEntries?.[0]?.datasetLabel ?? 'Pending evidence source'}</div>
                     </div>
                   </div>
                   <div>
                     <div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">Validation Status</div>
-                    <div className="mt-1 text-sm text-text-main">{claimStatusLabel(registryProject.claimStatus)}</div>
+                    <div className="mt-1 text-sm text-text-main">{workspaceRun ? `${workspaceRun.technique} processing saved locally; scientific validation not established` : claimStatusLabel(registryProject.claimStatus)}</div>
                   </div>
                   <div>
                     <div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">Claim Boundary</div>
                     <div className="mt-1 text-sm text-text-main">
-                      {evidenceSnapshot.validationGaps.length > 0
+                      {workspaceRun
+                        ? (workspaceValidationLines.join(' ') || `Interpretation remains limited to the recorded ${workspaceRun.technique} evidence.`)
+                        : evidenceSnapshot.validationGaps.length > 0
                         ? `${evidenceSnapshot.validationGaps.length} validation gap${evidenceSnapshot.validationGaps.length > 1 ? 's' : ''} identified`
                         : 'Evidence-supported assignment within validation boundaries'}
                     </div>
@@ -2733,7 +3122,7 @@ ${approvalLedgerMarkdown}
                       <Link
                         to={isUploadedContext && uploadedRouteSearch
                           ? `/report?${uploadedRouteSearch}&template=xrd-summary`
-                          : `/reports?project=${currentProject.id}&mode=demo&template=${templateMode}&entry=${workflowNotebookEntry.id}`}
+                          : `/reports?project=${currentProject.id}&mode=demo&template=${templateMode}&entry=${workflowNotebookEntry.id}${workspaceRun ? `&dataset=${encodeURIComponent(workspaceRun.datasetId)}&run=${encodeURIComponent(workspaceRun.id)}${workspaceAnalysisSession ? `&analysis=${encodeURIComponent(workspaceAnalysisSession.analysisId)}` : ''}` : ''}`}
                         onClick={handleReportHandoffClick}
                         className="inline-flex h-7 items-center rounded-md border border-primary/30 bg-primary/5 px-2 text-xs font-semibold text-primary hover:bg-primary/10 transition-colors"
                       >
@@ -3000,96 +3389,38 @@ ${approvalLedgerMarkdown}
             )}
 
             {activeNotebookTab === 'Interpretation' && (
-              <div className="space-y-2">
-                <div className="rounded-md border border-border bg-surface px-3 py-2">
+              <div className="space-y-4">
+                <section className="border-b border-border pb-3">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <div>
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">Phase Identification: </span>
-                      <span className="text-sm font-semibold text-text-main">{hasMatchedNotebookData ? evidenceSnapshot.supportedAssignment : `No phase assignment for ${evidenceSnapshot.projectName} until matched data is linked.`}</span>
+                      <div className="text-xs font-semibold text-text-muted">Phase identification</div>
+                      <div className="mt-1 text-base font-semibold text-text-main">{hasMatchedNotebookData ? evidenceSnapshot.supportedAssignment : `No phase assignment for ${evidenceSnapshot.projectName} until matched data is linked.`}</div>
                     </div>
-                    <span className="text-[11px] text-text-muted">Confidence: {confidenceLabel}</span>
+                    <span className="text-xs text-text-muted">{notebookTemplateDetails.primaryLabel}</span>
                   </div>
-                </div>
-                <div className="rounded-md border border-primary/20 bg-surface px-3 py-2">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-primary mb-1">Reasoning Summary - {notebookTemplateDetails.primaryLabel}</div>
-                  <p className="text-sm leading-snug text-text-main">
-                    {hasMatchedNotebookData ? snapshotDiscussionLine : 'No matched processing result is linked to this notebook entry.'}
-                  </p>
-                  <div className="mt-1.5 rounded border border-primary/20 bg-primary/5 px-2 py-1">
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-primary">Discussion readiness: </span>
-                    <span className="text-xs font-semibold text-text-main">{displayNotebookStatus}: {hasMatchedNotebookData ? notebookTemplateDetails.output : 'Load compatible data before notebook interpretation.'}</span>
-                  </div>
-                </div>
-                {hasMatchedNotebookData && projectNotebookContent.supportingData.length > 0 && (
-                  <div className="rounded-md border border-border bg-surface px-3 py-2">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim mb-1">Cross-Technique Consistency</div>
-                    <div className="space-y-1">
-                      {projectNotebookContent.supportingData.map((item) => (
-                        <div key={item.technique} className="flex items-start gap-2 rounded border border-border bg-background px-2 py-1 text-xs">
-                          <span className="font-bold text-text-main w-14 shrink-0">{item.technique}</span>
-                          <span className="text-text-muted flex-1">{item.evidence}</span>
-                          <span className={`shrink-0 font-semibold ${item.strength === 'Review' ? 'text-amber-600' : item.strength === 'Ready' ? 'text-primary' : 'text-cyan'}`}>{item.strength}</span>
-                        </div>
-                      ))}
+                  <p className="mt-2 max-w-3xl text-sm leading-relaxed text-text-main">{hasMatchedNotebookData ? snapshotDiscussionLine : 'No matched processing result is linked to this notebook entry.'}</p>
+                </section>
+                {interpretationGroups.map((group) => (
+                  <section key={group.heading} className="border-b border-border pb-3 last:border-0">
+                    <h3 className="text-sm font-semibold text-text-main">{group.heading}</h3>
+                    <div className="mt-1.5 space-y-1.5 text-sm leading-relaxed text-text-muted">
+                      {group.lines.map((line) => <p key={line}>{line}</p>)}
                     </div>
-                  </div>
-                )}
-                {hasMatchedNotebookData && (
-                  <div className="rounded-md border border-amber-500/20 bg-surface px-3 py-2">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-700 mb-1">Caveats</div>
-                    <div className="space-y-0.5">
-                      {evidenceSnapshot.evidenceEntries.map((item) => (
-                        <p key={`caveat-${item.id}`} className="text-xs leading-snug text-text-muted">- <span className="font-semibold text-text-main">{item.technique}:</span> {item.limitations ?? 'Evidence included in validation boundary.'}</p>
-                      ))}
-                      {evidenceSnapshot.pendingTechniques.map((technique) => (
-                        <p key={`pending-caveat-${technique}`} className="text-xs leading-snug text-text-muted">- <span className="font-semibold text-text-main">{technique}:</span> Pending validation evidence.</p>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {hasMatchedNotebookData && (() => {
-                  const claimSection = workflowNotebookEntry.sections.find((s) => s.heading === 'Claim Boundary');
-                  return claimSection ? (
-                    <div className="rounded-md border border-border bg-surface px-3 py-2">
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim mb-1">Claim Boundary</div>
-                      {claimSection.lines.map((line) => <p key={line} className="text-sm leading-snug text-text-main">{line}</p>)}
-                    </div>
-                  ) : null;
-                })()}
-                {hasMatchedNotebookData && supportingNotebookSections.filter(s => s.heading !== 'Claim Boundary').length > 0 && (
-                  <div className="rounded-md border border-border bg-surface px-3 py-2">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim mb-1">Additional Sections</div>
-                    <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
-                      {supportingNotebookSections.filter(s => s.heading !== 'Claim Boundary').map((section) => (
-                        <div key={section.heading} className="rounded border border-border bg-background px-2.5 py-1.5">
-                          <div className="text-xs font-bold text-text-main mb-0.5">{section.heading}</div>
-                          {section.lines.map((line) => <p key={line} className="text-xs leading-snug text-text-muted">{line}</p>)}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                <div className="rounded-md border border-border bg-surface px-3 py-2">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim mb-1">Reasoning micro-flow</div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-text-muted">
-                    {workflowRefinement.microFlow.map((step, index) => (
-                      <React.Fragment key={step}>
-                        <span className="rounded-full border border-border bg-background px-2 py-0.5">{step}</span>
-                        {index < workflowRefinement.microFlow.length - 1 && <ArrowRight size={11} className="text-primary" />}
-                      </React.Fragment>
-                    ))}
-                  </div>
-                </div>
+                  </section>
+                ))}
+                {interpretationGroups.length === 0 && <p className="text-sm text-text-muted">No interpretation has been recorded for this notebook context.</p>}
                 {observations.length > 0 && (
-                  <div className="rounded-md border border-border bg-surface px-3 py-2">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim mb-1">Observations</div>
-                    <div className="space-y-1">
-                      {observations.map((obs) => (
-                        <div key={obs} className="rounded border border-border bg-background px-2 py-1 text-xs text-text-main">{obs}</div>
-                      ))}
-                    </div>
-                  </div>
+                  <section className="border-b border-border pb-3">
+                    <h3 className="text-sm font-semibold text-text-main">Recorded observations</h3>
+                    <div className="mt-1.5 space-y-1 text-sm leading-relaxed text-text-muted">{observations.map((observation) => <p key={observation}>{observation}</p>)}</div>
+                  </section>
                 )}
+                <details className="border-t border-border pt-3">
+                  <summary className="cursor-pointer text-xs font-semibold text-text-muted">Reasoning micro-flow</summary>
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
+                    {notebookMicroFlow.map((step, index) => <React.Fragment key={step}><span>{step}</span>{index < notebookMicroFlow.length - 1 && <ArrowRight size={11} className="text-primary" />}</React.Fragment>)}
+                  </div>
+                </details>
               </div>
             )}
 
@@ -3204,8 +3535,8 @@ ${approvalLedgerMarkdown}
                   </div>
                 </div>
                 <div className="rounded-md border border-border bg-surface px-3 py-2">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">Confidence Rationale</div>
-                  <p className="mt-0.5 text-sm text-text-main">Claim status: <span className="font-semibold">{confidenceLabel}</span></p>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">Decision Rationale</div>
+                  <p className="mt-0.5 text-sm text-text-main">Evidence status: <span className="font-semibold">{hasMatchedNotebookData ? 'Recorded' : 'Not recorded'}</span></p>
                   <p className="text-xs leading-snug text-text-muted">
                     {hasMatchedNotebookData
                       ? `Rationale based on ${evidenceSnapshot.availableTechniques.length} available technique evidence source${evidenceSnapshot.availableTechniques.length === 1 ? '' : 's'}, ${evidenceSnapshot.pendingTechniques.length} pending technique${evidenceSnapshot.pendingTechniques.length === 1 ? '' : 's'}, and ${evidenceSnapshot.validationGaps.length} open validation gap${evidenceSnapshot.validationGaps.length === 1 ? '' : 's'}.`
@@ -3219,7 +3550,7 @@ ${approvalLedgerMarkdown}
                       <div key={decision.id} className="rounded-md border border-border bg-surface px-2.5 py-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <div className="text-sm font-bold text-text-main">{decision.label}</div>
-                          <span className="text-xs font-semibold text-primary">{decision.urgency}</span>
+                          <span className="text-xs font-semibold text-primary">Priority: {decision.urgency[0].toUpperCase() + decision.urgency.slice(1)}</span>
                         </div>
                         <p className="mt-0.5 text-sm leading-snug text-text-muted">{decision.description}</p>
                         {decision.linkedTechnique && <p className="mt-0.5 text-[11px] text-text-dim">Linked technique: {decision.linkedTechnique}</p>}
@@ -3437,10 +3768,10 @@ ${approvalLedgerMarkdown}
                       <div className="mt-1 text-sm font-semibold text-text-main">{notebookTemplateDetails.primaryLabel}</div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-text-muted">
-                      {workflowRefinement.microFlow.map((step, index) => (
+                      {notebookMicroFlow.map((step, index) => (
                         <React.Fragment key={step}>
                           <span className="rounded-full border border-border bg-surface px-2.5 py-1">{step}</span>
-                          {index < workflowRefinement.microFlow.length - 1 && <ArrowRight size={13} className="text-primary" />}
+                          {index < notebookMicroFlow.length - 1 && <ArrowRight size={13} className="text-primary" />}
                         </React.Fragment>
                       ))}
                     </div>
@@ -3497,10 +3828,10 @@ ${approvalLedgerMarkdown}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-text-muted">
-                    {workflowRefinement.microFlow.map((step, index) => (
+                    {notebookMicroFlow.map((step, index) => (
                       <React.Fragment key={step}>
                         <span className="rounded-full border border-border bg-background px-2.5 py-1">{step}</span>
-                        {index < workflowRefinement.microFlow.length - 1 && <ArrowRight size={13} className="text-primary" />}
+                        {index < notebookMicroFlow.length - 1 && <ArrowRight size={13} className="text-primary" />}
                       </React.Fragment>
                     ))}
                   </div>
@@ -3558,9 +3889,9 @@ ${approvalLedgerMarkdown}
                     title="Navigate to the report page for this project."
                     className="gap-2"
                     onClick={() => {
-                      const entryId = workflowNotebookEntry?.id ? `&entry=${workflowNotebookEntry.id}` : '';
+                      const entryId = workflowNotebookEntry?.id ? `&entry=${encodeURIComponent(workflowNotebookEntry.id)}` : '';
                       const templateParam = templateMode ? `&template=${templateMode}` : '';
-                      navigate(`/reports?project=${currentProject.id}&mode=demo${templateParam}${entryId}`);
+                      navigate(`/reports?project=${currentProject.id}&mode=demo${templateParam}${entryId}${workspaceRun ? `&dataset=${encodeURIComponent(workspaceRun.datasetId)}&run=${encodeURIComponent(workspaceRun.id)}` : ''}`);
                     }}
                   >
                     <Download size={14} /> Export Report Section
@@ -3890,14 +4221,21 @@ ${approvalLedgerMarkdown}
 
             <section className="space-y-3">
               <h3 className="text-sm font-semibold uppercase tracking-wider text-text-muted border-b border-border pb-2">
-                <span className="flex items-center gap-2"><FlaskConical size={14} /> Technical Trace</span>
+                <span className="flex items-center gap-2"><FlaskConical size={14} /> Processing Trace</span>
               </h3>
-              <p className="text-xs text-text-muted mb-2">Internal processing steps retained for reproducibility.</p>
-              <div className="bg-surface p-4 rounded-md border border-border text-sm font-mono text-text-dim space-y-2">
-                {technicalTrace.map((step, i) => (
-                  <p key={step}>{i + 1}. {sanitizeTraceStep(step)}</p>
-                ))}
-              </div>
+              {technicalTrace.length > 0 ? (
+                <details className="rounded-md border border-border bg-surface" open>
+                  <summary className="cursor-pointer px-3 py-2 text-xs font-semibold text-text-main">Internal processing steps retained for reproducibility</summary>
+                  <div className="border-t border-border px-3 py-3 text-sm font-mono text-text-dim space-y-2">
+                    {technicalTrace.map((step, i) => <p key={step}>{i + 1}. {sanitizeTraceStep(step)}</p>)}
+                  </div>
+                </details>
+              ) : (
+                <div className="flex items-center justify-between gap-3 border-b border-border py-2 text-sm">
+                  <span className="text-text-muted">No active processing run</span>
+                  <span className="text-xs text-text-dim">Trace will appear after compatible evidence is processed.</span>
+                </div>
+              )}
             </section>
 
             <section className="space-y-3">
@@ -3915,7 +4253,7 @@ ${approvalLedgerMarkdown}
                   <div className="text-xs text-text-muted mb-1">Peak Positions</div>
                   <div className="text-sm font-mono text-text-main">
                     {hasMatchedNotebookData
-                      ? (workspaceRun?.detectedFeatures ?? currentProject.xrdPeaks).map((peak) => `${peak.position.toFixed(1)} ${workspaceRun && workspaceRun.technique !== 'XRD' ? '' : 'deg'}`).join(', ')
+                      ? (workspaceRun?.detectedFeatures ?? currentProject.xrdPeaks).map((peak) => `${peak.position} ${workspaceRun?.technique === 'XPS' ? 'eV' : workspaceRun && workspaceRun.technique !== 'XRD' ? 'cm⁻¹' : '° 2θ'}`).join(', ')
                       : 'No matched dataset'}
                   </div>
                 </div>
@@ -3962,7 +4300,9 @@ ${approvalLedgerMarkdown}
             </section>
 
             <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Link to={withDemoMode(workspaceRun ? getWorkspaceRoute(currentProject, workspaceRun.technique, workspaceRun.datasetId) : getWorkspaceRoute(currentProject))} className="rounded-md border border-border bg-surface p-3 text-sm font-semibold text-text-main hover:border-primary/40 transition-colors">
+              <Link to={workspaceRun
+                ? `${withDemoMode(getWorkspaceRoute(currentProject, workspaceRun.technique, workspaceRun.datasetId))}&run=${encodeURIComponent(workspaceRun.id)}${workspaceAnalysisSession ? `&analysis=${encodeURIComponent(workspaceAnalysisSession.analysisId)}` : ''}&entry=${encodeURIComponent(workflowNotebookEntry.id)}`
+                : withDemoMode(getWorkspaceRoute(currentProject))} className="rounded-md border border-border bg-surface p-3 text-sm font-semibold text-text-main hover:border-primary/40 transition-colors">
                 {workspaceRun ? `Open ${workspaceRun.technique} Analysis` : 'Open Workspace'} <ArrowRight size={14} className="inline ml-1" />
               </Link>
               <Link
@@ -4009,11 +4349,17 @@ ${approvalLedgerMarkdown}
         open={experimentModalOpen}
         defaultProjectId={currentProject.id}
         onClose={() => setExperimentModalOpen(false)}
-        onCreated={() => {
+        onCreated={(outcome) => {
           setLocalExperiments(getLocalExperiments());
-          showFeedback('Experiment, dataset, and condition record added');
+          showFeedback(experimentFeedback(outcome));
         }}
       />
+      {selectedExperiment && <>
+        <Button variant="outline" onClick={()=>setEditExperimentOpen(true)}>Edit saved Experiment conditions</Button>
+        <ExperimentModal open={editExperimentOpen} defaultProjectId={currentProject.id} initialExperiment={selectedExperiment}
+          onClose={()=>setEditExperimentOpen(false)} onCreated={()=>{throw new Error('Editing must not create an Experiment');}}
+          onUpdated={()=>{setLocalExperiments(getLocalExperiments());showFeedback('Existing Demo Experiment updated locally; scientific validation has not run.');}} />
+      </>}
       <ApprovalActionDialog
         action={approvalAction}
         onClose={() => setApprovalAction(null)}

@@ -43,6 +43,9 @@ export interface FtirDataset {
   signal: {
     wavenumber: number[];       // cm⁻¹ (high to low for FTIR convention)
     absorbance: number[];       // Absorbance units
+    // Explicit alternative input contract. Absorbance must be empty when present.
+    percentTransmittance?: number[]; // %T, never inferred from numerical values
+    representationEvidence?: string;
   };
   baseline: number[];           // Background absorbance
   bands: FtirDetectedBand[];

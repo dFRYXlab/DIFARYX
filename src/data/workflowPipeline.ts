@@ -1,10 +1,15 @@
+import { getRecordStorage } from '../utils/recordNamespace';
+import { cachedAuthoredRecord, cachedAuthoredRecords } from './authoredRecordCache';
+import { saveProjectAuthoredRecord } from '../services/api/authoredRecords';
 import {
   DEFAULT_PROJECT_ID,
   getProject,
   type DemoProject,
   type DemoPeak,
   type Technique,
+  type ProcessingRun,
 } from './demoProjects';
+import type { AnalysisSession } from './analysisSessions';
 import { canonicalDemoScenario } from './demo';
 import {
   getConditionBoundaryNotes,
@@ -79,6 +84,7 @@ export interface AgentDiscussionRefinement {
 }
 
 export interface NotebookEntry {
+  canonicalResult?: import('./canonicalScientificCache').CanonicalResultReference;
   id: string;
   projectId: string;
   templateMode: NotebookTemplateMode;
@@ -96,6 +102,7 @@ export interface NotebookEntry {
   sections: Array<{ heading: string; lines: string[] }>;
   reportTemplate: ReportTemplate;
   workspaceParameters?: Record<string, Record<string, string | number | boolean | string[]>>;
+  processingAlgorithmVersion?: string;
   xrdBackendEvidenceSummary?: {
     label: string;
     detectedPeakCount: number;
@@ -140,6 +147,84 @@ export interface ReportSection {
   lines: string[];
   sourceLabel: string;
   workspaceParameters?: Record<string, Record<string, string | number | boolean | string[]>>;
+}
+
+/**
+ * Creates an unsaved authoring draft from an existing technique ProcessingRun.
+ * Calling this helper never persists or validates a scientific record.
+ */
+export function getTechniqueRunNotebookEntryId(runId: string): string {
+  return `notebook-run-${runId}`;
+}
+
+export function createNotebookEntryFromTechniqueRun(
+  processingRun: ProcessingRun,
+  analysisSession: AnalysisSession | null,
+  sampleName: string,
+  authoring: { sourceFile?: string; authoredAt?: string } = {},
+): NotebookEntry {
+  const template = NOTEBOOK_TEMPLATES.analytical;
+  const fileName = authoring.sourceFile ?? analysisSession?.fileName ?? processingRun.datasetId;
+  const evidenceLines = processingRun.evidence.flatMap((item) => [
+    `${item.claim}: ${item.support}`,
+    ...(item.limitations ? [`Limitation: ${item.limitations}`] : []),
+  ]);
+  const interpretationLines = processingRun.matchResult
+    ? [`${processingRun.matchResult.phase}. ${processingRun.matchResult.caveat}`]
+    : [`${processingRun.technique} processing produced ${processingRun.detectedFeatures.length} recorded feature${processingRun.detectedFeatures.length === 1 ? '' : 's'}.`];
+  const validationLines = Array.from(new Set([
+    ...processingRun.evidence.map((item) => item.limitations).filter(Boolean),
+  ].filter(Boolean)));
+
+  return {
+    id: getTechniqueRunNotebookEntryId(processingRun.id),
+    projectId: processingRun.projectId,
+    templateMode: 'analytical',
+    templateLabel: template.label,
+    refinementId: `processing-run-${processingRun.id}`,
+    processingResultId: processingRun.id,
+    createdAt: authoring.authoredAt ?? new Date().toISOString(),
+    title: `${processingRun.technique} Analysis: ${fileName}`,
+    subtitle: `${sampleName} · ${processingRun.technique} scientific record`,
+    sourceLabel: `Source: ${processingRun.technique} ProcessingRun ${processingRun.id} / AnalysisSession ${analysisSession?.analysisId ?? 'Not available'}`,
+    stepperLabels: template.stepperLabels,
+    tabs: template.tabs,
+    requiredSections: template.requiredSections,
+    statusSummary: [
+      { label: 'Technique', value: processingRun.technique },
+      { label: 'Dataset', value: processingRun.datasetId },
+      { label: 'Processing run', value: processingRun.id },
+      { label: 'Analysis session', value: analysisSession?.analysisId ?? 'Not available' },
+    ],
+    sections: [
+      {
+        heading: 'Scientific Record',
+        lines: [
+          `Technique: ${processingRun.technique}`,
+          `Dataset: ${processingRun.datasetId}`,
+          `Source file: ${fileName}`,
+          `Processing run: ${processingRun.id}`,
+          `Analysis session: ${analysisSession?.analysisId ?? 'Not available'}`,
+          `Processing timestamp: ${processingRun.timestamp}`,
+        ],
+      },
+      { heading: 'Evidence', lines: evidenceLines.length > 0 ? evidenceLines : ['No evidence objects were recorded for this run.'] },
+      { heading: 'Interpretation', lines: interpretationLines },
+      { heading: 'Researcher observations (unvalidated)', lines: [] },
+      {
+        heading: 'Validation Notes',
+        lines: validationLines.length > 0 ? validationLines : ['Interpretation remains limited to the recorded technique evidence.'],
+      },
+      {
+        heading: 'Processing Parameters',
+        lines: Object.entries(processingRun.parameters).map(([key, value]) => `${key}: ${String(value)}`),
+      },
+    ],
+    reportTemplate: template.reportTemplate,
+    ...(processingRun.processingAlgorithmVersion
+      ? { processingAlgorithmVersion: processingRun.processingAlgorithmVersion }
+      : {}),
+  };
 }
 
 const PROCESSING_RESULTS_KEY = 'difaryx-workflow-processing-results';
@@ -677,29 +762,48 @@ export function saveAgentDiscussionRefinement(refinement: AgentDiscussionRefinem
 
 export function getNotebookEntry(id?: string | null): NotebookEntry | null {
   if (!id) return null;
-  return readWorkflowList<NotebookEntry>(NOTEBOOK_ENTRIES_KEY).find((item) => item.id === id) ?? null;
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server') return cachedAuthoredRecord(id, 'notebook')?.payload as NotebookEntry ?? null;
+  const entries = readWorkflowList<NotebookEntry>(NOTEBOOK_ENTRIES_KEY);
+  return Array.isArray(entries) ? entries.find((item) => item?.id === id) ?? null : null;
 }
 
 export function getLatestNotebookEntry(
   projectId = DEFAULT_PROJECT_ID,
   templateMode?: NotebookTemplateMode,
 ): NotebookEntry | null {
-  const entries = readWorkflowList<NotebookEntry>(NOTEBOOK_ENTRIES_KEY).filter(
-    (item) => item.projectId === projectId && (!templateMode || item.templateMode === templateMode),
+  const records = (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server'
+    ? cachedAuthoredRecords('notebook').sort((a,b) => a.updatedAt.localeCompare(b.updatedAt)).map(record => record.payload as NotebookEntry)
+    : readWorkflowList<NotebookEntry>(NOTEBOOK_ENTRIES_KEY));
+  const entries = (Array.isArray(records) ? records : []).filter(
+    (item) => item?.projectId === projectId && (!templateMode || item.templateMode === templateMode),
   );
   return entries.length > 0 ? entries[entries.length - 1] : null;
 }
 
 export function saveNotebookEntry(entry: NotebookEntry): NotebookEntry {
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server') throw new Error('Use the project server save; local Notebook drafts are not customer authority');
+  if (typeof window === 'undefined' || !window.localStorage) throw new Error('Browser notebook storage is unavailable');
+  const raw = getRecordStorage().getItem(NOTEBOOK_ENTRIES_KEY);
+  if (raw !== null && !Array.isArray(JSON.parse(raw))) throw new Error('Notebook catalog is invalid; existing records were not replaced');
   upsertWorkflowItem(NOTEBOOK_ENTRIES_KEY, entry);
+  if (JSON.stringify(getNotebookEntry(entry.id)) !== JSON.stringify(entry)) throw new Error('Browser notebook storage did not acknowledge the save');
   return entry;
+}
+
+export async function saveNotebookEntryDurably(entry: NotebookEntry): Promise<NotebookEntry> {
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE !== 'server') return saveNotebookEntry(entry);
+  if (!entry.canonicalResult) throw new Error('Notebook requires a saved canonical project result');
+  const linked = (entry as NotebookEntry & { agentInvestigationId?: string }).agentInvestigationId;
+  const saved = await saveProjectAuthoredRecord({ kind: 'notebook', clientRecordId: entry.id, projectId: entry.projectId,
+    title: entry.title, payload: entry, refs: [entry.canonicalResult], linkedClientRecordId: linked });
+  return saved.payload as NotebookEntry;
 }
 
 function readWorkflowList<T>(key: string): T[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
 
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = getRecordStorage().getItem(key);
     return raw ? (JSON.parse(raw) as T[]) : [];
   } catch {
     return [];
@@ -709,5 +813,5 @@ function readWorkflowList<T>(key: string): T[] {
 function upsertWorkflowItem<T extends { id: string }>(key: string, item: T) {
   if (typeof window === 'undefined' || !window.localStorage) return;
   const items = readWorkflowList<T>(key);
-  window.localStorage.setItem(key, JSON.stringify([...items.filter((current) => current.id !== item.id), item]));
+  getRecordStorage().setItem(key, JSON.stringify([...items.filter((current) => current.id !== item.id), item]));
 }

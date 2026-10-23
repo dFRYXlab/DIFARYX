@@ -1,11 +1,12 @@
 import logging
 from typing import Optional
 from uuid import UUID
-from fastapi import Request, Depends, status
+from fastapi import Request, Response, Depends, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from api.db.settings import settings
 from api.db.bootstrap_identity import BootstrapIdentityRepository
 from api.auth.models import VerifiedExternalIdentity, UserMapping, AuthenticatedUserContext
+from api.auth.session_manager import EphemeralSession
 from api.auth.verifier import AuthTokenVerifier, get_token_verifier as verifier_factory
 from api.errors import (
     DIFARYXException,
@@ -34,18 +35,20 @@ def get_token_verifier() -> AuthTokenVerifier:
 
 
 async def get_verified_identity(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
     verifier: AuthTokenVerifier = Depends(get_token_verifier)
 ) -> VerifiedExternalIdentity:
     """Extracts and verifies Bearer token claims, returning a VerifiedExternalIdentity."""
     if not credentials or not credentials.credentials:
-        raise AuthenticationRequiredException("Bearer authentication token is missing")
+        from api.auth.web_session import cookie_identity
+        return await cookie_identity(request)
 
     try:
         return await verifier.verify(credentials.credentials)
     except Exception as e:
-        logger.warning(f"Failed token verification in dependency: {e}")
-        raise AuthenticationRequiredException(f"Token verification failed: {e}")
+        logger.warning("Token verification failed")
+        raise AuthenticationRequiredException("Token verification failed") from None
 
 
 async def get_user_context(
@@ -55,10 +58,11 @@ async def get_user_context(
     try:
         mappings_raw = await BootstrapIdentityRepository.resolve(
             provider_name=identity.provider,
-            provider_subject=identity.subject
+            provider_subject=identity.subject,
+            issuer=identity.issuer,
         )
     except Exception as e:
-        logger.error(f"Error querying bootstrap resolver: {e}")
+        logger.error("Database identity resolution failed")
         raise DIFARYXException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             error_code="INTERNAL_SERVER_ERROR",
@@ -66,7 +70,7 @@ async def get_user_context(
         )
 
     if not mappings_raw:
-        logger.info(f"Unmapped identity: provider='{identity.provider}', subject='{identity.subject}'. Rejecting.")
+        logger.info("Unmapped external identity rejected")
         raise DIFARYXException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             error_code="ACCOUNT_NOT_PROVISIONED",
@@ -88,6 +92,7 @@ async def get_user_context(
 
     return AuthenticatedUserContext(
         provider=identity.provider,
+        issuer=identity.issuer,
         subject=identity.subject,
         email=first_row["email"],
         display_name=first_row["user_display_name"],
@@ -126,3 +131,54 @@ async def get_active_organization(
     context.active_role = target_mapping.role
 
     return context
+
+
+async def get_live_session(
+    request: Request,
+    response: Response = None,
+) -> EphemeralSession:
+    """
+    Dependency to resolve or create an isolated anonymous live demo session.
+    Reads HttpOnly cookie 'difaryx_live_session' or 'X-Session-ID' header.
+    Sets the HttpOnly session cookie on the response if newly generated.
+    """
+    from api.auth.session_manager import (
+        session_registry,
+        SESSION_COOKIE_NAME,
+        SESSION_TTL_SECONDS,
+    )
+
+    incoming_id = request.cookies.get(SESSION_COOKIE_NAME) or request.headers.get("X-Session-ID")
+    session, is_new = session_registry.get_or_create_session(incoming_id)
+
+    # Attach to request state
+    request.state.session = session
+
+    if response is not None and (is_new or incoming_id != session.session_id):
+        response.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=session.session_id,
+            max_age=SESSION_TTL_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=request.url.scheme == "https",
+        )
+        response.headers["X-Session-ID"] = session.session_id
+
+    return session
+
+
+async def check_session_upload_quota(
+    request: Request,
+    session: EphemeralSession = Depends(get_live_session),
+) -> EphemeralSession:
+    """Dependency verifying that the anonymous session has not exceeded upload quota (max 5)."""
+    from api.auth.session_manager import session_registry, MAX_UPLOADS_PER_SESSION
+
+    if not session_registry.can_upload(session.session_id):
+        raise DIFARYXException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            error_code="SESSION_UPLOAD_QUOTA_EXCEEDED",
+            message=f"Anonymous session upload limit of {MAX_UPLOADS_PER_SESSION} files reached. Please refresh or create a new session.",
+        )
+    return session

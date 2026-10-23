@@ -36,6 +36,7 @@ import {
   type Technique as UploadedTechnique,
   type UploadedSignalRun,
 } from '../data/uploadedSignalRuns';
+import { emptyScientificProject } from '../data/canonicalScientificCache';
 import {
   getTechniqueProcessingSupport,
   getUploadedEvidenceValidationText,
@@ -187,7 +188,7 @@ function getUploadedSnapshotIdentity(
   options: ProjectEvidenceSnapshotOptions | undefined,
   sampleIdentity: string,
 ) {
-  const attachedToProject = options?.projectIdExplicit === true;
+  const attachedToProject = options?.projectIdExplicit === true || import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server';
   return {
     attachedToProject,
     projectId: attachedToProject ? project.id : 'user-uploaded-workspace',
@@ -223,7 +224,7 @@ function isGoogleConnectedSnapshotRequested(options?: ProjectEvidenceSnapshotOpt
 }
 
 function makeSessionDataset(project: DemoProject, session: AnalysisSession, technique: Technique): DemoDataset {
-  const markerPoints = session.graphData.markers.map((marker) => ({
+  const markerPoints = (session.graphData?.markers ?? []).map((marker) => ({
     x: marker.position,
     y: marker.intensity,
   }));
@@ -234,8 +235,8 @@ function makeSessionDataset(project: DemoProject, session: AnalysisSession, tech
     technique,
     fileName: session.fileName,
     sampleName: session.projectName ?? session.title,
-    xLabel: session.graphData.axisLabel,
-    yLabel: session.graphData.yLabel,
+    xLabel: session.graphData?.axisLabel ?? (technique === 'XRD' ? '2theta (deg)' : 'Signal axis'),
+    yLabel: session.graphData?.yLabel ?? 'Intensity (a.u.)',
     dataPoints: markerPoints,
     metadata: {
       experimentTitle: session.title,
@@ -247,11 +248,11 @@ function makeSessionDataset(project: DemoProject, session: AnalysisSession, tech
     },
     processingState: {
       imported: true,
-      baseline: session.processingPipeline.some((step) => step.label.toLowerCase().includes('baseline') && step.status === 'completed'),
-      smoothing: session.processingPipeline.some((step) => step.label.toLowerCase().includes('smoothing') && step.status === 'completed'),
+      baseline: Boolean(session.processingPipeline?.some((step) => step.label.toLowerCase().includes('baseline') && step.status === 'completed')),
+      smoothing: Boolean(session.processingPipeline?.some((step) => step.label.toLowerCase().includes('smoothing') && step.status === 'completed')),
       normalize: false,
     },
-    detectedFeatures: session.graphData.markers.map((marker) => ({
+    detectedFeatures: (session.graphData?.markers ?? []).map((marker) => ({
       position: marker.position,
       intensity: marker.intensity,
       label: marker.label,
@@ -264,6 +265,7 @@ function makeSessionDataset(project: DemoProject, session: AnalysisSession, tech
 function makeUploadedRunDataset(project: DemoProject, run: UploadedSignalRun, technique: Technique): DemoDataset {
   return {
     id: run.id,
+    canonicalResult: run.canonicalResult,
     projectId: project.id,
     technique,
     fileName: run.fileName,
@@ -285,7 +287,7 @@ function makeUploadedRunDataset(project: DemoProject, run: UploadedSignalRun, te
       smoothing: false,
       normalize: false,
     },
-    detectedFeatures: run.extractedFeatures.map((feature) => ({
+    detectedFeatures: (run.extractedFeatures ?? []).map((feature) => ({
       position: feature.position,
       intensity: feature.intensity,
       label: feature.label,
@@ -386,7 +388,8 @@ function buildUploadedSessionSnapshot(
   activeDataset.sampleName = identity.sampleIdentity;
   activeDataset.metadata.materialSystem = identity.material;
   const sourceLabel = 'User-uploaded evidence';
-  const support = `${technique} uploaded session "${session.fileName}" is available with ${session.extractedFeatures.length} extracted feature${session.extractedFeatures.length === 1 ? '' : 's'}; assignment remains validation-limited until project-specific references are reviewed.`;
+  const featureCount = (session.extractedFeatures ?? []).length;
+  const support = `${technique} uploaded session "${session.fileName}" is available with ${featureCount} extracted feature${featureCount === 1 ? '' : 's'}; assignment remains validation-limited until project-specific references are reviewed.`;
   const validationGaps = makeUploadValidationGaps(project, pendingTechniques, sourceLabel);
 
   return {
@@ -451,8 +454,9 @@ function buildUploadedRunSnapshot(
   activeDataset.sampleName = identity.sampleIdentity;
   activeDataset.metadata.materialSystem = identity.material;
   const sourceLabel = 'User-uploaded evidence';
+  const featureCount = (run.extractedFeatures ?? []).length;
   const support = hasKnownTechnique
-    ? `${technique} uploaded signal "${run.fileName}" produced ${run.extractedFeatures.length} bounded feature${run.extractedFeatures.length === 1 ? '' : 's'} for ${run.sampleIdentity}.`
+    ? `${technique} uploaded signal "${run.fileName}" produced ${featureCount} bounded feature${featureCount === 1 ? '' : 's'} for ${run.sampleIdentity}.`
     : `Uploaded signal "${run.fileName}" is available for ${run.sampleIdentity}, but technique mapping is still required.`;
   const validationGaps = [
     {
@@ -601,12 +605,13 @@ export function getProjectEvidenceSnapshot(
   options?: ProjectEvidenceSnapshotOptions,
 ): ProjectEvidenceSnapshot {
   const deferStoredContext = options?.deferStoredContext === true;
-  const resolvedProjectId = fallbackProjectId(projectId);
-  const project = getProject(resolvedProjectId) ?? getProject(DEFAULT_PROJECT_ID)!;
+  const uploadedRun = deferStoredContext ? null : getUploadedRun(options);
+  const resolvedProjectId = uploadedRun?.canonicalResult?.projectId ?? uploadedRun?.projectId ?? fallbackProjectId(projectId);
+  const project = getProject(resolvedProjectId) ?? (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server'
+    ? emptyScientificProject(resolvedProjectId) : getProject(DEFAULT_PROJECT_ID)!);
   const datasets = getProjectDatasets(project.id);
   const expectedTechniques = getExpectedTechniques(project);
   const explicitSession = deferStoredContext ? null : getAnalysisSession(options?.analysisSessionId ?? undefined);
-  const uploadedRun = deferStoredContext ? null : getUploadedRun(options);
   const projectUserSession = !deferStoredContext && options?.source === 'user_uploaded' ? getLatestUserSessionForProject(project.id) : null;
 
   if (uploadedRun && isUploadedSnapshotRequested(options)) {

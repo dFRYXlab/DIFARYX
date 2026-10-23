@@ -17,12 +17,12 @@ export interface RamanPoint {
 export interface RamanDetectedPeak {
   id: string;
   ramanShift: number;           // Peak position (cm⁻¹)
-  intensity: number;            // Peak height (normalized)
-  rawIntensity: number;         // Peak height (raw intensity)
+  intensity: number;            // Processed trace height (normalization only if requested)
+  rawIntensity: number;         // Source intensity at the detected coordinate
   prominence: number;           // Peak prominence
-  fwhm: number;                 // Full Width at Half Maximum (cm⁻¹)
-  area: number;                 // Integrated peak area
-  classification: 'sharp' | 'medium' | 'broad';
+  fwhm?: number;                 // Full Width at Half Maximum (cm⁻¹)
+  area?: number;                 // Unavailable until numerical integration is implemented
+  classification: 'sharp' | 'medium' | 'broad' | 'unavailable';
   assignment?: string;          // Mode assignment
   label?: string;               // Display label
 }
@@ -117,12 +117,12 @@ export interface RamanInterpretation {
 
 export interface RamanProcessingParams {
   // Baseline correction
-  baselineMethod?: 'Polynomial' | 'Rubberband' | 'Linear' | 'ALS' | 'Rolling Ball';
+  baselineMethod?: 'Polynomial' | 'Rubberband' | 'Linear' | 'ALS' | 'Rolling Ball' | 'None';
   polynomialOrder?: number;
   baselineIterations?: number;
   
   // Smoothing
-  smoothingMethod?: 'Savitzky-Golay' | 'Moving Average';
+  smoothingMethod?: 'Savitzky-Golay' | 'Moving Average' | 'None';
   smoothingWindowSize?: number;
   smoothingPolynomialOrder?: number;
   
@@ -148,6 +148,7 @@ export interface RamanProcessingParams {
 // ============================================================================
 
 export interface RamanProcessingResult {
+  processingAlgorithmVersion: string;
   signal: {
     ramanShift: number[];       // cm⁻¹
     intensity: number[];        // a.u.

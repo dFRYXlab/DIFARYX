@@ -1,5 +1,8 @@
+import { getRecordStorage, scopedRecordKey } from '../utils/recordNamespace';
+import { cachedServerProject } from './canonicalScientificCache';
 import type { ExperimentConditionLock } from './experimentConditionLock';
 import { identifyMaterialFeatures } from '../hooks/useX7UniversalHook';
+import { resolveXpsProcessingAlgorithmVersion } from './xpsDemoData';
 
 export type Technique = 'XRD' | 'XPS' | 'FTIR' | 'Raman';
 
@@ -7,6 +10,8 @@ export interface DemoPeak {
   position: number;
   intensity: number;
   label: string;
+  /** Recorded peak width; absent on historical records that did not persist it. */
+  fwhm?: number;
 }
 
 export type ClaimStatus = 'strongly_supported' | 'supported' | 'partial' | 'inconclusive' | 'contradicted';
@@ -143,6 +148,7 @@ export interface Evidence {
 }
 
 export interface DemoDataset {
+  canonicalResult?: import('./canonicalScientificCache').CanonicalResultReference;
   id: string;
   projectId: string;
   technique: Technique;
@@ -191,6 +197,7 @@ export interface DemoExperiment {
 }
 
 export interface ProcessingRun {
+  canonicalResult?: import('./canonicalScientificCache').CanonicalResultReference;
   id: string;
   datasetId: string;
   projectId: string;
@@ -209,6 +216,37 @@ export interface ProcessingRun {
     caveat: string;
   };
   log: string[];
+  /** Optional processing algorithm version. Present on new runs; missing on historical runs. */
+  processingAlgorithmVersion?: string;
+
+  // Background method execution provenance (XPS-C2B-3B)
+  /** Background method requested by user/parameters. */
+  requestedBackgroundMethod?: 'Shirley' | 'Linear' | 'Tougaard' | 'None';
+  /** Background method that effectively executed (may differ if fallback occurred). */
+  effectiveBackgroundMethod?: 'Shirley' | 'Linear' | 'Tougaard' | 'None';
+  /** Whether the requested background method converged. */
+  backgroundConverged?: boolean;
+  /** Iterations actually executed by the background method. */
+  backgroundIterations?: number;
+  /** Convergence status of the background method. */
+  backgroundStatus?: 'CONVERGED' | 'DEGRADED_FALLBACK';
+  /** Reason for fallback if applicable (e.g., 'SHIRLEY_NON_CONVERGENCE'). */
+  fallbackReason?: string;
+}
+
+/**
+ * Resolves processing algorithm version for a ProcessingRun.
+ * If the run is XPS and processingAlgorithmVersion is missing, interprets it as legacy v1 ('xps-processing-v1').
+ * If the run is non-XPS and version is missing, returns undefined (never assigns XPS version to XRD/FTIR/Raman).
+ * Crucially, this read-time resolver does NOT mutate the run object or write to storage.
+ */
+export function resolveProcessingRunAlgorithmVersion(
+  run?: Pick<ProcessingRun, 'technique' | 'processingAlgorithmVersion'> | null
+): string | undefined {
+  if (!run) return undefined;
+  if (run.processingAlgorithmVersion) return run.processingAlgorithmVersion;
+  if (run.technique === 'XPS') return resolveXpsProcessingAlgorithmVersion(undefined);
+  return undefined;
 }
 
 export type NotebookMode = 'research' | 'rd' | 'analytical';
@@ -247,7 +285,7 @@ export interface WizardHistoryEntry {
 
 export const DEFAULT_PROJECT_ID = 'cu-fe2o4-spinel';
 
-const LOCAL_EXPERIMENTS_KEY = 'difaryx-demo-experiments';
+export const LOCAL_EXPERIMENTS_KEY = 'difaryx-demo-experiments';
 const LOCAL_DATASETS_KEY = 'difaryx-demo-datasets';
 const LOCAL_RUNS_KEY = 'difaryx-demo-processing-runs';
 const LOCAL_EVIDENCE_KEY = 'difaryx-demo-evidence';
@@ -391,9 +429,9 @@ export const demoProjects: DemoProject[] = [
     ],
     evidenceSources: [
       { technique: 'XRD', datasetId: 'xrd-cufe2o4-sba15-demo', datasetLabel: 'CuFe₂O₄/SBA-15 XRD', description: 'XRD Science Skill: CuFe₂O₄-assigned reflections at 30.1°, 35.5°, and 43.2° 2θ remain visible in the SBA-15 supported sample.', available: true },
-      { technique: 'XPS', datasetId: 'xps-cufe2o4-sba15-demo', datasetLabel: 'CuFe₂O₄/SBA-15 XPS', description: 'XPS Science Skill: Cu 2p and Fe 2p binding energies indicate mixed-oxide surface state; oxidation-state assignment requires peak fitting.', available: true },
-      { technique: 'FTIR', datasetId: 'ftir-cufe2o4-sba15-demo', datasetLabel: 'CuFe₂O₄/SBA-15 FTIR', description: 'FTIR Science Skill: Si–O–Si stretching bands at ~1080 cm⁻¹ confirm SBA-15 matrix; metal–oxygen bands provide contextual evidence.', available: true },
-      { technique: 'Raman', datasetId: 'raman-cufe2o4-sba15-demo', datasetLabel: 'CuFe₂O₄/SBA-15 Raman', description: 'Raman Science Skill: Ferrite-like A1g/T2g modes support local spinel symmetry; intensity reduced relative to unsupported bulk.', available: true },
+      { technique: 'XPS', datasetId: 'cufe2o4-sba15-xps-demo', datasetLabel: 'CuFe₂O₄/SBA-15 XPS', description: 'XPS Science Skill: Cu 2p and Fe 2p binding energies indicate mixed-oxide surface state; oxidation-state assignment requires peak fitting.', available: true },
+      { technique: 'FTIR', datasetId: 'cufe2o4-sba15-ftir-demo', datasetLabel: 'CuFe₂O₄/SBA-15 FTIR', description: 'FTIR sample context: Si–O–Si stretching bands at ~1080 cm⁻¹ are consistent with a silica matrix; FTIR alone does not establish SBA-15 mesostructure. Metal–oxygen bands provide contextual evidence.', available: true },
+      { technique: 'Raman', datasetId: 'cufe2o4-sba15-raman-demo', datasetLabel: 'CuFe₂O₄/SBA-15 Raman', description: 'Raman Science Skill: Ferrite-like A1g/T2g modes support local spinel symmetry; intensity reduced relative to unsupported bulk.', available: true },
     ],
     status: 'In Progress',
     claimStatus: 'supported',
@@ -585,7 +623,7 @@ export const demoProjects: DemoProject[] = [
     ],
     evidenceSources: [
       { technique: 'XRD', datasetId: 'xrd-cofe2o4-control', datasetLabel: 'CoFe₂O₄ control XRD', description: 'XRD Science Skill: Six cobalt ferrite spinel reflections at 18.2°, 30.0°, 35.4°, 43.1°, 57.0°, and 62.6° 2θ; strongest peak at 35.4° (311).', available: true },
-      { technique: 'XPS', datasetId: 'xps-cofe2o4-demo', datasetLabel: 'CoFe₂O₄ XPS survey', description: 'XPS Science Skill: Co 2p and Fe 2p binding energies consistent with Co²⁺/Co³⁺ and Fe³⁺; peak fitting required before archival claims.', available: true },
+      { technique: 'XPS', datasetId: 'cofe2o4-xps-demo', datasetLabel: 'CoFe₂O₄ XPS survey', description: 'XPS Science Skill: Co 2p and Fe 2p binding energies consistent with Co²⁺/Co³⁺ and Fe³⁺; peak fitting required before archival claims.', available: true },
     ],
     status: 'Report Ready',
     claimStatus: 'strongly_supported',
@@ -757,7 +795,9 @@ export const demoProjects: DemoProject[] = [
 ];
 
 export function getProject(projectId?: string | null): DemoProject | null {
-  const demoProject = demoProjects.find((project) => project.id === projectId);
+  if (import.meta.env?.VITE_WORKSPACE_DATA_MODE === 'server') return cachedServerProject(projectId);
+  const demoProject = import.meta.env?.VITE_WORKSPACE_DATA_MODE === 'server' ? undefined :
+    demoProjects.find((project) => project.id === projectId);
   if (demoProject) return demoProject;
 
   const localExperiment = getLocalExperiments().find((experiment) => experiment.projectId === projectId);
@@ -850,7 +890,7 @@ function readLocalList<T>(key: string): T[] {
   if (typeof localStorage === 'undefined') return [];
 
   try {
-    const raw = localStorage.getItem(key);
+    const raw = getRecordStorage().getItem(key);
     return raw ? (JSON.parse(raw) as T[]) : [];
   } catch {
     return [];
@@ -859,7 +899,7 @@ function readLocalList<T>(key: string): T[] {
 
 function writeLocalList<T>(key: string, value: T[]) {
   if (typeof localStorage === 'undefined') return;
-  localStorage.setItem(key, JSON.stringify(value));
+  getRecordStorage().setItem(key, JSON.stringify(value));
 }
 
 function makeId(prefix: string) {
@@ -1130,11 +1170,11 @@ export function generateNotebookSections(project: DemoProject, runResult?: Agent
 }
 
 export function saveAgentRunResult(result: AgentRunResult) {
-  localStorage.setItem(`difaryx-agent-run:${result.projectId}`, JSON.stringify(result));
+  getRecordStorage().setItem(`difaryx-agent-run:${result.projectId}`, JSON.stringify(result));
 }
 
 export function loadAgentRunResult(projectId: string): AgentRunResult | null {
-  const raw = localStorage.getItem(`difaryx-agent-run:${projectId}`);
+  const raw = getRecordStorage().getItem(`difaryx-agent-run:${projectId}`);
   if (!raw) return null;
 
   try {
@@ -1161,19 +1201,43 @@ function pseudoVoigt(x: number, center: number, fwhm: number, mixing = 0.45, tai
   return val;
 }
 
+function fnv1a(str: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h;
+}
+
+function mulberry32(seed: number) {
+  let s = seed >>> 0;
+  return function next() {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 export function makeXrdPattern(project: DemoProject) {
+  const seed = fnv1a(`difaryx-xrd-demo-v1:${project.id || 'default'}`);
+  const prng = mulberry32(seed);
+
   return Array.from({ length: 420 }, (_, index) => {
     const x = 10 + (70 * index) / 419;
-    const baseline = 8 + 2.2 * Math.exp(-(x - 10) / 35) + 0.55 * Math.sin(x * 0.35);
+    const baseline = 8 + 2.2 * Math.exp(-(x - 10) / 35);
     const peakSignal = project.xrdPeaks.reduce(
       (sum, peak) => sum + peak.intensity * gaussian(x, peak.position, 0.19 + peak.intensity / 850),
       0,
     );
-    const noise = 0.8 * Math.sin(index * 0.61) + 0.45 * Math.sin(index * 1.37);
-    const whiteNoise = (Math.sin(index * 98.7) * Math.cos(index * 123.45)) * 0.005 * 100;
+    const u1 = Math.max(1e-15, prng());
+    const u2 = prng();
+    const z = Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+    const noise = z * 0.35;
     return {
       x: Number(x.toFixed(2)),
-      y: Number(Math.max(0, baseline + peakSignal + noise + whiteNoise).toFixed(3)),
+      y: Number(Math.max(0, baseline + peakSignal + noise).toFixed(3)),
     };
   });
 }
@@ -1186,6 +1250,9 @@ export function makeBaselinePattern(project: DemoProject) {
 }
 
 function makeXpsPattern(project: DemoProject) {
+  const seed = fnv1a(`difaryx-xps-demo-v1:${project.id || 'default'}`);
+  const prng = mulberry32(seed);
+
   const centers = project.material.toLowerCase().includes('cobalt')
     ? [
         { c: 531, h: 66, w: 7.5 },
@@ -1204,15 +1271,20 @@ function makeXpsPattern(project: DemoProject) {
 
   return Array.from({ length: 520 }, (_, index) => {
     const x = Number(((1200 * index) / 519).toFixed(1));
-    const background = 24 + 18 * Math.exp(-x / 520) + 5 * Math.sin(index * 0.017);
+    const background = 24 + 18 * Math.exp(-x / 520);
     const signal = centers.reduce((sum, peak) => sum + peak.h * pseudoVoigt(x, peak.c, peak.w, 0.45, 0.22), background);
-    const noise = 1.2 * Math.sin(index * 0.61) + 0.7 * Math.sin(index * 1.11);
-    const whiteNoise = (Math.sin(index * 98.7) * Math.cos(index * 123.45)) * 0.005 * 150;
-    return { x, y: Number(Math.max(0, signal + noise + whiteNoise).toFixed(3)) };
+    const u1 = Math.max(1e-15, prng());
+    const u2 = prng();
+    const z = Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+    const noise = z * 0.45;
+    return { x, y: Number(Math.max(0, signal + noise).toFixed(3)) };
   });
 }
 
 function makeFtirPattern(project: DemoProject) {
+  const seed = fnv1a(`difaryx-ftir-demo-v1:${project.id || 'default'}`);
+  const prng = mulberry32(seed);
+
   const supportBand = project.material.toLowerCase().includes('silica')
     ? { c: 1080, h: 28, w: 80 }
     : { c: 620, h: 20, w: 48 };
@@ -1225,15 +1297,20 @@ function makeFtirPattern(project: DemoProject) {
 
   return Array.from({ length: 520 }, (_, index) => {
     const x = Number((400 + ((4000 - 400) * index) / 519).toFixed(1));
-    const background = 94 - 1.8 * Math.sin((x - 400) / 620);
+    const background = 94 - 1.5 * ((x - 400) / 3600);
     const signal = bands.reduce((sum, band) => sum - band.h * gaussian(x, band.c, band.w), background);
-    const noise = 0.5 * Math.sin(index * 0.73) + 0.3 * Math.sin(index * 1.23);
-    const whiteNoise = (Math.sin(index * 98.7) * Math.cos(index * 123.45)) * 0.005 * 100;
-    return { x, y: Number(Math.max(20, signal + noise + whiteNoise).toFixed(3)) };
+    const u1 = Math.max(1e-15, prng());
+    const u2 = prng();
+    const z = Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+    const noise = z * 0.25;
+    return { x, y: Number(Math.max(20, signal + noise).toFixed(3)) };
   });
 }
 
 function makeRamanPattern(project: DemoProject) {
+  const seed = fnv1a(`difaryx-raman-demo-v1:${project.id || 'default'}`);
+  const prng = mulberry32(seed);
+
   const mainMode = project.material.toLowerCase().includes('iron oxide') ? 670 : 690;
   const peaks = [
     { c: 220, h: 12, w: 13 },
@@ -1246,11 +1323,13 @@ function makeRamanPattern(project: DemoProject) {
 
   return Array.from({ length: 520 }, (_, index) => {
     const x = Number((100 + ((3200 - 100) * index) / 519).toFixed(1));
-    const background = 7 + 16 * Math.exp(-(x - 100) / 1650) + 2.3 * Math.sin(x / 430);
+    const background = 7 + 16 * Math.exp(-(x - 100) / 1650);
     const signal = peaks.reduce((sum, peak) => sum + peak.h * gaussian(x, peak.c, peak.w), background);
-    const noise = 0.9 * Math.sin(index * 0.49) + 0.55 * Math.sin(index * 1.17);
-    const whiteNoise = (Math.sin(index * 98.7) * Math.cos(index * 123.45)) * 0.005 * 100;
-    return { x, y: Number(Math.max(0, signal + noise + whiteNoise).toFixed(3)) };
+    const u1 = Math.max(1e-15, prng());
+    const u2 = prng();
+    const z = Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+    const noise = z * 0.35;
+    return { x, y: Number(Math.max(0, signal + noise).toFixed(3)) };
   });
 }
 
@@ -1322,12 +1401,12 @@ export function getLocalDatasets(projectId?: string) {
 function applyManualFtirPeaksToDataset(dataset: DemoDataset): DemoDataset {
   if (dataset.technique === 'FTIR' && typeof window !== 'undefined') {
     const key = `difaryx-manual-peaks:ftir:${dataset.projectId || dataset.id || 'standalone'}`;
-    const stored = window.localStorage.getItem(key);
+    const stored = getRecordStorage().getItem(key);
     if (stored) {
       try {
         const config = JSON.parse(stored);
         if (config.isManual && Array.isArray(config.peaks)) {
-          const industryFilter = window.localStorage.getItem('difaryx_selected_industry_mode') || 'All';
+          const industryFilter = getRecordStorage().getItem('difaryx_selected_industry_mode') || 'All';
           const matched = identifyMaterialFeatures(
             config.peaks.map((p: any) => ({ position: p.position, intensity: p.intensity })),
             'FTIR',
@@ -1354,7 +1433,8 @@ function applyManualFtirPeaksToDataset(dataset: DemoDataset): DemoDataset {
 
 export function getProjectDatasets(projectId: string) {
   const project = getProject(projectId);
-  const datasets = !project ? getLocalDatasets(projectId) : [...getBuiltInDatasets(project), ...getLocalDatasets(projectId)];
+  const datasets = !project || import.meta.env?.VITE_WORKSPACE_DATA_MODE === 'server' ? getLocalDatasets(projectId) :
+    [...getBuiltInDatasets(project), ...getLocalDatasets(projectId)];
   return datasets.map(applyManualFtirPeaksToDataset);
 }
 
@@ -1362,14 +1442,54 @@ export function getDatasetsByTechnique(projectId: string, technique: Technique) 
   return getProjectDatasets(projectId).filter((dataset) => dataset.technique === technique);
 }
 
+/**
+ * Historical XPS dataset ID compatibility map.
+ * Preserves exact reopen and reporting for accepted C1 records containing pre-canonical IDs
+ * without rewriting persisted ProcessingRun records.
+ */
+export const HISTORICAL_XPS_DATASET_COMPATIBILITY_MAP: Record<string, string> = {
+  'xps-cufe2o4-sba15-demo': 'cufe2o4-sba15-xps-demo',
+  'xps-cofe2o4-demo': 'cofe2o4-xps-demo',
+};
+
+export function resolveProjectXpsDataset(
+  project: DemoProject | any | null | undefined,
+  explicitDatasetId?: string | null,
+): DemoDataset | null {
+  if (!project) return null;
+
+  const rawProject = project._raw ?? project;
+  const xpsSource = rawProject.evidenceSources?.find((s: any) => s.technique === 'XPS');
+
+  const rawTargetId = explicitDatasetId ?? xpsSource?.datasetId;
+  if (!rawTargetId) return null;
+
+  const targetId = HISTORICAL_XPS_DATASET_COMPATIBILITY_MAP[rawTargetId] ?? rawTargetId;
+
+  const candidates = getDatasetsByTechnique(rawProject.id, 'XPS');
+  const matched = candidates.find((ds) => ds.id === targetId);
+  if (matched) return matched;
+
+  const direct = getDataset(targetId);
+  if (direct && direct.technique === 'XPS' && direct.projectId === rawProject.id) {
+    return direct;
+  }
+
+  // FAIL CLOSED: No silent index-0 fallback!
+  return null;
+}
+
 export function getDataset(datasetId?: string | null) {
   if (!datasetId) return null;
+  const normalizedId = HISTORICAL_XPS_DATASET_COMPATIBILITY_MAP[datasetId] ?? datasetId;
 
-  const localDataset = getLocalDatasets().find((dataset) => dataset.id === datasetId);
+  const localDataset = getLocalDatasets().find((dataset) => dataset.id === normalizedId || dataset.id === datasetId);
   if (localDataset) return applyManualFtirPeaksToDataset(localDataset);
 
+  if (import.meta.env?.VITE_WORKSPACE_DATA_MODE === 'server') return null;
+
   for (const project of demoProjects) {
-    const dataset = getProjectDatasets(project.id).find((item) => item.id === datasetId);
+    const dataset = getProjectDatasets(project.id).find((item) => item.id === normalizedId || item.id === datasetId);
     if (dataset) return applyManualFtirPeaksToDataset(dataset);
   }
 
@@ -1404,8 +1524,13 @@ export function saveDataset(dataset: Omit<DemoDataset, 'id' | 'evidence' | 'save
   return nextDataset;
 }
 
-export function getProcessingRuns(datasetId?: string) {
-  const runs = readLocalList<ProcessingRun>(LOCAL_RUNS_KEY);
+export function getProcessingRuns(datasetId?: string, options?: { strict?: boolean }) {
+  const runs = options?.strict
+    ? JSON.parse(localStorage.getItem(scopedRecordKey(LOCAL_RUNS_KEY)) ?? '[]') as ProcessingRun[]
+    : readLocalList<ProcessingRun>(LOCAL_RUNS_KEY);
+  if (options?.strict && (!Array.isArray(runs) || runs.some(run => !run || !run.id || !run.datasetId || !run.projectId
+    || !['XRD', 'XPS', 'FTIR', 'Raman'].includes(run.technique) || !Array.isArray(run.detectedFeatures))
+    || new Set(runs.map(run => run.id)).size !== runs.length)) throw new Error('Saved processing catalog is invalid');
   return datasetId ? runs.filter((run) => run.datasetId === datasetId) : runs;
 }
 

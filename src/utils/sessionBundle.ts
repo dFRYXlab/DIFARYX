@@ -1,3 +1,4 @@
+import { getRecordStorage } from './recordNamespace';
 import { logSessionActivity } from './provenanceTimeline';
 
 const EXPORTABLE_KEY_PREFIXES = [
@@ -45,7 +46,7 @@ export function generateManifest(projectId?: string): SessionPackageManifest {
   // Count techniques with sessions or uploads
   const techniquesSet = new Set<string>();
   try {
-    const sessionsRaw = window.localStorage.getItem('difaryx-analysis-sessions-v1');
+    const sessionsRaw = getRecordStorage().getItem('difaryx-analysis-sessions-v1');
     if (sessionsRaw) {
       const sessions = JSON.parse(sessionsRaw);
       if (Array.isArray(sessions)) {
@@ -59,7 +60,7 @@ export function generateManifest(projectId?: string): SessionPackageManifest {
   // Count notebook entries
   let entryCount = 0;
   try {
-    const entriesRaw = window.localStorage.getItem('difaryx-workflow-notebook-entries');
+    const entriesRaw = getRecordStorage().getItem('difaryx-workflow-notebook-entries');
     if (entriesRaw) {
       const entries = JSON.parse(entriesRaw);
       if (Array.isArray(entries)) entryCount = entries.length;
@@ -71,7 +72,7 @@ export function generateManifest(projectId?: string): SessionPackageManifest {
   // Count reports (from approval ledger)
   let reportCount = 0;
   try {
-    const ledgerRaw = window.localStorage.getItem('difaryx-approval-ledger:v1');
+    const ledgerRaw = getRecordStorage().getItem('difaryx-approval-ledger:v1');
     if (ledgerRaw) {
       const ledger = JSON.parse(ledgerRaw);
       if (ledger && typeof ledger === 'object' && Array.isArray(ledger.entries)) {
@@ -99,10 +100,10 @@ export function buildSessionPackage(projectId?: string): SessionPackage {
   const manifest = generateManifest(projectId);
   const storageData: Record<string, string> = {};
 
-  for (let i = 0; i < window.localStorage.length; i++) {
-    const key = window.localStorage.key(i);
+  for (let i = 0; i < getRecordStorage().length; i++) {
+    const key = getRecordStorage().key(i);
     if (key && isKeyExportable(key)) {
-      const val = window.localStorage.getItem(key);
+      const val = getRecordStorage().getItem(key);
       if (val !== null) {
         storageData[key] = val;
       }
@@ -194,18 +195,18 @@ export function importSessionBundle(jsonText: string): { success: boolean; error
 
     // Clear current exportable localStorage keys (clean import)
     const keysToRemove: string[] = [];
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const key = window.localStorage.key(i);
+    for (let i = 0; i < getRecordStorage().length; i++) {
+      const key = getRecordStorage().key(i);
       if (key && isKeyExportable(key)) {
         keysToRemove.push(key);
       }
     }
-    keysToRemove.forEach((key) => window.localStorage.removeItem(key));
+    keysToRemove.forEach((key) => getRecordStorage().removeItem(key));
 
     // Restore imported data
     entries.forEach(([key, val]) => {
       if (typeof val === 'string' && isKeyExportable(key)) {
-        window.localStorage.setItem(key, val);
+        getRecordStorage().setItem(key, val);
       }
     });
 

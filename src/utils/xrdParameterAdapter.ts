@@ -11,6 +11,32 @@ import { readParameterState } from './parameterStateManager';
 import type { XRDParameters } from '../types/xrdParameters';
 import { DEFAULT_XRD_PARAMETERS } from '../config/xrdDefaults';
 
+/** Exact browser execution contract; historical calls without methods keep their legacy algorithm. */
+export function buildWorkspaceXrdProcessingParams(xrd: XRDParameters): XrdProcessingParams {
+  return {
+    algorithmVersion: 'xrd-browser-workspace-3',
+    twoThetaMin: xrd.range.twoThetaMin,
+    twoThetaMax: xrd.range.twoThetaMax,
+    baselineMethod: xrd.baseline.method,
+    smoothingMethod: xrd.smoothing.method,
+    smoothingRadius: (xrd.smoothing.windowSize - 1) / 2,
+    smoothingPolynomialOrder: xrd.smoothing.polynomialOrder,
+    minProminence: xrd.peakDetection.minProminence * 100,
+    minDistance: xrd.peakDetection.minDistanceDeg,
+    minHeight: xrd.peakDetection.minHeightRatio * 100,
+    maxPeakCount: xrd.peakDetection.maxPeakCount,
+    wavelengthAngstrom: xrd.radiation.wavelengthAngstrom,
+    referenceMatchEnabled: xrd.referenceMatch.enabled && xrd.referenceMatch.matchMode !== 'disabled',
+    referenceSource: xrd.referenceMatch.referenceSource,
+    matchTolerance: xrd.referenceMatch.toleranceTwoTheta,
+    candidatePhaseIds: [...xrd.referenceMatch.candidatePhaseIds],
+    minMatchedPeaks: xrd.referenceMatch.minMatchedPeaks,
+    minCoverageRatio: xrd.referenceMatch.minCoverageRatio,
+    minCandidateScore: xrd.referenceMatch.minScore,
+    useRelativeIntensity: xrd.referenceMatch.useRelativeIntensity,
+  };
+}
+
 /**
  * Convert parameter state effective values to XrdProcessingParams
  */
@@ -76,6 +102,7 @@ export function xrdToFlatParameters(xrd: XRDParameters): Record<string, Techniqu
 
   flat['twoThetaMin'] = xrd.range.twoThetaMin;
   flat['twoThetaMax'] = xrd.range.twoThetaMax;
+  flat['wavelength'] = xrd.radiation.wavelengthAngstrom;
 
   if (xrd.baseline.method === 'asymmetric_ls') flat['baselineMethod'] = 'Asymmetric LS';
   else if (xrd.baseline.method === 'polynomial') flat['baselineMethod'] = 'Polynomial';
@@ -147,7 +174,7 @@ export function flatToXrdParameters(
   flat: Record<string, any>,
   currentXrd?: XRDParameters
 ): XRDParameters {
-  const base = currentXrd ? { ...currentXrd } : {
+  const base = currentXrd ? structuredClone(currentXrd) : {
     ...DEFAULT_XRD_PARAMETERS,
     range: { ...DEFAULT_XRD_PARAMETERS.range },
     radiation: { ...DEFAULT_XRD_PARAMETERS.radiation },
@@ -164,6 +191,7 @@ export function flatToXrdParameters(
 
   if (flat['twoThetaMin'] !== undefined) base.range.twoThetaMin = Number(flat['twoThetaMin']);
   if (flat['twoThetaMax'] !== undefined) base.range.twoThetaMax = Number(flat['twoThetaMax']);
+  if (flat['wavelength'] !== undefined) base.radiation.wavelengthAngstrom = Number(flat['wavelength']);
 
   if (flat['baselineMethod'] !== undefined) {
     const val = String(flat['baselineMethod']).toLowerCase();

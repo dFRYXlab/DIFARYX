@@ -42,6 +42,7 @@ import {
 import { ActivityTimelineWidget } from '../components/dashboard/ActivityTimelineWidget';
 import { formatClaimStatus as formatSharedClaimStatus, sanitizeScientificWording } from '../utils/claimBoundaryPresentation';
 import { EmptyStateCard } from '../components/ui/EmptyStateCard';
+import { ServerProjectRecords } from '../components/workspace/ServerProjectRecords';
 
 /* ---------- helpers ---------- */
 
@@ -116,6 +117,12 @@ function WorkflowChainBar() {
 
 export default function ProjectDetail() {
   const { projectId } = useParams<{ projectId: string }>();
+  return import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server'
+    ? <ServerProjectRecords projectId={projectId} /> : <DemoProjectDetail />;
+}
+
+function DemoProjectDetail() {
+  const { projectId } = useParams<{ projectId: string }>();
   const project = getProject(projectId);
 
   /* project not found fallback */
@@ -167,6 +174,7 @@ export default function ProjectDetail() {
   return (
     <DashboardLayout>
       <div className="p-6 h-full overflow-y-auto">
+        <p className="mb-4 text-xs text-text-muted">Demo project — generated example spectra and seeded scientific summaries. These are not authenticated User measurements or validation.</p>
         {/* Back button */}
         <div className="mb-4">
           <Link

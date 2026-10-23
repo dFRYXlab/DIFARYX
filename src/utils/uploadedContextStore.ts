@@ -1,3 +1,4 @@
+import { getRecordStorage } from './recordNamespace';
 /**
  * uploadedContextStore.ts
  *
@@ -34,7 +35,7 @@ export function saveLastUploadedContext(ctx: Omit<StoredUploadedContext, 'savedA
   if (!canUseLocalStorage()) return;
   try {
     const record: StoredUploadedContext = { ...ctx, savedAt: new Date().toISOString() };
-    window.localStorage.setItem(UPLOADED_CONTEXT_KEY, JSON.stringify(record));
+    getRecordStorage().setItem(UPLOADED_CONTEXT_KEY, JSON.stringify(record));
   } catch {
     // Ignore storage errors — persistence is best-effort
   }
@@ -47,7 +48,7 @@ export function saveLastUploadedContext(ctx: Omit<StoredUploadedContext, 'savedA
 export function readLastUploadedContext(): StoredUploadedContext | null {
   if (!canUseLocalStorage()) return null;
   try {
-    const raw = window.localStorage.getItem(UPLOADED_CONTEXT_KEY);
+    const raw = getRecordStorage().getItem(UPLOADED_CONTEXT_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as unknown;
     if (
@@ -71,7 +72,7 @@ export function readLastUploadedContext(): StoredUploadedContext | null {
 export function clearLastUploadedContext(): void {
   if (!canUseLocalStorage()) return;
   try {
-    window.localStorage.removeItem(UPLOADED_CONTEXT_KEY);
+    getRecordStorage().removeItem(UPLOADED_CONTEXT_KEY);
   } catch {
     // Ignore
   }

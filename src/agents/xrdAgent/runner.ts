@@ -1,4 +1,5 @@
 import { XRD_PHASE_DATABASE } from '../../data/xrdPhaseDatabase';
+import { applyBaseline, applySmoothing } from '../../hooks/useX7UniversalHook';
 import {
   calculateDSpacing,
   clamp,
@@ -31,6 +32,7 @@ export const MATCH_TOLERANCE = 0.2;
 // Task 19.1: Strong peaks threshold (relative intensity > 30 weighted more heavily)
 const STRONG_PEAK_THRESHOLD = 30;
 const STRONG_OBSERVED_THRESHOLD = 28;
+const MIN_PHASE_IDENTIFICATION_MATCHES = 3;
 
 function confidenceLevel(score: number): XrdConfidenceLevel {
   if (score >= 0.85) return 'high';
@@ -96,6 +98,21 @@ export function validate_xrd_input(input: XrdAgentInput): XrdValidationResult {
 }
 
 export interface XrdProcessingParams {
+  algorithmVersion?: string;
+  twoThetaMin?: number;
+  twoThetaMax?: number;
+  baselineMethod?: 'none' | 'polynomial' | 'rolling_ball' | 'asymmetric_ls';
+  smoothingMethod?: 'none' | 'moving_average' | 'savitzky_golay';
+  smoothingPolynomialOrder?: number;
+  maxPeakCount?: number;
+  referenceMatchEnabled?: boolean;
+  referenceSource?: 'internal_curated' | 'project_local_reference' | 'uploaded_reference';
+  matchTolerance?: number;
+  candidatePhaseIds?: string[];
+  minMatchedPeaks?: number;
+  minCoverageRatio?: number;
+  minCandidateScore?: number;
+  useRelativeIntensity?: boolean;
   // Baseline correction parameters
   baselineRadius?: number;
   baselineFraction?: number;
@@ -142,16 +159,37 @@ export interface XrdParameterImpact {
 }
 
 export function preprocess_xrd(dataPoints: XrdPoint[], params?: XrdProcessingParams): XrdPreprocessedPoint[] {
-  const sorted = sortPoints(dataPoints).filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y));
+  const error = getXrdProcessingParameterError(params);
+  if (error) throw new Error(error);
+  const sorted = sortPoints(dataPoints).filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y)
+    && point.x >= (params?.twoThetaMin ?? -Infinity) && point.x <= (params?.twoThetaMax ?? Infinity));
+  if (params?.smoothingMethod === 'savitzky_golay' && sorted.length > 2) {
+    const step = (sorted[sorted.length - 1].x - sorted[0].x) / (sorted.length - 1);
+    const tolerance = Math.max(1e-8, Math.abs(step) * 1e-4);
+    if (step <= 0 || sorted.some((point, index) => index > 0 && Math.abs(point.x - sorted[index - 1].x - step) > tolerance)) {
+      throw new Error('Savitzky-Golay requires evenly spaced, distinct 2θ points. Choose None or Moving Average to inspect this source without resampling.');
+    }
+  }
+  if (sorted.length === 0) throw new Error('The selected 2θ range contains no data. Choose a range within the measured pattern.');
+  if (params?.smoothingMethod === 'savitzky_golay' && 2 * (params.smoothingRadius ?? 2) + 1 > sorted.length) {
+    throw new Error('The smoothing window exceeds the number of points in the selected range. Choose a smaller window.');
+  }
   
   // Use provided smoothing radius or default to 2
   const smoothingRadius = params?.smoothingRadius ?? 2;
-  const smoothed = movingAverage(sorted, smoothingRadius);
+  const smoothed = params?.smoothingMethod === 'none' ? sorted.map(point => ({ ...point }))
+    : params?.smoothingMethod === 'savitzky_golay'
+      ? applySmoothing(sorted, 'Savitzky-Golay', 2 * smoothingRadius + 1, params.smoothingPolynomialOrder ?? 3)
+      : movingAverage(sorted, smoothingRadius);
   
   // Use provided baseline parameters or defaults
   const baselineRadius = params?.baselineRadius ?? 42;
   const baselineFraction = params?.baselineFraction ?? 0.16;
-  const baseline = rollingPercentileBaseline(smoothed, baselineRadius, baselineFraction);
+  const baseline = params?.baselineMethod === 'none' ? smoothed.map(point => ({ x: point.x, y: 0 }))
+    : params?.baselineMethod === 'polynomial' || params?.baselineMethod === 'rolling_ball'
+      ? applyBaseline(smoothed, params.baselineMethod === 'polynomial' ? 'Polynomial' : 'Rolling Ball')
+        .map((point, index) => ({ x: point.x, y: smoothed[index].y - point.y }))
+      : rollingPercentileBaseline(smoothed, baselineRadius, baselineFraction);
   
   const corrected = smoothed.map((point, index) => Math.max(0, point.y - baseline[index].y));
   const maxCorrected = Math.max(...corrected, 1);
@@ -164,6 +202,49 @@ export function preprocess_xrd(dataPoints: XrdPoint[], params?: XrdProcessingPar
     correctedIntensity: roundTo(corrected[index], 3),
     normalizedIntensity: roundTo((corrected[index] / maxCorrected) * 100, 3),
   }));
+}
+
+export function getXrdProcessingParameterError(params?: XrdProcessingParams): string | null {
+  if (params?.baselineMethod === 'asymmetric_ls') {
+    return 'Asymmetric LS is unavailable in browser XRD processing. Choose None, Polynomial or Rolling Ball; no replacement baseline will be applied.';
+  }
+  if (params?.twoThetaMin !== undefined && !Number.isFinite(params.twoThetaMin)
+    || params?.twoThetaMax !== undefined && !Number.isFinite(params.twoThetaMax)
+    || (params?.twoThetaMin ?? -Infinity) >= (params?.twoThetaMax ?? Infinity)) {
+    return 'Enter a finite 2θ range with the minimum below the maximum.';
+  }
+  if (params?.smoothingMethod !== 'none' && params?.smoothingRadius !== undefined
+    && (!Number.isInteger(params.smoothingRadius) || params.smoothingRadius < 0 || params.smoothingRadius > 25)) {
+    return 'Choose an odd smoothing window from 1 to 51 points.';
+  }
+  if (params?.smoothingMethod === 'savitzky_golay') {
+    const order = params.smoothingPolynomialOrder ?? 3;
+    if (!Number.isInteger(order) || order < 0 || order >= 2 * (params.smoothingRadius ?? 2) + 1) {
+      return 'The Savitzky-Golay polynomial order must be smaller than the smoothing window.';
+    }
+  }
+  if (params?.wavelengthAngstrom !== undefined && (!Number.isFinite(params.wavelengthAngstrom) || params.wavelengthAngstrom <= 0)) {
+    return 'Enter a positive, finite X-ray wavelength in Å.';
+  }
+  if ([params?.minHeight, params?.minProminence].some(value => value !== undefined && (!Number.isFinite(value) || value < 0 || value > 100))) {
+    return 'Peak height and prominence ratios must be between 0 and 1.';
+  }
+  if (params?.maxPeakCount !== undefined && (!Number.isInteger(params.maxPeakCount) || params.maxPeakCount < 1)) {
+    return 'Maximum peak count must be a positive whole number.';
+  }
+  if (params?.minDistance !== undefined && (!Number.isFinite(params.minDistance) || params.minDistance < 0)) {
+    return 'Minimum peak distance must be a finite, non-negative angle.';
+  }
+  if (params?.matchTolerance !== undefined && (!Number.isFinite(params.matchTolerance) || params.matchTolerance <= 0)) {
+    return 'Reference-match tolerance must be a positive, finite angle.';
+  }
+  if (params?.minMatchedPeaks !== undefined && (!Number.isInteger(params.minMatchedPeaks) || params.minMatchedPeaks < 1)) {
+    return 'Minimum matched peaks must be a positive whole number. At least three sharp reflections remain required.';
+  }
+  if ([params?.minCoverageRatio, params?.minCandidateScore].some(value => value !== undefined && (!Number.isFinite(value) || value < 0 || value > 1))) {
+    return 'Candidate coverage and score thresholds must be between 0 and 1.';
+  }
+  return null;
 }
 
 function interpolateHalfHeight(left: XrdPreprocessedPoint, right: XrdPreprocessedPoint, target: number) {
@@ -275,10 +356,12 @@ export function detect_xrd_peaks(preprocessedData: XrdPreprocessedPoint[], param
     });
   }
 
-  return mergeNearbyPeaks(candidates, minSeparation);
+  const merged = mergeNearbyPeaks(candidates, minSeparation);
+  return params?.maxPeakCount === undefined ? merged : merged
+    .sort((a, b) => b.intensity - a.intensity).slice(0, params.maxPeakCount).sort((a, b) => a.position - b.position);
 }
 
-function matchReferencePeaks(phase: XrdPhaseReference, observedPeaks: XrdDetectedPeak[]): XrdPhaseSearchResult {
+function matchReferencePeaks(phase: XrdPhaseReference, observedPeaks: XrdDetectedPeak[], tolerance = MATCH_TOLERANCE): XrdPhaseSearchResult {
   const sharpPeaks = observedPeaks.filter((peak) => peak.classification === 'sharp');
   const usedPeakIds = new Set<string>();
   const matches: XrdPeakMatch[] = [];
@@ -291,7 +374,7 @@ function matchReferencePeaks(phase: XrdPhaseReference, observedPeaks: XrdDetecte
         peak,
         delta: Math.abs(peak.position - referencePeak.position),
       }))
-      .filter((item) => item.delta <= MATCH_TOLERANCE)
+      .filter((item) => item.delta <= tolerance)
       .sort((a, b) => a.delta - b.delta);
 
     const best = possibleMatches[0];
@@ -319,8 +402,9 @@ function matchReferencePeaks(phase: XrdPhaseReference, observedPeaks: XrdDetecte
 export function search_phase_database(
   detectedPeaks: XrdDetectedPeak[],
   phaseDatabase: XrdPhaseReference[] = XRD_PHASE_DATABASE,
+  tolerance = MATCH_TOLERANCE,
 ): XrdPhaseSearchResult[] {
-  return phaseDatabase.map((phase) => matchReferencePeaks(phase, detectedPeaks));
+  return phaseDatabase.map((phase) => matchReferencePeaks(phase, detectedPeaks, tolerance));
 }
 
 // Task 19.1: Implement weighted scoring for strong peaks
@@ -526,7 +610,7 @@ export function analyze_peak_conflicts(candidates: XrdPhaseCandidate[], detected
   };
 }
 
-export function generate_xrd_interpretation(conflicts: XrdConflictAnalysis, candidates: XrdPhaseCandidate[]): XrdInterpretation {
+export function generate_xrd_interpretation(conflicts: XrdConflictAnalysis, candidates: XrdPhaseCandidate[], tolerance = MATCH_TOLERANCE): XrdInterpretation {
   const primary = conflicts.primaryCandidate;
   if (!primary) return emptyInterpretation('No phase candidates were generated.');
 
@@ -555,8 +639,8 @@ export function generate_xrd_interpretation(conflicts: XrdConflictAnalysis, cand
     ...conflicts.notes,
     `Crystallographic data: ${primary.phase.crystalSystem} crystal system, space group ${primary.phase.spaceGroup}, lattice parameter a = ${primary.phase.latticeParameters.a.toFixed(3)} Å.`,
     `Reference: JCPDS card ${primary.phase.jcpdsCard || 'not specified'}.`,
-    'XRD provides bulk crystallographic information; peak positions matched using ±0.2° tolerance.',
-    'Reference matching is position-based and deterministic; intensity differences are used only through the configured score.',
+    `XRD provides bulk crystallographic information; peak positions matched using ±${tolerance}° tolerance.`,
+    'Reference matching is position-based and deterministic. Reference intensities weight coverage; observed/reference intensity ratios are not compared. Candidate scores are not calibrated identity probabilities.',
   ];
   
   // Enhanced decision with crystallographic context
@@ -580,7 +664,12 @@ export function generate_xrd_interpretation(conflicts: XrdConflictAnalysis, cand
 
 export function runXrdPhaseIdentificationAgent(input: XrdAgentInput, params?: XrdProcessingParams): XrdAgentResult {
   const executionLog: XrdExecutionLogEntry[] = [];
-  const validation = validate_xrd_input(input);
+  const processingError = getXrdProcessingParameterError(params);
+  if (processingError) throw new Error(processingError);
+  const selectedInput = params?.twoThetaMin !== undefined || params?.twoThetaMax !== undefined
+    ? { ...input, dataPoints: input.dataPoints.filter(point => point.x >= (params.twoThetaMin ?? -Infinity) && point.x <= (params.twoThetaMax ?? Infinity)) }
+    : input;
+  const validation = validate_xrd_input(selectedInput);
   executionLog.push(makeLog(
     'validate_xrd_input',
     validation.ok ? (validation.warnings.length > 0 ? 'warning' : 'complete') : 'error',
@@ -624,7 +713,7 @@ export function runXrdPhaseIdentificationAgent(input: XrdAgentInput, params?: Xr
   executionLog.push(makeLog(
     'preprocess_xrd',
     'complete',
-    'Applied moving-average smoothing, rolling-percentile baseline correction, and max-intensity normalization.',
+    `Applied ${params?.smoothingMethod ?? 'moving_average'} smoothing, ${params?.baselineMethod ?? 'rolling_percentile'} baseline correction, and max-intensity normalization.`,
   ));
 
   // Detect peaks with custom or default parameters
@@ -642,14 +731,39 @@ export function runXrdPhaseIdentificationAgent(input: XrdAgentInput, params?: Xr
     `Detected ${sharpCount} sharp peak(s) and ${broadCount} broad feature(s) from the processed trace.`,
   ));
 
-  const searchResults = search_phase_database(detectedPeaks);
+  const matchingUnavailableReason = params?.referenceMatchEnabled === false
+    ? 'Reference matching was disabled for this run.'
+    : params?.referenceSource && params.referenceSource !== 'internal_curated'
+      ? 'Local-reference matching requires the optional backend. Browser processing did not substitute curated references.'
+      : params?.wavelengthAngstrom !== undefined && Math.abs(params.wavelengthAngstrom - 1.5406) > 0.00001
+        ? 'The browser reference set uses Cu Kα (1.5406 Å). Candidate matching is unavailable for this wavelength.'
+        : params?.useRelativeIntensity
+          ? 'Observed/reference intensity-ratio matching is unavailable in the browser. Disable Relative intensity to use position-based candidate screening.'
+        : null;
+  const selectedPhases = params?.candidatePhaseIds?.length
+    ? XRD_PHASE_DATABASE.filter(phase => params.candidatePhaseIds!.includes(phase.id)) : XRD_PHASE_DATABASE;
+  const tolerance = params?.matchTolerance ?? MATCH_TOLERANCE;
+  const requiredMatches = Math.max(MIN_PHASE_IDENTIFICATION_MATCHES, params?.minMatchedPeaks ?? MIN_PHASE_IDENTIFICATION_MATCHES);
+  const searchResults = matchingUnavailableReason ? [] : search_phase_database(detectedPeaks, selectedPhases, tolerance);
+  const eligibleSearchResults = searchResults.filter((result) => {
+    if (result.phase.crystalSystem === 'amorphous') return false;
+
+    const matchedSharpPeakIds = new Set(
+      result.matches
+        .filter((match) => match.observedPeak.classification === 'sharp')
+        .map((match) => match.observedPeak.id),
+    );
+    return matchedSharpPeakIds.size >= requiredMatches
+      && result.matches.length / Math.max(1, result.phase.peaks.length) >= (params?.minCoverageRatio ?? 0);
+  });
   executionLog.push(makeLog(
     'search_phase_database',
-    'complete',
-    `Searched ${XRD_PHASE_DATABASE.length} reference phases without adding inferred peaks.`,
+    matchingUnavailableReason ? 'warning' : 'complete',
+    matchingUnavailableReason ?? `Searched ${selectedPhases.length} selected reference phases at ±${tolerance}°; retained ${eligibleSearchResults.length} crystalline phase candidate(s) with at least ${requiredMatches} distinct matched sharp reflections and the requested reference-peak coverage. Amorphous broad-halo references are excluded from crystalline phase identification.`,
   ));
 
-  const candidates = score_phase_candidates(searchResults, detectedPeaks);
+  const candidates = score_phase_candidates(eligibleSearchResults, detectedPeaks)
+    .filter(candidate => candidate.score >= (params?.minCandidateScore ?? 0));
   executionLog.push(makeLog(
     'score_phase_candidates',
     candidates[0]?.score ? 'complete' : 'warning',
@@ -667,7 +781,7 @@ export function runXrdPhaseIdentificationAgent(input: XrdAgentInput, params?: Xr
       : 'No missing strong peaks or unexplained strong observed peaks found for the primary candidate.',
   ));
 
-  const interpretation = generate_xrd_interpretation(conflicts, candidates);
+  const interpretation = generate_xrd_interpretation(conflicts, candidates, tolerance);
   executionLog.push(makeLog(
     'generate_xrd_interpretation',
     interpretation.confidenceLevel === 'low' ? 'warning' : 'complete',

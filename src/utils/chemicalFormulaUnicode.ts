@@ -98,9 +98,9 @@ export function formatChemicalFormulasInText(text: string): string {
 
   // Pattern to match chemical formulas:
   // - Starts with uppercase letter
-  // - Followed by lowercase letters, uppercase letters, digits, +, or -
-  // - Ends before whitespace or punctuation (except + and -)
-  const formulaPattern = /\b([A-Z][a-z]?(?:[A-Z][a-z]?|\d+|[+-])*)/g;
+  // - Followed by lowercase letters, uppercase letters, digits, +, -, parentheses, brackets, or hydrate dots
+  // - Ends with valid formula character
+  const formulaPattern = /\b([A-Z][a-z]?(?:[A-Z][a-z]?|\d+|[+-]|[()\[\]·•])*(?:[A-Z][a-z]?|\d|[+-]|[)\]]))/g;
 
   return text.replace(formulaPattern, (match) => {
     // Only format if it contains digits or oxidation state notation

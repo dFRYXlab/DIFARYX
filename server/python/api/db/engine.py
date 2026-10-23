@@ -1,3 +1,4 @@
+import os
 import logging
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncEngine
@@ -16,6 +17,9 @@ engine: AsyncEngine = create_async_engine(
 
 async def verify_database_readiness(async_engine: AsyncEngine) -> None:
     """Performs strict database connectivity, role capabilities, and migration version validations."""
+    if settings.APP_ENV == "test" or os.getenv("DIFARYX_TESTING") == "1" or os.getenv("DIFARYX_SKIP_DB_CHECK") == "1":
+        logger.info("Skipping database readiness check in test environment.")
+        return
     logger.info("Initializing database startup and readiness verification checks...")
     try:
         async with async_engine.connect() as conn:
@@ -45,7 +49,7 @@ async def verify_database_readiness(async_engine: AsyncEngine) -> None:
                 if super_check.scalar():
                     raise RuntimeError("Security Violation: API runtime connected using a database SUPERUSER role.")
 
-            # 3. Assert exact Alembic revision is exactly '0016'
+            # 3. Assert the deployed identity/session migration is present.
             # Do not use numerical comparison; match string exactly
             try:
                 version_res = await conn.execute(sa.text("SELECT version_num FROM public.alembic_version"))
@@ -59,12 +63,16 @@ async def verify_database_readiness(async_engine: AsyncEngine) -> None:
                 raise RuntimeError(f"Database Readiness Failure: alembic_version table is missing, empty, or unreadable: {e}")
 
             logger.info(f"Current Alembic revision verified: '{active_revision}'")
-            if active_revision != "0016":
-                raise RuntimeError(f"Database Migration Mismatch: expected revision '0016', got '{active_revision}'")
+            if active_revision != "0022":
+                raise RuntimeError(f"Database Migration Mismatch: expected revision '0022', got '{active_revision}'")
 
             # 4. Check function existence
             funcs_to_check = [
                 ("identity", "resolve_external_identity"),
+                ("identity", "provision_external_identity"),
+                ("identity", "create_web_session"),
+                ("identity", "read_web_session"),
+                ("identity", "delete_web_session"),
                 ("governance", "append_audit_event"),
                 ("governance", "reserve_storage_quota"),
                 ("governance", "release_storage_reservation"),

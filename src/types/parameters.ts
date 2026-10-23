@@ -187,7 +187,7 @@ export interface XpsEnergyCalibrationParams {
  */
 export interface XpsBackgroundSubtractionParams {
   /** Background subtraction method */
-  method: 'Shirley' | 'Linear' | 'Tougaard';
+  method: 'Shirley' | 'Linear' | 'Tougaard' | 'None';
   
   /** Number of iterations */
   iterations: number;
@@ -349,3 +349,4 @@ export interface ProcessingStepStatus {
   /** Summary text */
   summary: string;
 }
+

@@ -98,14 +98,6 @@ export function XRDReadinessPanel({
         <Metric label="Declared phases" value={hasDeclaredPhases ? 'Provided' : 'Optional'} />
         <Metric label="Reference match" value={referenceMatchEnabled ? 'Enabled' : 'Disabled'} />
       </div>
-      <div className="mt-2 rounded border border-amber-200 bg-amber-50 px-2 py-1.5">
-        <p className="text-[9px] font-bold uppercase tracking-wide text-amber-900">Boundary</p>
-        <ul className="mt-1 space-y-0.5 text-[10px] leading-relaxed text-amber-900">
-          <li>No chemical identity confirmation.</li>
-          <li>No phase purity confirmation.</li>
-          <li>Candidate evidence only when reference matching is used.</li>
-        </ul>
-      </div>
     </Panel>
   );
 }

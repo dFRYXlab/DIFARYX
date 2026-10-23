@@ -1,3 +1,4 @@
+import { describe, it, expect } from 'vitest';
 import assert from 'node:assert/strict';
 import {
   buildAggregateUploadedSnapshot,
@@ -8,21 +9,6 @@ import { saveUploadedSignalRun, type Technique, type UploadedSignalRun } from '.
 import { setStorage } from '../../../utils/localStorageSafe.js';
 import { createEvidenceBundleFromSnapshot, mergeEvidenceFilesIntoBundle } from '../../../runtime/evidenceBundle.js';
 import { normalizeUploadTechnique } from '../../../services/uploadService.js';
-
-let passed = 0;
-let failed = 0;
-
-function test(name: string, fn: () => void) {
-  try {
-    fn();
-    console.log(`  PASS ${name}`);
-    passed += 1;
-  } catch (error) {
-    console.error(`  FAIL ${name}`);
-    console.error(`    ${error instanceof Error ? error.message : String(error)}`);
-    failed += 1;
-  }
-}
 
 function memoryStorage(): Storage {
   const values = new Map<string, string>();
@@ -77,56 +63,49 @@ const storage = memoryStorage();
 setStorage(storage);
 (globalThis as typeof globalThis & { window: { localStorage: Storage } }).window = { localStorage: storage };
 
-console.log('\nstandalone evidence intake');
+describe('standalone evidence intake', () => {
+  it('requires a meaningful scientific objective', () => {
+    assert.equal(hasValidScientificObjective('short'), false);
+    assert.equal(hasValidScientificObjective('Evaluate spinel phase evidence'), true);
+  });
 
-test('requires a meaningful scientific objective', () => {
-  assert.equal(hasValidScientificObjective('short'), false);
-  assert.equal(hasValidScientificObjective('Evaluate spinel phase evidence'), true);
+  it('accepts only repository-supported parser formats', () => {
+    ['sample.csv', 'sample.txt', 'sample.xy', 'sample.dat'].forEach((name) => assert.equal(isSupportedEvidenceFile(name), true));
+    ['sample.pdf', 'sample.xlsx', 'sample.raw'].forEach((name) => assert.equal(isSupportedEvidenceFile(name), false));
+  });
+
+  it('preserves the canonical Raman technique label through the upload adapter', () => {
+    assert.equal(normalizeUploadTechnique('raman'), 'Raman');
+    assert.equal(normalizeUploadTechnique('RAMAN'), 'Raman');
+  });
+
+  it('extends a standalone bundle with an additional technique', () => {
+    const metadata = {
+      objective: 'Evaluate whether the evidence supports a spinel structure',
+      materialSystem: 'Cu-Fe-O',
+      decisionRequired: 'Select the next validation experiment',
+    };
+    const xrd = readyRun('upload-xrd', 'XRD', 'sample_xrd.xy');
+    const raman = readyRun('upload-raman', 'Raman', 'sample_raman.txt');
+    assert.equal(saveUploadedSignalRun(xrd), true);
+    assert.equal(saveUploadedSignalRun(raman), true);
+
+    const initialSnapshot = buildAggregateUploadedSnapshot([xrd], metadata);
+    const initialBundle = createEvidenceBundleFromSnapshot(initialSnapshot, { creationReason: 'user_selected_multiple_files' });
+    assert.deepEqual(initialSnapshot.availableTechniques, ['XRD']);
+
+    const extendedSnapshot = buildAggregateUploadedSnapshot([xrd, raman], metadata);
+    const extendedBase = createEvidenceBundleFromSnapshot(extendedSnapshot, { creationReason: 'uploaded_multi_file' });
+    const extendedBundle = mergeEvidenceFilesIntoBundle(
+      extendedBase,
+      initialBundle.files.filter((file) => file.status !== 'missing_required'),
+    );
+
+    assert.deepEqual(extendedSnapshot.availableTechniques, ['XRD', 'Raman']);
+    assert.equal(extendedSnapshot.evidenceEntries.length, 2);
+    assert.equal(extendedBundle.availableTechniques.includes('XRD'), true);
+    assert.equal(extendedBundle.availableTechniques.includes('Raman'), true);
+    assert.equal(extendedBundle.files.some((file) => file.fileId === xrd.id), true);
+    assert.equal(extendedBundle.files.some((file) => file.fileId === raman.id), true);
+  });
 });
-
-test('accepts only repository-supported parser formats', () => {
-  ['sample.csv', 'sample.txt', 'sample.xy', 'sample.dat'].forEach((name) => assert.equal(isSupportedEvidenceFile(name), true));
-  ['sample.pdf', 'sample.xlsx', 'sample.raw'].forEach((name) => assert.equal(isSupportedEvidenceFile(name), false));
-});
-
-test('preserves the canonical Raman technique label through the upload adapter', () => {
-  assert.equal(normalizeUploadTechnique('raman'), 'Raman');
-  assert.equal(normalizeUploadTechnique('RAMAN'), 'Raman');
-});
-
-test('extends a standalone bundle with an additional technique', () => {
-  const metadata = {
-    objective: 'Evaluate whether the evidence supports a spinel structure',
-    materialSystem: 'Cu-Fe-O',
-    decisionRequired: 'Select the next validation experiment',
-  };
-  const xrd = readyRun('upload-xrd', 'XRD', 'sample_xrd.xy');
-  const raman = readyRun('upload-raman', 'Raman', 'sample_raman.txt');
-  assert.equal(saveUploadedSignalRun(xrd), true);
-  assert.equal(saveUploadedSignalRun(raman), true);
-
-  const initialSnapshot = buildAggregateUploadedSnapshot([xrd], metadata);
-  const initialBundle = createEvidenceBundleFromSnapshot(initialSnapshot, { creationReason: 'user_selected_multiple_files' });
-  assert.deepEqual(initialSnapshot.availableTechniques, ['XRD']);
-
-  const extendedSnapshot = buildAggregateUploadedSnapshot([xrd, raman], metadata);
-  const extendedBase = createEvidenceBundleFromSnapshot(extendedSnapshot, { creationReason: 'uploaded_multi_file' });
-  const extendedBundle = mergeEvidenceFilesIntoBundle(
-    extendedBase,
-    initialBundle.files.filter((file) => file.status !== 'missing_required'),
-  );
-
-  assert.deepEqual(extendedSnapshot.availableTechniques, ['XRD', 'Raman']);
-  assert.equal(extendedSnapshot.evidenceEntries.length, 2);
-  assert.equal(extendedBundle.availableTechniques.includes('XRD'), true);
-  assert.equal(extendedBundle.availableTechniques.includes('Raman'), true);
-  assert.equal(extendedBundle.files.some((file) => file.fileId === xrd.id), true);
-  assert.equal(extendedBundle.files.some((file) => file.fileId === raman.id), true);
-});
-
-if (failed > 0) {
-  console.error(`\n${failed} standalone evidence intake test(s) failed.`);
-  process.exit(1);
-}
-
-console.log(`\n${passed} standalone evidence intake tests passed.`);

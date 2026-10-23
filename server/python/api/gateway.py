@@ -25,9 +25,16 @@ import time
 import uuid
 import datetime
 import hashlib
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 from contextvars import ContextVar
+
+if sys.platform == "win32":
+    try:
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    except Exception:
+        pass
 
 import numpy as np
 import pandas as pd
@@ -76,8 +83,12 @@ from api.routes.health import router as health_router
 from api.db import verify_database_readiness, engine
 from api.routes.me import router as me_router
 from api.routes.organizations import router as org_router
+from api.routes.auth_sessions import router as web_auth_router
+from api.routes.google_login import router as google_login_router
 from api.routes.projects import router as project_router
 from api.routes.datasets import router as dataset_router
+from api.routes.scientific_records import router as scientific_records_router
+from api.routes.authored_records import router as authored_records_router
 from api.routes.validation import router as validation_router
 
 # ============================================================================
@@ -180,6 +191,12 @@ async def lifespan(app: FastAPI):
     try:
         from api.auth.dependencies import get_token_verifier
         get_token_verifier()
+        from api.db.settings import settings as auth_settings
+        from urllib.parse import urlparse
+        if auth_settings.APP_ENV in ('production', 'staging'):
+            origin = urlparse(auth_settings.WEB_ORIGIN or '')
+            if origin.scheme != 'https' or not origin.netloc or origin.path not in ('', '/') or origin.query or origin.fragment or origin.username:
+                raise RuntimeError('WEB_ORIGIN must be an explicitly configured HTTPS origin')
     except Exception as e:
         logger.error(f"CRITICAL: Token verifier initialization failed: {e}")
         raise e
@@ -299,6 +316,11 @@ allowed_origins = [
     origin.strip() for origin in allowed_origins_env.split(",") if origin.strip()
 ]
 
+from api.db.settings import settings as cors_settings
+if cors_settings.APP_ENV in ('production', 'staging'):
+    # Cookie sessions are same-origin. Never inherit a permissive demo CORS list.
+    allowed_origins = [cors_settings.WEB_ORIGIN.rstrip('/')] if cors_settings.WEB_ORIGIN else []
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
@@ -319,8 +341,14 @@ app.include_router(health_router)
 # Register Phase 1A bootstrap and project endpoints
 app.include_router(me_router, prefix="/api/v1")
 app.include_router(org_router, prefix="/api/v1")
+app.include_router(web_auth_router, prefix="/api/v1")
+app.include_router(google_login_router, prefix="/api/v1")
 app.include_router(project_router, prefix="/api/v1")
 app.include_router(dataset_router, prefix="/api/v1")
+app.include_router(scientific_records_router, prefix="/api/v1")
+app.include_router(authored_records_router, prefix="/api/v1")
+from api.routes.experiments import router as experiments_router
+app.include_router(experiments_router, prefix="/api/v1")
 app.include_router(validation_router, prefix="/api/v1")
 
 

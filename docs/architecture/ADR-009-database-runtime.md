@@ -3,6 +3,10 @@
 ## Status
 Approved
 
+Authentication boundary update: [Authentication R1](AUTHENTICATION_R1.md) makes Firebase
+provisional and adds issuer-scoped identities and DIFARYX Web sessions. Membership,
+project authorization and transactional RLS decisions remain applicable.
+
 ## Context
 DIFARYX requires a secure, tenant-isolated runtime environment.
 * PostgreSQL Row Level Security (RLS) is applied to all tenant tables.

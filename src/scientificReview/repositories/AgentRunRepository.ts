@@ -25,9 +25,9 @@ export class ExistingAgentRunRepository implements AgentRunRepository {
   readonly compatibility: RepositoryCompatibilityMetadata = {
     delegatedHelpers: ['getRun', 'getRunsByProject', 'saveRun', 'saveAgentRunResult', 'loadAgentRunResult'],
     storageKeys: ['difaryx_runs', 'difaryx-agent-run:${projectId}'],
-    serializedSchema: 'AgentRun[] plus AgentRunResult per project',
-    readsLossless: true,
-    writesLossless: true,
+    serializedSchema: 'Legacy AgentRun[] plus project-scoped AgentRunResult summaries',
+    readsLossless: false,
+    writesLossless: false,
     legacyFormats: ['AgentRun[]', 'project-scoped AgentRunResult'],
     migration: 'deferred',
   };

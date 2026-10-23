@@ -209,10 +209,10 @@ class ContainerParserRunner(IsolatedParserRunner):
             "--pids-limit", "16",
             "--tmpfs", "/scratch:rw,size=16m",
             self.image_name,
-            "python3", "/tmp/difaryx_parser.pyz",
-            technique,
-            f"/tmp/{input_filename}",
-            "/scratch/result.json",
+            # Keep tmpfs mounted until the host has copied the result channel.
+            # The parser itself runs via bounded exec below; finally removes
+            # this container on success, failure, cancellation, or timeout.
+            "python3", "-c", "import time; time.sleep(300)",
         )
         self._assert_no_bind_mounts(cmd)
         return cmd
@@ -240,7 +240,14 @@ class ContainerParserRunner(IsolatedParserRunner):
         return cmd
 
     def _build_start_command(self, container_name: str) -> List[str]:
-        cmd = self._container_cmd("podman", "start", "-a", container_name)
+        cmd = self._container_cmd("podman", "start", container_name)
+        self._assert_no_bind_mounts(cmd)
+        return cmd
+
+    def _build_exec_command(self, container_name: str, technique: str, input_filename: str) -> List[str]:
+        cmd = self._container_cmd("podman", "exec", container_name,
+            "python3", "/tmp/difaryx_parser.pyz", technique,
+            f"/tmp/{input_filename}", "/scratch/result.json")
         self._assert_no_bind_mounts(cmd)
         return cmd
 
@@ -487,11 +494,17 @@ class ContainerParserRunner(IsolatedParserRunner):
             if copy_input_res.returncode != 0:
                 self._raise_process_error("Container input copy", copy_input_res)
 
-            # 4. Run parser inside container (exit 0 = envelope written).
+            # 4. Start the sandbox, then execute the parser with a deadline.
+            # Stopping the container before copy-out destroys its tmpfs result.
             start_cmd = self._build_start_command(container_name)
-            self._record_command("podman start -a", start_cmd)
+            self._record_command("podman start", start_cmd)
+            start_res = self._run_command(start_cmd, timeout=30.0)
+            if start_res.returncode != 0:
+                self._raise_process_error("Container start", start_res)
+            exec_cmd = self._build_exec_command(container_name, technique, input_filename)
+            self._record_command("podman exec parser", exec_cmd)
             try:
-                res = self._run_command(start_cmd, timeout=timeout)
+                res = self._run_command(exec_cmd, timeout=timeout)
             except subprocess.TimeoutExpired as exc:
                 self.last_container_diagnostics = self._collect_container_diagnostics(container_name)
                 inspect_summary, container_logs = self._diagnostic_summaries()

@@ -22,8 +22,10 @@ interface XRDReferenceMatchPanelProps {
   useRelativeIntensity: boolean;
   intensityToleranceRatio: number;
   allowUnknownSearch: boolean;
-  allowIdentityClaim: boolean;
-  allowPhasePurityClaim: boolean;
+  allowIdentityClaim?: boolean;
+  allowPhasePurityClaim?: boolean;
+  requireReferenceSetForMatch?: boolean;
+  requireSampleContextForTargetedMatch?: boolean;
   
   // Options
   matchModeOptions: Array<{ value: string; label: string }>;
@@ -44,6 +46,8 @@ interface XRDReferenceMatchPanelProps {
   onUseRelativeIntensityChange: (useRelativeIntensity: boolean) => void;
   onIntensityToleranceRatioChange: (intensityToleranceRatio: number) => void;
   onAllowUnknownSearchChange: (allowUnknownSearch: boolean) => void;
+  onRequireReferenceSetForMatchChange?: (value: boolean) => void;
+  onRequireSampleContextForTargetedMatchChange?: (value: boolean) => void;
 }
 
 function Panel({ title, icon, children }: { title: string; icon: React.ReactNode; children: React.ReactNode }) {
@@ -215,11 +219,16 @@ export function XRDReferenceMatchPanel({
   onUseRelativeIntensityChange,
   onIntensityToleranceRatioChange,
   onAllowUnknownSearchChange,
+  requireReferenceSetForMatch,
+  requireSampleContextForTargetedMatch,
+  onRequireReferenceSetForMatchChange,
+  onRequireSampleContextForTargetedMatchChange,
 }: XRDReferenceMatchPanelProps) {
   return (
-    <Panel title="Reference Candidate Match" icon={<FileText size={13} />}>
+    <Panel title="Reference candidate match" icon={<FileText size={13} />}>
       <div className="space-y-1.5">
         <XRDStatusText tone="info">XRD reference matching is candidate evidence only.</XRDStatusText>
+        <p className="text-[10px] text-text-muted">Known elements and declared phases are context hypotheses. Browser matching uses explicit candidate IDs, not the project name or those context fields. Reference source and named-set metadata do not verify catalogue provenance.</p>
       </div>
       <div className="mt-2 grid grid-cols-2 gap-2">
         <div className="col-span-2">
@@ -256,9 +265,27 @@ export function XRDReferenceMatchPanel({
             label="Candidate phase ids"
             value={(candidatePhaseIds || []).join(', ')}
             onChange={onCandidatePhaseIdsChange}
-            placeholder="e.g. cofe2o4_icsd_15342, sba15_amorphous_reference"
+            placeholder="e.g. cufe2o4, anatase_tio2"
           />
         </div>
+        {onRequireReferenceSetForMatchChange && (
+          <div className="col-span-2">
+            <XRDToggleField
+              label="Require reference set for match"
+              checked={Boolean(requireReferenceSetForMatch)}
+              onChange={onRequireReferenceSetForMatchChange}
+            />
+          </div>
+        )}
+        {onRequireSampleContextForTargetedMatchChange && (
+          <div className="col-span-2">
+            <XRDToggleField
+              label="Require sample context for targeted match"
+              checked={Boolean(requireSampleContextForTargetedMatch)}
+              onChange={onRequireSampleContextForTargetedMatchChange}
+            />
+          </div>
+        )}
       </div>
       
       {/* Overview Metrics for Advanced Matching Parameters */}
@@ -273,11 +300,6 @@ export function XRDReferenceMatchPanel({
           {useRelativeIntensity && <Metric label="Intensity tolerance" value={intensityToleranceRatio} />}
           <Metric label="Unknown search" value={allowUnknownSearch ? 'Enabled' : 'Disabled'} />
         </div>
-      </div>
-
-      <div className="mt-2 space-y-1">
-        <Metric label="Identity claim" value={allowIdentityClaim ? 'Enabled' : 'Blocked'} />
-        <Metric label="Phase purity claim" value={allowPhasePurityClaim ? 'Enabled' : 'Blocked'} />
       </div>
     </Panel>
   );

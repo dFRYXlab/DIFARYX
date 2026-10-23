@@ -3,6 +3,9 @@ import { getOrganizations } from '../services/api/organizations';
 import type { OrganizationResponse, ApiError } from '../services/api/types';
 import { useAuth } from './AuthContext';
 import { tokenProvider } from '../services/api/tokenProvider';
+import { userIdForOrganization } from '../services/api/webSession';
+import { setRecordScope, scopedRecordKey } from '../utils/recordNamespace';
+import { rememberOrganizationSelection } from './organizationSelectionStorage';
 
 export interface OrganizationContextType {
   organizations: OrganizationResponse[];
@@ -35,6 +38,8 @@ export function OrganizationProvider({ children }: { children: React.ReactNode }
     }
 
     if (!isAuthenticated) {
+      generationRef.current++;
+      abortControllerRef.current?.abort();
       setStatus('idle');
       setOrganizations([]);
       setActiveOrgState(null);
@@ -66,16 +71,21 @@ export function OrganizationProvider({ children }: { children: React.ReactNode }
         return;
       }
 
-      const savedId = localStorage.getItem(ORG_STORAGE_KEY);
+      const savedId = localStorage.getItem(scopedRecordKey(ORG_STORAGE_KEY));
       const isSavedValid = savedId ? list.some((o) => o.id === savedId) : false;
 
       if (list.length === 1) {
         const autoId = list[0].id;
+        const userId = userIdForOrganization(autoId);
+        if (userId) setRecordScope({ userId, organizationId: autoId });
         setActiveOrgState(autoId);
-        localStorage.setItem(ORG_STORAGE_KEY, autoId);
+        rememberOrganizationSelection(list.map(org => org.id), autoId);
         setStatus('ready');
       } else if (isSavedValid && savedId) {
+        const userId = userIdForOrganization(savedId);
+        if (userId) setRecordScope({ userId, organizationId: savedId });
         setActiveOrgState(savedId);
+        rememberOrganizationSelection(list.map(org => org.id), savedId);
         setStatus('ready');
       } else {
         setActiveOrgState(null);
@@ -95,6 +105,8 @@ export function OrganizationProvider({ children }: { children: React.ReactNode }
     if (authStatus === 'authenticated' || authStatus === 'guest') {
       loadOrganizations();
     } else if (authStatus === 'unauthenticated') {
+      generationRef.current++;
+      abortControllerRef.current?.abort();
       setOrganizations([]);
       setActiveOrgState(null);
       setStatus('idle');
@@ -114,15 +126,18 @@ export function OrganizationProvider({ children }: { children: React.ReactNode }
 
   const setActiveOrganizationId = useCallback((id: string | null) => {
     if (id) {
+      const userId = userIdForOrganization(id);
+      if (!userId || !organizations.some(o => o.id === id)) return;
+      setRecordScope({ userId, organizationId: id });
       setActiveOrgState(id);
-      localStorage.setItem(ORG_STORAGE_KEY, id);
+      rememberOrganizationSelection(organizations.map(org => org.id), id);
       setStatus('ready');
     } else {
       setActiveOrgState(null);
-      localStorage.removeItem(ORG_STORAGE_KEY);
+      rememberOrganizationSelection(organizations.map(org => org.id), null);
       setStatus('selection_required');
     }
-  }, []);
+  }, [organizations]);
 
   const value = React.useMemo(() => ({
     organizations,

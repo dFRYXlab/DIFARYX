@@ -7,6 +7,7 @@
  */
 
 import { MAX_PERSISTED_RUNS, MAX_PERSISTED_POINTS, type UploadedSignalRun } from '../data/uploadedSignalRuns';
+import { recordStorage } from './recordNamespace';
 
 // ---------------------------------------------------------------------------
 // Storage accessor — swappable for tests / SSR
@@ -15,7 +16,7 @@ import { MAX_PERSISTED_RUNS, MAX_PERSISTED_POINTS, type UploadedSignalRun } from
 let _storage: Storage | null | undefined;
 
 export function getStorage(): Storage | null {
-  if (_storage !== undefined) return _storage;
+  if (_storage !== undefined) return _storage ? recordStorage(_storage) : null;
   if (typeof globalThis !== 'undefined' && globalThis.localStorage) {
     _storage = globalThis.localStorage;
   } else if (typeof window !== 'undefined' && window.localStorage) {
@@ -23,7 +24,7 @@ export function getStorage(): Storage | null {
   } else {
     _storage = null;
   }
-  return _storage;
+  return _storage ? recordStorage(_storage) : null;
 }
 
 /** Install a mock storage (for tests). Pass null to explicitly disable. */
@@ -78,7 +79,8 @@ export function compactRunForStorage(
   return {
     ...run,
     points,
-    extractedFeatures: run.extractedFeatures.slice(0, 12),
+    featureCount: run.featureCount ?? run.extractedFeatures.length,
+    extractedFeatures: [],
   };
 }
 
@@ -158,7 +160,7 @@ export function safeSetRuns(
   if (!storage) return { ok: false, notice: null };
 
   // Enforce hard cap before writing
-  const capped = runs.slice(0, maxRuns);
+  const capped = runs.slice(0, maxRuns).map((run) => compactRunForStorage(run));
 
   let payload: string;
   try {

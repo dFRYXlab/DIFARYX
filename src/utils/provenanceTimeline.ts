@@ -1,3 +1,4 @@
+import { getRecordStorage } from './recordNamespace';
 /**
  * Provenance Timeline Utility
  * 
@@ -34,7 +35,7 @@ export function logSessionActivity(
   if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return;
   const key = 'difaryx-session-portability-log-v1';
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = getRecordStorage().getItem(key);
     let logs = [];
     if (raw) {
       const parsed = JSON.parse(raw);
@@ -45,7 +46,7 @@ export function logSessionActivity(
       type,
       description
     });
-    window.localStorage.setItem(key, JSON.stringify(logs.slice(0, 50)));
+    getRecordStorage().setItem(key, JSON.stringify(logs.slice(0, 50)));
   } catch (e) {
     console.warn('Failed to log portability action:', e);
   }
@@ -61,7 +62,7 @@ export function getProvenanceTimelineEvents(projectIdFilter?: string): TimelineE
   // Helper to resolve project name from project notebooks
   const getProjectName = (pId: string): string => {
     try {
-      const rawProjects = window.localStorage.getItem('difaryx_user_project_notebooks');
+      const rawProjects = getRecordStorage().getItem('difaryx_user_project_notebooks');
       if (rawProjects) {
         const projects = JSON.parse(rawProjects) as ProjectNotebook[];
         const found = projects.find(p => p.id === pId);
@@ -73,7 +74,7 @@ export function getProvenanceTimelineEvents(projectIdFilter?: string): TimelineE
 
   // 1. Project creation
   try {
-    const rawProjects = window.localStorage.getItem('difaryx_user_project_notebooks');
+    const rawProjects = getRecordStorage().getItem('difaryx_user_project_notebooks');
     if (rawProjects) {
       const projects = JSON.parse(rawProjects) as ProjectNotebook[];
       projects.forEach(p => {
@@ -116,7 +117,7 @@ export function getProvenanceTimelineEvents(projectIdFilter?: string): TimelineE
   } else {
     // Collect all project IDs from notebooks plus standalone
     try {
-      const rawProjects = window.localStorage.getItem('difaryx_user_project_notebooks');
+      const rawProjects = getRecordStorage().getItem('difaryx_user_project_notebooks');
       if (rawProjects) {
         const projects = JSON.parse(rawProjects) as ProjectNotebook[];
         projects.forEach(p => projectIds.push(p.id));
@@ -148,7 +149,7 @@ export function getProvenanceTimelineEvents(projectIdFilter?: string): TimelineE
 
   // 4. Notebook saves
   try {
-    const rawEntries = window.localStorage.getItem('difaryx-workflow-notebook-entries');
+    const rawEntries = getRecordStorage().getItem('difaryx-workflow-notebook-entries');
     if (rawEntries) {
       const entries = JSON.parse(rawEntries);
       if (Array.isArray(entries)) {
@@ -170,7 +171,7 @@ export function getProvenanceTimelineEvents(projectIdFilter?: string): TimelineE
 
   // 5. Report exports
   try {
-    const rawLedger = window.localStorage.getItem('difaryx-approval-ledger:v1');
+    const rawLedger = getRecordStorage().getItem('difaryx-approval-ledger:v1');
     if (rawLedger) {
       const ledger = JSON.parse(rawLedger);
       if (ledger && typeof ledger === 'object' && Array.isArray(ledger.entries)) {
@@ -195,7 +196,7 @@ export function getProvenanceTimelineEvents(projectIdFilter?: string): TimelineE
 
   // 6. Session imports/exports
   try {
-    const rawPortability = window.localStorage.getItem('difaryx-session-portability-log-v1');
+    const rawPortability = getRecordStorage().getItem('difaryx-session-portability-log-v1');
     if (rawPortability) {
       const logs = JSON.parse(rawPortability);
       if (Array.isArray(logs)) {

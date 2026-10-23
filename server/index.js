@@ -13,6 +13,15 @@ const PORT = process.env.PORT || 8080;
 app.use(cors());
 app.use(express.json({ limit: "5mb" }));
 
+// Legacy reasoning has no project/session authorization: explicitly selected demo only.
+app.use((req, res, next) => {
+  if (req.method === 'POST' && (process.env.WORKSPACE_DATA_MODE ?? process.env.VITE_WORKSPACE_DATA_MODE) !== 'demo') {
+    res.status(503).json({ error: 'Customer reasoning is unavailable until DIFARYX project authorization is connected.' });
+    return;
+  }
+  next();
+});
+
 // ---------------------------------------------------------------------------
 // Gemini client (@google/genai)
 //   - Uses Vertex AI via ADC when a project is configured (no API key needed)
@@ -50,16 +59,16 @@ function safeParseJson(text = "") {
   }
 }
 
-function fallbackDecision(reasoningMode = "fallback") {
+function fallbackDecision(reasoningMode = "unavailable") {
   return {
     final_decision:
-      "Spinel ferrite phase is likely present based on the provided XRD peak evidence.",
-    claimStatus: "supported",
-    validationState: "complete",
+      "Automated reasoning unavailable. Manual scientific review required.",
+    claimStatus: "inconclusive",
+    validationState: "requires_validation",
     evidence: [
-      "Key diffraction peaks align with a spinel ferrite reference pattern.",
-      "No dominant impurity phase is indicated in the provided peak list.",
-      "The observed pattern is consistent with crystalline ferrite screening evidence."
+      "Automated provider reasoning was not executed or encountered a provider error.",
+      "Raw experimental signal and extracted peaks remain available for manual inspection.",
+      "Requires comparison against verified reference library before assignment."
     ],
     reasoningMode
   };
@@ -200,54 +209,36 @@ Return ONLY valid JSON in this exact format:
 }`;
 }
 
-function generateSimulatedReasoning(packet, modelName, providerName, errorMsg = "API key was reported as leaked.") {
-  const topCandidate = packet.candidates?.[0] || { label: "unknown", score: 0.5 };
-
-  const evidenceSummary = [
-    `Analyzing ${packet.context?.toUpperCase() || 'Spectra'} signal with feature count ${packet.signalSummary?.featureCount || 0}.`,
-    `Top candidate is ${topCandidate.label} with matching score of ${(topCandidate.score * 100).toFixed(1)}%.`,
-    `Fused evidence evaluation yields a score of ${(packet.fusedScore * 100).toFixed(1)}%.`
-  ];
-
-  const rejectedAlternatives = [];
-  if (packet.candidates && packet.candidates.length > 1) {
-    for (let i = 1; i < Math.min(4, packet.candidates.length); i++) {
-      const cand = packet.candidates[i];
-      rejectedAlternatives.push(`${cand.label} rejected due to lower feature match score (${(cand.score * 100).toFixed(1)}% vs ${(topCandidate.score * 100).toFixed(1)}%).`);
-    }
-  } else {
-    rejectedAlternatives.push("No alternative candidates met the criteria.");
-  }
-
-  const decisionLogic = `The reasoning process completed using deterministic evidence evaluation (${modelName}). Evaluated detected features for ${packet.materialSystem}. The evidence supports ${topCandidate.label} as the dominant phase based on a feature match score of ${(topCandidate.score * 100).toFixed(1)}%. Uncertainty is bounded by missing or unexplained features.`;
-
-  const uncertainty = packet.uncertaintyFlags || ["No significant uncertainty factors identified."];
-  if (packet.candidates?.[0]?.missingFeatures?.length > 0) {
-    uncertainty.push(`Missing expected features for ${topCandidate.label}: ${packet.candidates[0].missingFeatures.join(', ')}`);
-  }
-
-  const recommendedNextStep = packet.context === 'xrd'
-    ? 'Validate with complementary techniques (XPS for oxidation state, Raman for local structural modes) to resolve validation gaps.'
-    : 'Compare candidate patterns with local references or database entries to improve assignment confidence.';
-
+function generateSimulatedReasoning(packet, modelName, providerName, errorMsg = "Provider unavailable") {
   const isLeaked = errorMsg.includes("leaked") || errorMsg.includes("Leaked");
-  const fallbackReason = isLeaked ? "Leaked API Key" : (errorMsg.includes("401") ? "401 Unauthorized" : errorMsg);
+  const fallbackReason = isLeaked ? "Security Policy Check" : (errorMsg.includes("401") ? "401 Unauthorized" : errorMsg);
 
   return {
-    primaryResult: topCandidate.label,
-    confidence: Number(topCandidate.score.toFixed(2)),
-    evidenceSummary,
-    rejectedAlternatives,
-    decisionLogic,
-    uncertainty,
-    recommendedNextStep,
+    primaryResult: "Automated reasoning unavailable — manual scientific review required",
+    confidence: 0.0,
+    evidenceSummary: [
+      `Signal context: ${packet.context?.toUpperCase() || 'Spectra'} with ${packet.signalSummary?.featureCount || 0} detected features.`,
+      `Provider reasoning unavailable (${fallbackReason}). Automated conclusion omitted to preserve scientific integrity.`,
+      `Extracted features remain available for manual crystallographic or spectroscopic evaluation.`
+    ],
+    rejectedAlternatives: [],
+    decisionLogic: `Automated provider reasoning was not completed (${fallbackReason}). No synthetic conclusions generated. Manual validation against standard reference databases is required.`,
+    uncertainty: [
+      "Automated reasoning unavailable",
+      "Requires independent technique validation",
+      ...(packet.uncertaintyFlags || [])
+    ],
+    recommendedNextStep: packet.context === 'xrd'
+      ? 'Perform manual peak matching against verified local reference databases or execute complementary techniques (XPS, Raman).'
+      : 'Verify peak positions against standard reference spectra tables.',
     metadata: {
       provider: providerName,
       model: modelName,
-      durationMs: 120,
+      durationMs: 0,
       timestamp: new Date().toISOString(),
       fallbackUsed: true,
-      fallbackReason: fallbackReason
+      fallbackReason: fallbackReason,
+      validationStatus: "requires_validation"
     }
   };
 }

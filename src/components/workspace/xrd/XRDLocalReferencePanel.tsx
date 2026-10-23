@@ -10,8 +10,10 @@ import React from 'react';
 import { Layers, Save, RotateCcw, CheckCircle2, Trash2 } from 'lucide-react';
 import type { XRDLocalReferenceMetadata, XRDLocalReferenceParseResult } from '../../../types/xrdLocalReference';
 import type { XRDStoredLocalReferenceRecord } from '../../../data/xrdLocalReferences';
+import { getXrdLocalReferenceValidationLevelLabel } from '../../../data/xrdLocalReferences';
 
 interface XRDLocalReferencePanelProps {
+  storageIssue?: string | null;
   // Parse preview state
   parsePreview: XRDLocalReferenceParseResult;
   validationLevel: string;
@@ -113,6 +115,7 @@ function XRDFieldLabel({ label }: { label: string }) {
 }
 
 export function XRDLocalReferencePanel({
+  storageIssue,
   parsePreview,
   validationLevel,
   validationLevelLabel,
@@ -168,12 +171,13 @@ export function XRDLocalReferencePanel({
           </div>
           <div className="mt-2 grid grid-cols-2 gap-1">
             <Metric label="Import status" value={getValidationStatusLabel(parsePreview.status)} />
-            <Metric label="Validation level" value={validationLevelLabel} />
+            <Metric label="Preview validation level" value={validationLevelLabel} />
             <Metric label="Approval status" value={approvalStatusLabel} />
             <Metric label="Backend use" value={backendUseStatusLabel} />
             <Metric label="Saved draft" value={latestDraft?.sourceFileName ?? 'None'} />
             <Metric label="Curated set" value={curatedReferenceSetId ?? 'Not selected'} />
           </div>
+          {storageIssue && <p role="alert" className="mt-2 rounded border border-red-200 bg-red-50 px-2 py-1.5 text-[10px] leading-relaxed text-red-900">{storageIssue}</p>}
           <p className="mt-2 rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10px] leading-relaxed text-amber-900">
             Approval only allows request-scoped local reference matching. Approval does not confirm chemical identity or phase purity. Local reference provenance remains user/lab responsibility.
           </p>
@@ -316,7 +320,7 @@ export function XRDLocalReferencePanel({
               <div className="mt-2 grid grid-cols-2 gap-1">
                 <Metric label="Saved draft" value={latestDraft.sourceFileName} />
                 <Metric label="Saved at" value={formatTimestamp(latestDraft.savedAt)} />
-                <Metric label="Validation level" value={validationLevelLabel} />
+                <Metric label="Saved validation level" value={getXrdLocalReferenceValidationLevelLabel(latestDraft.validationLevel)} />
                 <Metric label="Import status" value={getValidationStatusLabel(latestDraft.validationStatus)} />
                 <Metric label="Stored peaks" value={latestDraft.parseResult.peaks.length} />
                 <Metric label="Eligibility" value={latestDraftEligible ? 'Parser eligible' : 'Blocked'} />
@@ -326,7 +330,7 @@ export function XRDLocalReferencePanel({
                     ? formatTimestamp(latestDraft.approvedAt)
                     : 'Not approved'}
                 />
-                <Metric label="Backend ready" value={latestDraftApprovedForBackend ? 'Yes' : 'No'} />
+                <Metric label="Matching approval" value={latestDraftApprovedForBackend ? 'Granted' : 'Required'} />
               </div>
               {latestDraftBlockers.length > 0 ? (
                 <div className="mt-2 rounded border border-amber-200 bg-amber-50 px-2 py-1.5">

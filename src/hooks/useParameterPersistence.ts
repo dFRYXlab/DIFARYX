@@ -1,3 +1,4 @@
+import { getRecordStorage } from '../utils/recordNamespace';
 /**
  * Parameter Persistence Hook
  * 
@@ -55,7 +56,7 @@ function loadParameters<T extends TechniqueParameters>(
 ): T {
   try {
     const key = getStorageKey(technique);
-    const stored = localStorage.getItem(key);
+    const stored = getRecordStorage().getItem(key);
     
     if (!stored) {
       return defaults;
@@ -81,7 +82,7 @@ function saveParameters<T extends TechniqueParameters>(
   try {
     const key = getStorageKey(technique);
     const serialized = JSON.stringify(parameters);
-    localStorage.setItem(key, serialized);
+    getRecordStorage().setItem(key, serialized);
   } catch (error) {
     console.warn(`Failed to save parameters for ${technique}:`, error);
   }
@@ -129,7 +130,7 @@ export function useParameterPersistence<T extends TechniqueParameters>(
 export function clearStoredParameters(technique: 'xrd' | 'xps' | 'ftir' | 'raman'): void {
   try {
     const key = getStorageKey(technique);
-    localStorage.removeItem(key);
+    getRecordStorage().removeItem(key);
   } catch (error) {
     console.warn(`Failed to clear parameters for ${technique}:`, error);
   }
@@ -144,7 +145,7 @@ export function clearStoredParameters(technique: 'xrd' | 'xps' | 'ftir' | 'raman
 export function hasStoredParameters(technique: 'xrd' | 'xps' | 'ftir' | 'raman'): boolean {
   try {
     const key = getStorageKey(technique);
-    return localStorage.getItem(key) !== null;
+    return getRecordStorage().getItem(key) !== null;
   } catch (error) {
     return false;
   }

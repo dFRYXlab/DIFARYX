@@ -7,13 +7,15 @@ import React, {
   useState,
   ReactNode,
 } from 'react';
+import { clearLegacyAuth, getServerAuthProfile, restoreWebSession, signOutWebSession, subscribeWebSession, usesServerAuthentication } from '../services/api/webSession';
 
 export interface AuthUser {
   name: string;
   email: string;
   organization?: string;
   picture?: string;
-  provider?: 'google' | 'email' | 'guest';
+  provider?: 'google' | 'email' | 'guest' | 'server';
+  userId?: string;
 }
 
 export type AuthStatus =
@@ -30,7 +32,7 @@ interface AuthContextType {
   isLoading: boolean;
   error: string | null;
   signIn: (user: AuthUser) => void;
-  signOut: () => void;
+  signOut: () => Promise<boolean>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -56,7 +58,7 @@ function authDebug(message: string, details?: unknown) {
 
 function getStatusForUser(user: AuthUser | null): AuthStatus {
   if (!user) return 'unauthenticated';
-  return user.provider === 'google' ? 'authenticated' : 'guest';
+  return 'guest'; // A demo profile is application entry, never customer authentication.
 }
 
 function normalizeStoredUser(user: Partial<AuthUser>): AuthUser | null {
@@ -77,6 +79,7 @@ function clearStoredAuth() {
 }
 
 function restoreStoredAuthState(): AuthState {
+  if (usesServerAuthentication()) return { status: 'initializing', user: null, error: null };
   authDebug('[auth] provider init start');
 
   if (typeof window === 'undefined') {
@@ -107,22 +110,7 @@ function restoreStoredAuthState(): AuthState {
       return { status, user, error: null };
     }
 
-    const legacyGoogleProfile = localStorage.getItem(LEGACY_GOOGLE_AUTH_KEY);
-    if (legacyGoogleProfile) {
-      const legacyUser = JSON.parse(legacyGoogleProfile) as Partial<AuthUser>;
-      const user = normalizeStoredUser({
-        ...legacyUser,
-        provider: 'google',
-      });
-
-      if (user) {
-        localStorage.setItem(AUTH_KEY, 'true');
-        localStorage.setItem(PROFILE_KEY, JSON.stringify(user));
-        authDebug('[auth] restored local session: true');
-        authDebug('[auth] provider user found: true');
-        return { status: 'authenticated', user, error: null };
-      }
-    }
+    localStorage.removeItem(LEGACY_GOOGLE_AUTH_KEY);
 
     authDebug('[auth] restored local session: false');
     authDebug('[auth] provider user found: false');
@@ -141,10 +129,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authState, setAuthState] = useState<AuthState>(() => restoreStoredAuthState());
 
   useEffect(() => {
+    if (usesServerAuthentication()) {
+      let alive = true;
+      const sync = () => {
+        if (!alive) return;
+        const user = getServerAuthProfile();
+        setAuthState({ status: user ? 'authenticated' : 'unauthenticated', user, error: null });
+      };
+      const unsubscribe = subscribeWebSession(sync);
+      restoreWebSession().then(sync).catch(error => {
+        if (alive) setAuthState({ status: 'error', user: null, error: error instanceof Error ? error.message : 'Server session could not be restored.' });
+      });
+      return () => { alive = false; unsubscribe(); };
+    }
     if (authState.status === 'initializing' && typeof window !== 'undefined') {
       setAuthState(restoreStoredAuthState());
     }
-  }, [authState.status]);
+  }, []);
 
   useEffect(() => {
     authDebug(`[auth] status changed: ${authState.status}`);
@@ -152,6 +153,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signIn = useCallback((newUser: AuthUser) => {
     try {
+      if (usesServerAuthentication()) {
+        const user = getServerAuthProfile();
+        if (!user) throw new Error('Server sign-in must be verified by the identity provider.');
+        setAuthState({ status: 'authenticated', user, error: null });
+        return;
+      }
       const normalizedUser = normalizeStoredUser(newUser);
       if (!normalizedUser) throw new Error('Auth profile is missing required fields');
 
@@ -168,14 +175,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const signOut = useCallback(() => {
-    clearStoredAuth();
-    setAuthState({ status: 'unauthenticated', user: null, error: null });
+  const signOut = useCallback(async () => {
+    try {
+      if (usesServerAuthentication()) await signOutWebSession();
+      else { clearStoredAuth(); clearLegacyAuth(); }
+      setAuthState({ status: 'unauthenticated', user: null, error: null });
+      return true;
+    } catch {
+      setAuthState(state => ({ ...state, error: 'Server logout failed. Retry before leaving this device.' }));
+      return false;
+    }
   }, []);
 
   const value = useMemo(() => {
     const isAuthenticated =
-      authState.status === 'authenticated' || authState.status === 'guest';
+      authState.status === 'authenticated';
 
     return {
       status: authState.status,

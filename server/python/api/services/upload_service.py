@@ -403,6 +403,9 @@ class UploadService:
                                 "session_expired",
                                 f"expire-reclaim-{session_id}",
                             )
+                        # Expiry is a durable terminal transition, despite the
+                        # error response. Otherwise UnitOfWork rolls it back.
+                        await session.commit()
                         raise UploadExpiredError("Upload session has expired")
                     else:
                         existing = await UploadSessionRepository.get_upload_session(
@@ -460,10 +463,8 @@ class UploadService:
 
         logger.info(
             "upload.streaming_complete",
-            session_id=str(claimed.session_id),
-            dataset_id=str(claimed.dataset_id),
-            byte_size=result.byte_size,
-            sha256=result.sha256_hex,
+            extra={"session_id": str(claimed.session_id), "dataset_id": str(claimed.dataset_id),
+                   "byte_size": result.byte_size, "sha256": result.sha256_hex},
         )
         return StreamingPutResult(
             staging_key=result.staging_key,
@@ -538,13 +539,27 @@ class UploadService:
                     session, organization_id, row["dataset_id"]
                 )
                 if obj:
+                    from api.validation.checks import verify_authoritative_object
+                    integrity = await verify_authoritative_object(
+                        store=self._store,
+                        object_key=obj["object_key"],
+                        expected_byte_size=row["expected_byte_size"],
+                        persisted_byte_size=obj["byte_size"],
+                        authoritative_sha256=obj.get("authoritative_sha256"),
+                    )
+                    if not integrity.passed:
+                        raise StoragePromotionError(
+                            f"Finalized source is unavailable or failed integrity verification: {integrity.failure_code}"
+                        )
+                    dataset = await DatasetRepository.get_dataset(session, organization_id, row["dataset_id"])
                     return FinalizeUploadResponse(
                         dataset_id=row["dataset_id"],
-                        dataset_status="pending_validation",
+                        dataset_status=str(dataset["dataset_status"]),
                         original_object_id=obj["id"],
                         upload_session_id=session_id,
                         session_status="finalized",
                     )
+                raise StoragePromotionError("Finalized source metadata is unavailable")
 
             # Check if dataset already has an original object (e.g. from another session)
             existing_obj = await DatasetObjectRepository.get_dataset_object(
@@ -572,6 +587,9 @@ class UploadService:
                         "session_expired",
                         f"expire-reclaim-{session_id}",
                     )
+                    # Preserve the terminal state and quota release before the
+                    # public 410 response leaves this transaction scope.
+                    await session.commit()
                 raise UploadExpiredError("Upload session has expired")
 
             if row["session_status"] != "uploaded":
@@ -626,7 +644,7 @@ class UploadService:
                     promote_result.sha256_hex,
                 )
             except IntegrityError as ie:
-                logger.warning("upload.finalize_unique_constraint_violated", session_id=str(session_id), error=str(ie))
+                logger.warning("upload.finalize_unique_constraint_violated", extra={"session_id": str(session_id), "error": str(ie)})
                 raise DatasetStateError("Dataset already has an original object")
 
             with_res = await UploadSessionRepository.get_session_with_reservation(
@@ -676,11 +694,9 @@ class UploadService:
 
         logger.info(
             "upload.finalized",
-            session_id=str(session_id),
-            dataset_id=str(row["dataset_id"]),
-            object_key=row["object_key"],
-            byte_size=promote_result.byte_size,
-            sha256=promote_result.sha256_hex,
+            extra={"session_id": str(session_id), "dataset_id": str(row["dataset_id"]),
+                   "object_key": row["object_key"], "byte_size": promote_result.byte_size,
+                   "sha256": promote_result.sha256_hex},
         )
 
         return FinalizeUploadResponse(

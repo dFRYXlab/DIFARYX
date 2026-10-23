@@ -105,7 +105,7 @@ export const XRD_PHASE_DATABASE: XrdPhaseReference[] = [
   {
     "id": "cufe2o4",
     "name": "Copper Ferrite (Cubic)",
-    "formula": "Fe(CuO2)2",
+    "formula": "CuFe2O4",
     "family": "spinel ferrite",
     "crystalSystem": "cubic",
     "spaceGroup": "Fd-3m",

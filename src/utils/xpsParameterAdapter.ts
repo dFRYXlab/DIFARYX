@@ -35,6 +35,17 @@ export function convertToXpsProcessingParams(
     hasAnyParams = true;
   }
 
+  // Survey screening never derives an energy correction from a selected standard.
+  if (!params.region || params.region === 'Survey') params.energyShift = 0;
+
+  // v2 peak detection noise multiplier
+  const surveyPeakNoiseMultiplier = effectiveValues['surveyPeakNoiseMultiplier'];
+  if (typeof surveyPeakNoiseMultiplier === 'number') {
+    params.surveyPeakNoiseMultiplier = surveyPeakNoiseMultiplier;
+    hasAnyParams = true;
+  }
+
+  // Legacy v1 peak prominence preserved without reinterpretation into v2 sigma semantics
   const surveyPeakProminence = effectiveValues['surveyPeakProminence'];
   if (typeof surveyPeakProminence === 'number' && Number.isFinite(surveyPeakProminence)) {
     params.peakProminence = surveyPeakProminence;
@@ -42,27 +53,26 @@ export function convertToXpsProcessingParams(
   }
 
   const surveyPeakMinDistance = effectiveValues['surveyPeakMinDistance'];
-  if (typeof surveyPeakMinDistance === 'number' && Number.isFinite(surveyPeakMinDistance)) {
+  if (typeof surveyPeakMinDistance === 'number') {
     params.peakMinDistance = surveyPeakMinDistance;
     hasAnyParams = true;
   }
 
   // Background subtraction
   const backgroundMethod = effectiveValues['backgroundMethod'];
-  if (backgroundMethod === 'Shirley' || backgroundMethod === 'Tougaard' || backgroundMethod === 'Linear') {
-    params.backgroundMethod = backgroundMethod as 'Shirley' | 'Tougaard' | 'Linear';
+  if (backgroundMethod === 'Shirley' || backgroundMethod === 'Tougaard' || backgroundMethod === 'Linear' || backgroundMethod === 'None') {
+    params.backgroundMethod = backgroundMethod as 'Shirley' | 'Tougaard' | 'Linear' | 'None';
     hasAnyParams = true;
   }
 
-  // Smoothing (XPS uses smoothingWindowSize, not method)
-  // Workspace has smoothingMethod but agent uses smoothingWindowSize
-  // Map method to window size: Savitzky-Golay -> 5, Moving Average -> 3
+  // Only the implemented moving average may execute. None means no smoothing.
   const smoothingMethod = effectiveValues['smoothingMethod'];
   if (smoothingMethod === 'Savitzky-Golay') {
-    params.smoothingWindowSize = 5;
-    hasAnyParams = true;
-  } else if (smoothingMethod === 'Moving Average') {
-    params.smoothingWindowSize = 3;
+    params.smoothingMethod = 'Savitzky-Golay'; hasAnyParams = true;
+  }
+  if (smoothingMethod === 'None' || smoothingMethod === 'Moving Average') {
+    params.smoothingMethod = smoothingMethod;
+    params.smoothingWindowSize = smoothingMethod === 'None' ? 1 : 3;
     hasAnyParams = true;
   }
 

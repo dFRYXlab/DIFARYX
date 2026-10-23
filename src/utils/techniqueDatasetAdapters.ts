@@ -9,16 +9,19 @@
  *  - No scientific logic lives here — all processing is in the runners.
  *  - When dataPoints is empty, signal arrays are empty; callers must guard
  *    before invoking the runners (Q1: skip runner, fall back to detectedFeatures).
- *  - XPS: binding energy must be descending (high→low, XPS convention).
- *    If the caller provides ascending data, this adapter silently re-sorts.
- *  - FTIR: absorbance path only. Transmittance conversion is out of scope
- *    (see PATCH_10_7E Q3); add it here in a future patch if needed.
+ *  - XPS: explicitly labeled binding energy (eV); preserve monotonic acquisition.
+ *    The runner uses a descending numerical view and restores acquisition order.
+ *  - FTIR: copy explicitly labeled absorbance or percent transmittance into
+ *    separate input fields; the runner performs any conversion.
  */
 
 import type { DemoDataset } from '../data/demoProjects';
 import type { RamanDataset } from '../data/ramanDemoData';
 import type { XpsDataset } from '../data/xpsDemoData';
 import type { FtirDataset } from '../data/ftirDemoData';
+import { assertVibrationalAxes } from './vibrationalProcessing';
+import { assertXpsSourceAxes, assertXpsSourcePoints } from './xpsSourceInput';
+import { ftirSignalFromSource } from './ftirSignalRepresentation';
 
 // ---------------------------------------------------------------------------
 // Raman
@@ -33,6 +36,7 @@ import type { FtirDataset } from '../data/ftirDemoData';
  * Callers should check `signal.ramanShift.length > 0` before running.
  */
 export function demoDatasetToRamanDataset(dataset: DemoDataset): RamanDataset {
+  assertVibrationalAxes(dataset.xLabel, dataset.yLabel, 'raman');
   return {
     id: dataset.id,
     label: dataset.fileName,
@@ -56,22 +60,13 @@ export function demoDatasetToRamanDataset(dataset: DemoDataset): RamanDataset {
  *   x → bindingEnergy (eV)
  *   y → intensity (counts)
  *
- * XPS convention requires binding energy in **descending** order (high→low).
- * If the source data is ascending, this adapter silently re-sorts the pairs
- * so a wrongly-ordered dataset cannot produce a silent mismatch downstream.
- * The guard is also tested in the unit tests (Q2).
+ * Explicit metadata establishes binding energy in eV and intensity units.
+ * Both monotonic acquisition directions are preserved; display orientation is separate.
  */
 export function demoDatasetToXpsDataset(dataset: DemoDataset): XpsDataset {
-  const points = dataset.dataPoints;
-
-  // Determine whether data is already in descending BE order.
-  const isDescending =
-    points.length < 2 || points[0].x >= points[points.length - 1].x;
-
-  // Sort descending if needed (clone to avoid mutating module-level data).
-  const orderedPoints = isDescending
-    ? points
-    : [...points].sort((a, b) => b.x - a.x);
+  assertXpsSourceAxes(dataset.xLabel, dataset.yLabel);
+  assertXpsSourcePoints(dataset.dataPoints);
+  const orderedPoints = dataset.dataPoints; // preserve acquisition; runner orients a derived view
 
   return {
     id: dataset.id,
@@ -96,20 +91,16 @@ export function demoDatasetToXpsDataset(dataset: DemoDataset): XpsDataset {
 /**
  * Map a DemoDataset to the FtirDataset shape.
  *   x → wavenumber (cm⁻¹, high-to-low FTIR convention preserved as-is)
- *   y → absorbance (a.u.)
- *
- * Transmittance → absorbance conversion is explicitly out of scope.
+ *   y → the source representation explicitly established by its axis label.
  */
 export function demoDatasetToFtirDataset(dataset: DemoDataset): FtirDataset {
+  assertVibrationalAxes(dataset.xLabel, dataset.yLabel, 'ftir');
   return {
     id: dataset.id,
     label: dataset.fileName,
     sampleName: dataset.sampleName,
     fileName: dataset.fileName,
-    signal: {
-      wavenumber: dataset.dataPoints.map((p) => p.x),
-      absorbance: dataset.dataPoints.map((p) => p.y),
-    },
+    signal: ftirSignalFromSource(dataset.dataPoints, dataset.yLabel),
     baseline: [],
     bands: [],
     matches: [],

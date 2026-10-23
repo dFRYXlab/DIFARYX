@@ -107,8 +107,7 @@ async def streaming_put(
     except Exception as e:
         logger.warning(
             "upload.streaming_failed",
-            session_id=str(session_id),
-            error=str(e),
+            extra={"session_id": str(session_id), "error": str(e)},
         )
         failure_code = "streaming_error"
         if "checksum" in str(e).lower():
@@ -127,7 +126,7 @@ async def streaming_put(
                 claimed.staging_key,
             )
         except Exception as record_err:
-            logger.error("upload.record_failure_failed", error=str(record_err))
+            logger.error("upload.record_failure_failed", extra={"error": str(record_err)})
 
         raise
 

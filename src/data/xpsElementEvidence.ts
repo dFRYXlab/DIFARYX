@@ -1,3 +1,4 @@
+import { getRecordStorage } from '../utils/recordNamespace';
 /**
  * XPS Element-Focused Evidence — local persistence
  *
@@ -36,7 +37,7 @@ function canUseStorage(): boolean {
 function readAll(): XpsElementEvidenceRecord[] {
   if (!canUseStorage()) return [];
   try {
-    const raw = window.localStorage.getItem(XPS_ELEMENT_EVIDENCE_KEY);
+    const raw = getRecordStorage().getItem(XPS_ELEMENT_EVIDENCE_KEY);
     return raw ? (JSON.parse(raw) as XpsElementEvidenceRecord[]) : [];
   } catch {
     return [];
@@ -46,7 +47,7 @@ function readAll(): XpsElementEvidenceRecord[] {
 function writeAll(records: XpsElementEvidenceRecord[]): void {
   if (!canUseStorage()) return;
   try {
-    window.localStorage.setItem(XPS_ELEMENT_EVIDENCE_KEY, JSON.stringify(records));
+    getRecordStorage().setItem(XPS_ELEMENT_EVIDENCE_KEY, JSON.stringify(records));
   } catch {
     // Silently ignore quota errors.
   }

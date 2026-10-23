@@ -16,40 +16,12 @@ export function convertToFtirProcessingParams(
   effectiveValues: Record<string, TechniqueParameterValue>
 ): FtirProcessingParams | undefined {
   const params: FtirProcessingParams = {};
-  let hasAnyParams = false;
-
-  // Baseline correction
-  const baselineMethod = effectiveValues['baselineMethod'];
-  if (baselineMethod === 'Rubberband' || baselineMethod === 'ALS' || baselineMethod === 'Polynomial' || baselineMethod === 'None') {
-    params.baselineMethod = baselineMethod as any;
-    hasAnyParams = true;
+  const mapping = {"baselineMethod": "baselineMethod", "smoothingMethod": "smoothingMethod", "smoothingWindow": "smoothingWindowSize", "bandThreshold": "bandProminence", "minimumBandDistance": "bandMinDistance", "normalization": "normalization", "wavenumberMin": "wavenumberMin", "wavenumberMax": "wavenumberMax", "signalRepresentation": "signalMode", "peakDirection": "peakDirection"} as const;
+  for (const [control, target] of Object.entries(mapping)) {
+    const value = effectiveValues[control];
+    if (value !== undefined && value !== null) Object.assign(params, { [target]: value });
   }
-
-  // Smoothing
-  const smoothingMethod = effectiveValues['smoothingMethod'];
-  if (smoothingMethod === 'Savitzky-Golay' || smoothingMethod === 'Moving Average') {
-    params.smoothingMethod = smoothingMethod as 'Savitzky-Golay' | 'Moving Average';
-    hasAnyParams = true;
-  }
-
-  // Band detection
-  const bandThreshold = effectiveValues['bandThreshold'];
-  if (typeof bandThreshold === 'number' && bandThreshold >= 0.01 && bandThreshold <= 1) {
-    params.bandMinHeight = bandThreshold;
-    hasAnyParams = true;
-  }
-
-  // Wavenumber range (affects baseline and band detection)
-  const wavenumberMin = effectiveValues['wavenumberMin'];
-  const wavenumberMax = effectiveValues['wavenumberMax'];
-  if (typeof wavenumberMin === 'number' && typeof wavenumberMax === 'number') {
-    // Store for reference but FTIR agent doesn't have explicit range params
-    // This would affect the input data filtering
-    hasAnyParams = true;
-  }
-
-  // Return undefined if no parameters were set (use defaults)
-  return hasAnyParams ? params : undefined;
+  return Object.keys(params).length ? params : undefined;
 }
 
 /**

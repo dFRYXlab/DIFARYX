@@ -4,19 +4,13 @@ import { Link, useNavigate, useLocation } from "react-router-dom";
 import { Button } from "../components/ui/Button";
 import { Card, CardContent } from "../components/ui/Card";
 import { useAuth, type AuthUser } from "../contexts/AuthContext";
-import {
-  getGoogleOAuthClientId,
-  getGoogleOAuthClientIdSource,
-} from "../utils/googleOAuthConfig";
-
-const GOOGLE_CLIENT_ID = getGoogleOAuthClientId();
-const GOOGLE_CLIENT_ID_SOURCE = getGoogleOAuthClientIdSource();
-
+import { getServerAuthProfile, signInServerEmail, startGoogleLogin, usesServerAuthentication } from '../services/api/webSession';
 export default function SignIn() {
   const navigate = useNavigate();
   const location = useLocation();
   const { signIn } = useAuth();
-  const googleConfigured = Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID || GOOGLE_CLIENT_ID);
+  const serverAuth = usesServerAuthentication();
+  const googleConfigured = serverAuth;
   const [emailMode, setEmailMode] = useState(false);
   const [createMode, setCreateMode] = useState(false);
   const [name, setName] = useState("");
@@ -48,51 +42,38 @@ export default function SignIn() {
       provider: "guest" as const,
     }
   ) => {
+    if (serverAuth) {
+      setEmailError('Guest entry is available in the separately configured demo. Server Workspace requires a verified account.');
+      return;
+    }
     signIn(profile);
     navigate(from, { replace: true });
   };
 
-  const handleGoogleLogin = () => {
-    console.log("[SignIn] Google login button clicked");
-    setEmailError("");
-
-    if (!GOOGLE_CLIENT_ID) {
-      console.warn("[SignIn] Google OAuth client ID is not configured");
-      setEmailError(
-        "Google sign-in is not configured. Continue as Guest / Researcher or use Email."
-      );
-      return;
-    }
-
-    console.log("[SignIn] Google client ID configured via:", GOOGLE_CLIENT_ID_SOURCE);
-
-    const redirectUri = `${window.location.origin}/auth/callback`;
-    console.log("[SignIn] Redirect URI:", redirectUri);
-    console.log("[SignIn] Intended destination after auth:", from);
-
-    // Store the intended destination in sessionStorage
-    sessionStorage.setItem("auth_redirect_to", from);
-
-    const params = new URLSearchParams({
-      client_id: GOOGLE_CLIENT_ID,
-      redirect_uri: redirectUri,
-      response_type: "token",
-      scope: "openid email profile",
-      include_granted_scopes: "true",
-      prompt: "select_account",
-    });
-
-    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
-    console.log("[SignIn] Redirecting to:", authUrl);
-
-    window.location.href = authUrl;
+  const handleGoogleLogin = async () => {
+    setEmailError('');
+    try { await startGoogleLogin(); }
+    catch (error) { setEmailError(error instanceof Error ? error.message : 'Google login failed'); }
   };
 
-  const handleEmailSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleEmailSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
     if (!email.trim() || !password.trim()) {
       setEmailError("Enter an email and password to continue.");
+      return;
+    }
+
+    if (serverAuth) {
+      try {
+        await signInServerEmail(email.trim(), password);
+        const profile = getServerAuthProfile();
+        if (!profile) throw new Error('Server sign-in could not be verified.');
+        signIn(profile);
+        navigate(from, { replace: true });
+      } catch (error) {
+        setEmailError(error instanceof Error ? error.message : 'Server sign-in failed.');
+      } finally { setPassword(''); }
       return;
     }
 
@@ -106,6 +87,10 @@ export default function SignIn() {
 
   const handleCreateSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (serverAuth) {
+      setEmailError('Use an existing identity-provider account. Account creation is not configured for this server.');
+      return;
+    }
 
     if (!name.trim() || !email.trim() || !password.trim()) {
       setEmailError("Enter a name, email, and password to create an account.");
@@ -152,6 +137,7 @@ export default function SignIn() {
                 Access scientific workflows, notebooks, and autonomous agent
                 reasoning.
               </p>
+              {!serverAuth && <p className="mt-2 text-sm text-slate-500">Demo access creates a local guest profile, not a customer account or server session.</p>}
             </div>
 
             <Card className="border-slate-200 bg-white shadow-2xl shadow-slate-200/70">
@@ -194,7 +180,7 @@ export default function SignIn() {
                     </Button>
                     {!googleConfigured && (
                       <p className="text-center text-[10px] font-semibold text-amber-600 bg-amber-50 rounded border border-amber-200/50 py-1.5 px-2">
-                        Google authentication is not configured in this demo build.
+                        Google authentication is not configured in this build.
                       </p>
                     )}
 
@@ -374,7 +360,7 @@ export default function SignIn() {
                 )}
 
                 <p className="pt-2 text-center text-xs text-slate-500">
-                  Uses bundled scientific datasets.
+                  {serverAuth ? 'Uses your authenticated server Workspace.' : 'Uses bundled scientific datasets.'}
                 </p>
               </CardContent>
             </Card>

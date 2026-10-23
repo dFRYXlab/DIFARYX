@@ -18,10 +18,10 @@ export interface CurrentUserResponse {
 
 export interface OrganizationResponse {
   id: string;
-  slug: string;
+  slug?: string;
   displayName: string;
-  planTier: string;
-  isActive: boolean;
+  planTier?: string;
+  isActive?: boolean;
 }
 
 export interface ProjectResponse {
@@ -38,7 +38,7 @@ export interface ProjectResponse {
 export interface PaginatedProjectsResponse {
   projects: ProjectResponse[];
   nextCursor: string | null;
-  requestId: string;
+  requestId?: string;
 }
 
 export interface ApiError {
