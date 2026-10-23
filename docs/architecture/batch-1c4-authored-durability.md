@@ -1,5 +1,7 @@
 # Project-owned authored scientific records (Batch 1C.4)
 
+> Integrated runtime update (2026-10-23): the current schema head is **0022**. This document describes historical Batch 1C.4 / 0019. Deploy the complete ordered chain 0017 → 0018 → 0019 → 0020 → 0021 → 0022; runtime readiness requires exactly 0022. Historical migration contracts remain unchanged. Revisions 0017–0020 intentionally reject automatic downgrade; rollback of persisted identity/scientific data requires a reviewed forward migration or recovery procedure. No migration is applied by this note.
+
 ## Inventory and boundary
 
 Before this batch, Agent investigations used `agentInvestigationRepository`

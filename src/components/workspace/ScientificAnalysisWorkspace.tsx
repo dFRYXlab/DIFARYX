@@ -108,6 +108,27 @@ interface WorkspaceFile {
   nextExperiment: string;
   quality: string;
   datasetSha256?: string | null;
+  parserExecution?: UploadedSignalRun['parserExecution'];
+  validationStatus?: string;
+}
+
+/** Manual review markers cannot create a scientific validation result. */
+export function nextWorkspaceReviewStatus(status: WorkspaceFile['status']): WorkspaceFile['status'] {
+  return status === 'Needs review' ? 'Processed' : 'Needs review';
+}
+
+/** Parser execution and content identity do not imply a saved or validated Result. */
+export function WorkspaceSourceMetadata({ source }: { source: Pick<WorkspaceFile,
+  'filename' | 'datasetSha256' | 'parserExecution' | 'validationStatus'> }) {
+  const parserLabels = { local: 'Local parser', backend: 'Backend parser', local_fallback: 'Local parser after backend failure' };
+  const digest = typeof source.datasetSha256 === 'string' && /^[a-f0-9]{64}$/i.test(source.datasetSha256)
+    ? `sha256:${source.datasetSha256}` : 'Not recorded';
+  return <>
+    <MetadataRow label="Source" value={source.filename} />
+    <MetadataRow label="Parser" value={source.parserExecution ? parserLabels[source.parserExecution.origin] ?? 'Not recorded' : 'Not recorded'} />
+    <MetadataRow label="SHA-256 of supplied file" value={digest} />
+    <MetadataRow label="Validation status" value={source.validationStatus === 'not_run' ? 'Not run' : source.validationStatus ?? 'Not recorded'} />
+  </>;
 }
 
 const TECHNIQUE_META: Record<TechniqueId, { label: string; color: string; soft: string; role: string }> = {
@@ -781,12 +802,7 @@ export function ScientificAnalysisWorkspace({
     setFiles((prev) =>
       prev.map((f) => {
         if (f.id !== fileId) return f;
-        const nextStatus =
-          f.status === 'Validated'
-            ? 'Processed'
-            : f.status === 'Processed'
-              ? 'Needs review'
-              : 'Validated';
+        const nextStatus = nextWorkspaceReviewStatus(f.status);
         return { ...f, status: nextStatus };
       })
     );
@@ -1007,6 +1023,8 @@ export function ScientificAnalysisWorkspace({
       nextExperiment: 'Review the uploaded condition lock and collect the missing validation evidence before advancing a scientific conclusion.',
       quality: run.evidenceQuality.label,
       datasetSha256: run.datasetSha256 ?? null,
+      parserExecution: run.parserExecution,
+      validationStatus: run.canonicalResult?.validationStatus ?? 'not_run',
     };
     setFiles((current) => [uploaded, ...current.filter((item) => item.id !== uploaded.id)]);
     setSelectedId(uploaded.id);
@@ -1415,7 +1433,7 @@ export function ScientificAnalysisWorkspace({
             {activeInspectorTab === 'data' && <div className="space-y-4">
               <div>
                 <div className="mb-2 flex items-center justify-between"><SectionLabel>Source metadata</SectionLabel><span className={`rounded px-1.5 py-0.5 text-[8.5px] font-semibold ${statusClass[file.status]}`}>{file.status}</span></div>
-                <dl><MetadataRow label="Filename" value={file.filename} /><MetadataRow label="File type" value={`.${file.extension.toLowerCase()} · ${file.points.length} rows`} /><MetadataRow label="Technique" value={meta.label} /><MetadataRow label="Upload date" value={file.uploadedAt} /><MetadataRow label="Instrument" value={file.instrument} /><MetadataRow label="Sample ID" value={file.sampleId} /><MetadataRow label="Conditions" value="Ambient · standard scan · condition lock CL-074" /><MetadataRow label="Units" value={`${file.xLabel} · ${file.yLabel}`} /><MetadataRow label="Parser status" value="Accepted · schema mapped" /><MetadataRow label="Data quality" value={file.quality} /><MetadataRow label="Provenance" value={file.datasetSha256 ? `sha256:${file.datasetSha256.slice(0, 3)}…${file.datasetSha256.slice(-3)} · verified backend source` : "sha256:9f2…c18 · immutable source"} /></dl>
+                <dl><MetadataRow label="Filename" value={file.filename} /><MetadataRow label="File type" value={`.${file.extension.toLowerCase()} · ${file.points.length} rows`} /><MetadataRow label="Technique" value={meta.label} /><MetadataRow label="Upload date" value={file.uploadedAt} /><MetadataRow label="Instrument" value={file.instrument} /><MetadataRow label="Sample ID" value={file.sampleId} /><MetadataRow label="Conditions" value="Not recorded" /><MetadataRow label="Units" value={`${file.xLabel} · ${file.yLabel}`} /><MetadataRow label="Data quality" value={file.quality} /><WorkspaceSourceMetadata source={file} /></dl>
               </div>
               <div className="border-t border-slate-200 pt-3">
                 <SectionLabel>Run context</SectionLabel>
@@ -1491,8 +1509,8 @@ export function ScientificAnalysisWorkspace({
               </div>
 
               <div className="rounded-lg bg-slate-950 p-3 text-white">
-                <p className="text-[10px] font-bold text-slate-300">File Provenance Digest</p>
-                <p className="mt-1 font-mono text-[9.5px] text-emerald-400">{fileDetailsModalItem.datasetSha256 ? `sha256:${fileDetailsModalItem.datasetSha256}` : 'sha256:9f2b84e1a09c4d28e71c89f029a17c18'}</p>
+                <p className="text-[10px] font-bold text-slate-300">Source provenance</p>
+                <dl><WorkspaceSourceMetadata source={fileDetailsModalItem} /></dl>
                 <p className="mt-1 text-[9px] text-slate-400">Points count: {fileDetailsModalItem.points.length} | Peak count: {fileDetailsModalItem.peaks.length}</p>
               </div>
             </div>
