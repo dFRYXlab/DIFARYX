@@ -364,15 +364,16 @@ describe('DIFARYX — PARITY-R1 Acceptance Suite', () => {
   // PARITY-M: Demo dataset adapter fidelity
   // --------------------------------------------------------------------------
   it('PARITY-M: Adapters preserve data point coordinates, labels, and enforce technique conventions', () => {
-    // XPS requires descending binding energy
+    // Acquisition order and x/y pairing are independent of display orientation.
     const ascendingXps = makeSyntheticDemoDataset('xps-asc', 'XPS', [
       { x: 920, y: 10 },
       { x: 930, y: 50 },
       { x: 940, y: 20 },
     ]);
     const adaptedXps = demoDatasetToXpsDataset(ascendingXps);
-    expect(adaptedXps.signal.bindingEnergy[0]).toBe(940);
-    expect(adaptedXps.signal.bindingEnergy[2]).toBe(920);
+    expect(adaptedXps.signal.bindingEnergy).toEqual([920, 930, 940]);
+    expect(adaptedXps.signal.intensity).toEqual([10, 50, 20]);
+    expect(ascendingXps.dataPoints).toEqual([{ x: 920, y: 10 }, { x: 930, y: 50 }, { x: 940, y: 20 }]);
 
     // Raman preserves coordinate order as provided
     const ramanPoints = [
@@ -388,6 +389,39 @@ describe('DIFARYX — PARITY-R1 Acceptance Suite', () => {
   });
 
   // --------------------------------------------------------------------------
+  it('PARITY-M: opposite XPS acquisitions preserve pairing and equivalent science without mutation', () => {
+    const points = Array.from({ length: 121 }, (_, i) => ({ x: 900 + i * 0.5,
+      y: 20 + 1000 * Math.exp(-Math.pow((900 + i * 0.5 - 933.5) / 1.5, 2)) }));
+    const ascending = makeSyntheticDemoDataset('xps-order-asc', 'XPS', points);
+    const descending = makeSyntheticDemoDataset('xps-order-desc', 'XPS', points.slice().reverse());
+    const before = JSON.stringify([ascending, descending]);
+    const a = demoDatasetToXpsDataset(ascending), d = demoDatasetToXpsDataset(descending);
+    const inputBefore = JSON.stringify([a, d]);
+    const parameters = { region: 'Survey', smoothingMethod: 'None', smoothingWindowSize: 1,
+      backgroundMethod: 'Linear', peakProminence: 0.05 } as const;
+    const ar = runXpsProcessing(a, parameters), dr = runXpsProcessing(d, parameters);
+    expect(JSON.stringify([ascending, descending])).toBe(before);
+    expect(JSON.stringify([a, d])).toBe(inputBefore);
+    expect(ar.signal.bindingEnergy).toEqual(points.map(p => p.x));
+    expect(dr.signal.bindingEnergy).toEqual(points.map(p => p.x).reverse());
+    expect(ar.signal.intensity).toEqual(dr.signal.intensity.slice().reverse());
+    expect(ar.baseline).toEqual(dr.baseline.slice().reverse());
+    expect(ar.peaks.length).toBeGreaterThan(0);
+    expect(ar.peaks.length).toBe(dr.peaks.length);
+    ar.peaks.forEach((peak, index) => {
+      expect(peak.bindingEnergy).toBeCloseTo(dr.peaks[index].bindingEnergy, 10);
+      expect(peak.intensity).toBeCloseTo(dr.peaks[index].intensity, 10);
+      expect(peak.fwhm).toBeCloseTo(dr.peaks[index].fwhm, 10);
+    });
+  });
+
+  it('PARITY-M: duplicate and non-monotonic XPS coordinates remain rejected', () => {
+    for (const xs of [[920, 930, 930], [920, 940, 930]]) {
+      expect(() => demoDatasetToXpsDataset(makeSyntheticDemoDataset('invalid-order', 'XPS',
+        xs.map((x, i) => ({ x, y: i + 1 }))))).toThrow('INVALID_SCIENTIFIC_INPUT');
+    }
+  });
+
   // PARITY-N: Error resilience
   // --------------------------------------------------------------------------
   it('PARITY-N: Empty data points handled gracefully without throwing unhandled exceptions', () => {
