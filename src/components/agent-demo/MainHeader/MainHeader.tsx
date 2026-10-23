@@ -35,6 +35,9 @@ export function MainHeader({
             <h1 className="text-base font-bold text-white">
               DIFARYX Agent {agentVersion}
             </h1>
+            <span className="px-2 py-0.5 rounded-full bg-blue-500/10 border border-blue-400/30 text-blue-300 text-[9px] font-bold uppercase tracking-wider">
+              Public Beta
+            </span>
             {isLiveExecution && (
               <span className="px-2 py-0.5 rounded-full bg-cyan-400/10 border border-cyan-400/30 text-cyan-300 text-[9px] font-bold uppercase tracking-wider animate-pulse">
                 Live

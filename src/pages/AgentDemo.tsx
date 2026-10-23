@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { Graph } from '../components/ui/Graph';
 import { Card } from '../components/ui/Card';
+import { EmptyStateCard } from '../components/ui/EmptyStateCard';
 import { DashboardLayout } from '../components/layout/DashboardLayout';
 import { useAuth } from '../contexts/AuthContext';
 import { useXrdWorkflowRuntime, getStageLabel, isXrdBackendEvidenceRecord } from '../context/XrdWorkflowRuntimeContext';
@@ -57,7 +58,6 @@ import { callReasoningAPI } from '../server/api/reasoning';
 import { getProviderStatus } from '../server/llm/router';
 import type { ReasoningOutput, ToolResult } from '../agent/mcp/types';
 import {
-  createProcessingResultFromXrdDemo,
   getLatestProcessingResult,
   getProcessingResult,
   normalizeNotebookTemplateMode,
@@ -77,9 +77,9 @@ import {
   StandaloneEvidenceEmptyState,
 } from '../components/agent-demo/EvidenceIntake/EvidenceIntake';
 import { MainHeader } from '../components/agent-demo/MainHeader';
-import { CenterColumn } from '../components/agent-demo/CenterColumn';
+import { LegacyCenterColumn as CenterColumn } from '../components/agent-demo/CenterColumn/LegacyCenterColumn';
 import type { ScientificStageId } from '../components/agent-demo/CenterColumn/CompactWorkflowStepper';
-import { RightPanel } from '../components/agent-demo/RightPanel';
+
 import { MultiTechPopover } from '../components/agent-demo/MultiTechPopover';
 import { type EvidenceNode, type FusionResult, type PeakInput } from '../engines/fusionEngine';
 import { ClaimBoundaryService } from '../scientificReview/services/claimBoundaryService';
@@ -2216,9 +2216,9 @@ function AgentDemoContent({ routeContext, standaloneStart }: { routeContext: Evi
       return routeProcessingResult ??
         evidenceSnapshot.reportContext ??
         getLatestProcessingResult(selectedProject.id) ??
-        createProcessingResultFromXrdDemo(selectedProject.id, workspaceParameters);
+        null;
     },
-    [searchParams, selectedProject.id, evidenceSnapshot.reportContext, workspaceParameters],
+    [searchParams, selectedProject.id, evidenceSnapshot.reportContext],
   );
 
   const showFeedback = (message: string) => {
@@ -3272,6 +3272,10 @@ function AgentDemoContent({ routeContext, standaloneStart }: { routeContext: Evi
   };
 
   const handleRefineInterpretation = () => {
+    if (!workflowProcessingResult) {
+      showFeedback('No committed scientific processing result available.');
+      return;
+    }
     if (guardConnectedRuntime('Interpretation refinement', 'interpretation_refinement', 'Local interpretation refinement preview', 'medium')) return;
     compatibilityNotebookHandoffService.saveProcessing(workflowProcessingResult);
     const refinement = compatibilityNotebookHandoffService.refine(workflowProcessingResult, templateMode);
@@ -3286,6 +3290,10 @@ function AgentDemoContent({ routeContext, standaloneStart }: { routeContext: Evi
   };
 
   const handleSaveToNotebook = () => {
+    if (!workflowProcessingResult) {
+      showFeedback('No committed scientific processing result available.');
+      return;
+    }
     if (guardConnectedRuntime('Notebook handoff', 'notebook_commit', 'Notebook memory handoff preview', 'low')) return;
     if (currentResult) {
       const runResult = toAgentRunResult(
@@ -3361,7 +3369,11 @@ function AgentDemoContent({ routeContext, standaloneStart }: { routeContext: Evi
   };
 
   const handleOpenSourceProcessing = () => {
-    navigate(workflowProcessingResult.sourceRoute);
+    if (workflowProcessingResult?.sourceRoute) {
+      navigate(workflowProcessingResult.sourceRoute);
+    } else {
+      navigate(`/workspace?project=${encodeURIComponent(selectedProject.id)}`);
+    }
   };
 
   const handleViewClaimBoundary = () => {
@@ -3673,6 +3685,27 @@ function AgentDemoContent({ routeContext, standaloneStart }: { routeContext: Evi
 
   const runtimeGovernance = runtimeContext;
 
+  const requestedProjectParam = searchParams.get('project');
+  const isUnknownProject = Boolean(requestedProjectParam && !isKnownProjectId(requestedProjectParam));
+
+  if (isUnknownProject) {
+    return (
+      <DashboardLayout>
+        <div className="flex h-full flex-col items-center justify-center p-6 bg-slate-50">
+          <div className="max-w-md w-full">
+            <EmptyStateCard
+              type="not_executed"
+              title="No Committed Scientific Workflow"
+              description="No committed scientific workflow is available for this project. Run and commit an analysis from a technique workspace before opening Notebook or Agent."
+              actionText="Open Technique Workspace"
+              onAction={() => navigate('/workspace')}
+            />
+          </div>
+        </div>
+      </DashboardLayout>
+    );
+  }
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#F7F9FC] text-slate-700 font-sans">
       <style>{`
@@ -3697,20 +3730,6 @@ function AgentDemoContent({ routeContext, standaloneStart }: { routeContext: Evi
           </div>
         </div>
       )}
-
-      {/* Invalid project fallback banner */}
-      {(() => {
-        const requested = searchParams.get('project');
-        if (requested && !isKnownProjectId(requested)) {
-          return (
-            <div className="shrink-0 border-b border-amber-300 bg-amber-50 px-4 py-2 text-[11px] text-amber-900">
-              <span className="font-semibold">Project not found.</span>{' '}
-              Showing the default project context.
-            </div>
-          );
-        }
-        return null;
-      })()}
 
       {/* COMPACT SINGLE-ROW HEADER */}
       <header className="relative z-30 flex h-14 shrink-0 items-center gap-3 border-b border-slate-200 bg-white px-4">
@@ -4231,33 +4250,7 @@ function AgentDemoContent({ routeContext, standaloneStart }: { routeContext: Evi
           onExportReport={() => { setActiveScientificStage('memory'); handleExportReport(); }}
         />
 
-        {/* Right Panel */}
-        <RightPanel
-          agentContext={agentContext}
-          mode={agentState.mode}
-          activeStage={activeScientificStage}
-          onSaveToNotebook={handleSaveToNotebook}
-          onExportReport={handleExportReport}
-          draftParameters={draftParameters}
-          onDraftParameterChange={handleDraftParameterChange}
-          onApplyParameters={handleApplyParameters}
-          onResetParameters={handleResetParameters}
-          isConditionLocked={isConditionLocked}
-          onUnlockConditions={handleUnlockConditions}
-          onLockConditions={handleLockConditions}
-          evidenceWorkspace={evidenceWorkspace}
-          registryProject={registryProject}
-          toolTrace={agentState.toolTrace}
-          runtimeMode={runtimeMode}
-          approvalLedgerProjectId={selectedProject.id}
-          approvalLedgerBundleId={evidenceBundle?.bundleId ?? `single-${selectedProject.id}`}
-          modelMode={agentState.modelMode}
-          llmState={agentState.llmState}
-          researchEvidence={agentState.researchEvidence}
-          reasoningProvenance={agentState.provenance}
-          claimBoundary={agentState.claimBoundary}
-          bundleLabel={bundleDisplayLabel}
-        />
+
       </div>
       )}
       <EvidenceIntakeDrawer
