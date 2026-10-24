@@ -169,3 +169,7 @@ backend/test_stdout.txt
 # The same private browser exports can also be saved in nested directories.
 **/exported_session.difaryx
 **/difaryx-session-*.difaryx
+
+# Local AI-tool instructions are not part of the published source.
+.clinerules/
+/AGENTS.md

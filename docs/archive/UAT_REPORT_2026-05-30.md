@@ -79,7 +79,7 @@ The "Continue as Guest / Researcher" button (line 222–231) calls `enterDemo()`
 
 **PASS** — The local reference validation system (`src/engines/reasoningEngine/knowledgeBase/`) includes TiO₂ rules with anatase/rutile XRD reference positions. The XRD engine (`server/python/xrd_engine/services/reference_db_service.py`) handles reference database operations.
 
-**Major Issue:** Reference matching requires approved references. The code checks for `not_reviewed`, `requires_peak_extraction`, `requires_converter`, `unsupported_format`, `corrupted_file`, `parse_error`, `not_supported_yet` status flags (per AGENTS.md). If no approved references exist, matching silently produces no results rather than displaying a clear "No approved references available" message.
+**Major Issue:** Reference matching requires approved references. The code checks for `not_reviewed`, `requires_peak_extraction`, `requires_converter`, `unsupported_format`, `corrupted_file`, `parse_error`, `not_supported_yet` status flags (per the [historical agent guide](https://github.com/thenwrps/DIFARYX-demo/blob/eb88328716e90eb6b318ae0f06b40068b091f7e1/AGENTS.md), since retired from current HEAD). If no approved references exist, matching silently produces no results rather than displaying a clear "No approved references available" message.
 
 ---
 

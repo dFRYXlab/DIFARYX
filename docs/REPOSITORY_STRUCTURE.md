@@ -40,7 +40,7 @@ Exposure was a tracked artifact in this private repository and its existing Git 
 - Keep `UNIVERSAL_VALIDATION_REPORT.md`: `scripts/runReasoningValidation.ts` writes this exact root path. Moving it alone would break the tool's documented output convention.
 - Keep `_cockpit_layout.tsx` for now: although not a module entry, root `src/**/*.tsx` participates in Tailwind scanning; deleting it could remove CSS utilities. It is also referenced by historical reports. CSS-equivalence review is outside this minimal cleanup.
 - Keep Remotion config/scripts/dependencies: the referenced Remotion source is absent from tracked HEAD. Retiring the video workflow requires an owner decision; no dependency removal is inferred from that absence.
-- Keep `DESIGN.md`, `PRODUCT.md`, `AGENTS.md`, current README and existing archived evidence: distinct responsibilities; no proven duplicate requiring removal. Archived reports retain historical path references, not current setup commands. Historical release claims do not establish current scientific or Production acceptance.
+- Keep `DESIGN.md`, `PRODUCT.md`, current README and existing archived evidence: distinct responsibilities; no proven duplicate requiring removal. The later AI-rule removal retires tracked `AGENTS.md`, `.agents/`, `.clinerules/` and the obsolete `docs/ANTIGRAVITY_PLAN.md` coding-agent handoff; architecture, scientific, audit, privacy, licensing and public-readiness documentation remain. Archived reports retain historical path references, not current setup commands. Historical release claims do not establish current scientific or Production acceptance.
 - Keep `LICENSE`: licensing is an owner policy decision.
 
 ## Branch recommendations (no deletions)

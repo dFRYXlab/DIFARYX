@@ -380,7 +380,7 @@ Exit Code: 0
 
 For questions or issues:
 - Check `DEPLOYMENT.md` for troubleshooting
-- Review `AGENTS.md` for project context
+- Review the current [README](../../README.md) and [architecture notes](../architecture/) for project context; the repository AI-rule guide has been retired.
 - Check Cloud Run logs: `gcloud run services logs read difaryx-agent-demo`
 
 ---
