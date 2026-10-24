@@ -19,7 +19,7 @@ export default defineConfig([
     },
   },
   {
-    files: ['server/**/*.js', 'test-*.js', 'src/**/*.verify.js'],
+    files: ['server/**/*.js', 'scripts/diagnostics/*.js', 'src/**/*.verify.js'],
     languageOptions: {
       globals: globals.node,
     },
