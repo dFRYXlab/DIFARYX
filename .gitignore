@@ -165,3 +165,7 @@ backend/test_stdout.txt
 # Browser scientific-session exports contain local state, not source fixtures.
 /exported_session.difaryx
 /difaryx-session-*.difaryx
+
+# The same private browser exports can also be saved in nested directories.
+**/exported_session.difaryx
+**/difaryx-session-*.difaryx
