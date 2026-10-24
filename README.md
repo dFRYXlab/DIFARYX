@@ -8,6 +8,8 @@ The current repository is a deterministic frontend demo for materials-characteri
 
 DIFARYX was built for **OpenAI Build Week** using **Codex with GPT-5.6**.
 
+For current source/service boundaries, relocated diagnostics and cleanup dispositions, see [Repository structure](docs/REPOSITORY_STRUCTURE.md).
+
 ## Track
 
 **Work and Productivity**
