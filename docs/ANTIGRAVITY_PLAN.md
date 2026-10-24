@@ -10,7 +10,7 @@ Do not start backend or cloud integration yet.
 
 Goals:
 
-- Read `AGENTS.md`, this plan, and the architecture notes.
+- Read this plan and the [architecture notes](architecture/). Repository AI-rule bundles have been retired; use the current task's instructions for agent-specific guidance.
 - Inspect `src/App.tsx`, `src/pages/AgentDemo.tsx`, `src/data/demoProjects.ts`, `src/components/ui/Graph.tsx`, and `src/types/agent.ts`.
 - Run `npm.cmd run build`.
 - Start the dev server only if visual verification is needed.

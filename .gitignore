@@ -172,3 +172,4 @@ backend/test_stdout.txt
 
 # Local AI-tool instructions are not part of the published source.
 .clinerules/
+/AGENTS.md
