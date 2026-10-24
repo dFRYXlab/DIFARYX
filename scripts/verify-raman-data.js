@@ -4,7 +4,7 @@
  */
 
 // Import the data (we'll use dynamic import since this is ESM)
-import { RAMAN_REFERENCE_DATA } from './src/data/ramanReferenceData.ts';
+import { RAMAN_REFERENCE_DATA } from '../src/data/ramanReferenceData.ts';
 
 console.log('=== Raman Reference Data Verification ===\n');
 
