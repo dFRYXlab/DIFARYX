@@ -10,6 +10,8 @@ DIFARYX was built for **OpenAI Build Week** using **Codex with GPT-5.6**.
 
 For current source/service boundaries, relocated diagnostics and cleanup dispositions, see [Repository structure](docs/REPOSITORY_STRUCTURE.md).
 
+**Publication status:** This existing repository is intended to become public open source, but remains private pending the [bounded public-readiness gates](docs/PUBLIC_READINESS.md). The repository includes backend and scientific-service modules as well as the deterministic demo; their presence is not authenticated-server, laboratory, or Production release acceptance. Historical feature narratives and reports below describe their recorded scope, not a current certification. Third-party asset rights and notices are tracked in [Third-party notices](THIRD_PARTY_NOTICES.md).
+
 ## Track
 
 **Work and Productivity**
@@ -1001,3 +1003,5 @@ The project also establishes a structured foundation for future GPT-5.6-powered 
 ## License
 
 This project is licensed under the MIT License.
+
+The root MIT text is unchanged. It does not establish ownership or redistribution clearance for every bundled third-party asset; see [Third-party notices](THIRD_PARTY_NOTICES.md) for separate licenses and unresolved publication rights.
