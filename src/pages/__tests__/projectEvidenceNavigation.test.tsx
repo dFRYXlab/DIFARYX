@@ -31,10 +31,10 @@ describe('DG-01 project navigation and association boundaries', () => {
     const html = registry('unknown-project');
     const nav = html.slice(html.indexOf('<nav aria-label="Project sections"'), html.indexOf('</nav>'));
     expect(html).toContain('Project not found');
-    expect(html).toContain('this project has no compatible context');
+    expect(html).toContain('Some sections are unavailable for this project');
     expect(nav).toContain('disabled=""');
     expect(nav).not.toContain('cu-fe2o4-spinel');
-    expect(html).toContain('No compatible linked source or project context');
+    expect(html).toContain('Open analysis (unavailable)');
     expect(html).not.toContain('href="/demo/agent?project=unknown-project"');
     expect(localStorage.length).toBe(0);
   });
@@ -45,22 +45,22 @@ describe('DG-01 project navigation and association boundaries', () => {
     const nav = html.slice(html.indexOf('<nav aria-label="Project sections"'), html.indexOf('</nav>'));
     expect(html).toContain('Local specimen project');
     expect(nav).toContain('href="/analysis/session/dg01-linked"');
-    expect(nav).toContain('Overview · Unavailable');
+    expect(nav).toContain('Overview (unavailable)');
     expect(nav).not.toContain('cu-fe2o4-spinel');
     expect(localStorage.getItem(ANALYSIS_SESSION_STORAGE_KEY)).toBe(source);
   });
   it('declares Standalone unavailable before continuation or any record creation', () => {
     const html = renderToStaticMarkup(<QuickExperimentSetup open onClose={() => {}} onContinue={() => { throw new Error('Unexpected continuation'); }} />);
-    expect(html).toContain('Standalone experiment records are unavailable');
-    expect(html).toMatch(/disabled=""[^>]*>Continue to Research Experiment Setup/);
+    expect(html).toContain('Experiments need a project. Standalone is unavailable.');
+    expect(html).toMatch(/disabled=""[^>]*>Continue/);
     expect(localStorage.length).toBe(0);
   });
   it('disables row and linked-session destinations when the source catalog is empty', () => {
     localStorage.setItem(ANALYSIS_SESSION_STORAGE_KEY, '[]');
     const html = registry('nife2o4');
-    expect(html).toContain('Analysis Session missing or outside this Project');
+    expect(html).toContain('Some analyses aren&#x27;t available for this project');
     expect(html).not.toContain('href="/analysis/session/ANL-2024-000126');
-    expect(html).toContain('Open in Analysis Workspace · Unavailable');
+    expect(html).toContain('Open analysis (unavailable)');
     // A genuine bundled source remains reachable independently of the removed session.
     expect(html).toContain('href="/workspace/xrd?project=nife2o4"');
     expect(localStorage.getItem(ANALYSIS_SESSION_STORAGE_KEY)).toBe('[]');
@@ -77,5 +77,16 @@ describe('DG-01 project navigation and association boundaries', () => {
     expect(projectEvidenceSourcePath(entry, 'nife2o4', [])).toBeNull();
     expect(projectEvidenceSourcePath({ ...entry, technique: 'xrd' }, 'nife2o4', seedAnalysisSessions)).toBeNull();
     expect(projectEvidenceSourcePath(undefined, 'nife2o4', seedAnalysisSessions)).toBeNull();
+  });
+  it('retains literal project and original file names with provenance under Details', () => {
+    const session = { ...structuredClone(seedAnalysisSessions[0]), analysisId: 'literal-source', projectId: 'literal-project', projectName: 'NiFe2O4 and α-Fe₂O₃', fileName: 'NiFe2O4__α_01.csv' };
+    localStorage.setItem(ANALYSIS_SESSION_STORAGE_KEY, JSON.stringify([session]));
+    const html = registry('literal-project');
+    expect(html).toContain('NiFe2O4 and α-Fe₂O₃');
+    expect(html).toContain('NiFe2O4__α_01.csv');
+    expect(html).not.toContain('NiFe₂O₄');
+    expect(html).toMatch(/<details[^>]*><summary[^>]*>Details<\/summary>/);
+    expect(html).toContain('Analysis ID');
+    expect(html).toContain('href="/analysis/session/literal-source"');
   });
 });

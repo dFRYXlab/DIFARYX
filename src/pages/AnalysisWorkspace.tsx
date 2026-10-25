@@ -2138,7 +2138,7 @@ function DemoProjectEvidenceRegistry() {
     { label: 'Agent & Gaps', to: registryProject ? `/demo/agent?${projectQuery}` : null },
     { label: 'Reports', to: registryProject ? `/reports?${projectQuery}` : null },
   ];
-  const unavailableTabReason = 'Unavailable: this project has no compatible context for this destination. Evidence Registry remains available.';
+  const unavailableTabReason = 'Some sections are unavailable for this project.';
   const guardSessionNavigation: React.MouseEventHandler<HTMLAnchorElement> = event => {
     const match = new URL(event.currentTarget.href).pathname.match(/^\/analysis\/session\/([^/]+)/);
     if (!match) return;
@@ -2148,7 +2148,7 @@ function DemoProjectEvidenceRegistry() {
       if (projectEvidenceSourcePath(entry, normalizedProjectId, getAnalysisSessions())) return;
     } catch { /* A missing/corrupt source catalog cannot authorize navigation. */ }
     event.preventDefault();
-    setSourceNotice('Analysis Session unavailable or outside this Project. The destination was not opened.');
+    setSourceNotice("This analysis isn't available for this project. Choose another analysis or reload the registry.");
   };
 
   return (
@@ -2157,12 +2157,11 @@ function DemoProjectEvidenceRegistry() {
         <div className="mx-auto flex max-w-[1400px] flex-col gap-4 p-4">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-text-muted">Project</p>
-              <p className="text-xs text-text-muted">Demo / browser-local evidence. Seeded examples may be shown; these records are not User server authority.</p>
+              <p className="text-xs text-text-muted">Demo workspace</p>
               <h1 className="mt-1 text-2xl font-bold tracking-tight text-text-main">{projectName}</h1>
             </div>
             <Link to="/analysis" className="inline-flex h-9 items-center gap-2 rounded-md border border-border bg-white px-3 text-xs font-bold text-text-main hover:bg-surface-hover">
-              <History size={14} /> All Analysis History
+              <History size={14} /> All analysis history
             </Link>
           </div>
 
@@ -2178,33 +2177,29 @@ function DemoProjectEvidenceRegistry() {
                   tab.label === 'Evidence Registry' ? 'bg-primary text-white' : 'text-text-muted hover:bg-surface-hover hover:text-text-main',
                 )}
               >
-                {tab.label}
+                {tab.label === 'Evidence Registry' ? 'Evidence registry' : tab.label === 'Agent & Gaps' ? 'Agent & gaps' : tab.label}
               </Link>
             ) : (
               <button key={tab.label} type="button" disabled aria-describedby="project-section-unavailable" className="shrink-0 rounded-md px-3 py-2 text-xs font-bold text-text-muted opacity-50">
-                {tab.label} · Unavailable
+                {tab.label === 'Agent & Gaps' ? 'Agent & gaps' : tab.label} (unavailable)
               </button>
             ))}
           </nav>
           {projectTabs.some(tab => !tab.to) && <p id="project-section-unavailable" className="text-xs text-text-muted">{unavailableTabReason}</p>}
-          {sourceNotice && <p role="alert" className="text-xs text-amber-800">{sourceNotice}</p>}
+          {(sourceNotice || entries.some(entry => !projectEvidenceSourcePath(entry, normalizedProjectId, sessions))) && <p role="alert" className="text-sm text-amber-800">{sourceNotice || "Some analyses aren't available for this project. Choose an available analysis."}</p>}
 
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
             <Card className="rounded-lg bg-white">
               <div className="border-b border-border px-4 py-3">
-                <h2 className="text-lg font-bold text-text-main">Evidence Registry</h2>
-                <p className="mt-1 text-xs text-text-muted">Attached analysis sessions appear here without leaving All Analysis History.</p>
+                <h2 className="text-lg font-semibold text-text-main">Evidence registry</h2>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[860px] text-left text-xs">
-                  <thead className="border-b border-border bg-slate-50 text-[10px] uppercase tracking-wider text-text-muted">
+              <div role="region" aria-label="Evidence records" tabIndex={0} className="overflow-x-auto">
+                <table className="w-full min-w-[600px] table-fixed text-left text-xs">
+                  <thead className="border-b border-border bg-slate-50 text-xs text-text-muted">
                     <tr>
-                      <th className="px-4 py-2 font-bold">Technique</th>
-                      <th className="px-4 py-2 font-bold">Title / Dataset</th>
-                      <th className="px-4 py-2 font-bold">Source</th>
-                      <th className="px-4 py-2 font-bold">Attached On</th>
-                      <th className="px-4 py-2 font-bold">Owner</th>
-                      <th className="px-4 py-2 font-bold">Status</th>
+                      <th className="w-[14%] px-4 py-2 font-bold">Technique</th>
+                      <th className="w-[40%] px-4 py-2 font-bold">Dataset</th>
+                      <th className="w-[16%] px-4 py-2 font-bold">Status</th>
                       <th className="px-4 py-2 font-bold">Actions</th>
                     </tr>
                   </thead>
@@ -2214,20 +2209,26 @@ function DemoProjectEvidenceRegistry() {
                       return (
                       <tr key={entry.evidenceId} className="hover:bg-slate-50">
                         <td className="px-4 py-3">
-                          <span className={cn('rounded border px-2 py-0.5 text-[10px] font-bold uppercase', techniqueClass(entry.technique))}>
+                          <span className={cn('rounded border px-2 py-0.5 text-xs font-semibold', techniqueClass(entry.technique))}>
                             {techniqueLabel(entry.technique)}
                           </span>
                         </td>
                         <td className="px-4 py-3">
-                          <p className="font-bold text-text-main">{entry.fileName}</p>
-                          <p className="mt-1 text-[11px] text-text-muted">{entry.interpretationSummary}</p>
+                          <p className="break-words font-semibold text-text-main">{entry.fileName}</p>
+                          <details className="mt-2 text-xs text-text-muted">
+                            <summary className="cursor-pointer">Details</summary>
+                            <dl className="mt-2 space-y-2 break-words">
+                              <div><dt>Source</dt><dd>{entry.source}</dd></div>
+                              <div><dt>Added</dt><dd>{entry.attachedAt}</dd></div>
+                              <div><dt>Owner</dt><dd>{entry.owner}</dd></div>
+                              <div><dt>Analysis ID</dt><dd className="break-all">{entry.sourceAnalysisId}</dd></div>
+                              <div><dt>Interpretation</dt><dd>{entry.interpretationSummary}</dd></div>
+                            </dl>
+                          </details>
                         </td>
-                        <td className="px-4 py-3 text-text-muted">{entry.source}</td>
-                        <td className="px-4 py-3 text-text-muted">{entry.attachedAt}</td>
-                        <td className="px-4 py-3 text-text-main">{entry.owner}</td>
                         <td className="px-4 py-3">
-                          <span className={cn('rounded border px-2 py-0.5 text-[10px] font-bold uppercase', statusClass(entry.status))}>
-                            {getStatusLabel(entry.status)}
+                          <span className={cn('rounded border px-2 py-0.5 text-xs font-semibold', statusClass(entry.status))}>
+                            {getStatusLabel(entry.status).replace('Needs Review', 'Needs review')}
                           </span>
                         </td>
                         <td className="px-4 py-3">
@@ -2236,17 +2237,17 @@ function DemoProjectEvidenceRegistry() {
                               to={destination}
                               onClick={guardSessionNavigation}
                             >
-                              Open in Analysis Workspace
+                              Open analysis
                             </HistoryActionLink>
                             <HistoryActionLink
                               to={entry.sourceAnalysisId.startsWith('registry-') ? destination : `${destination}?tab=features`}
                               onClick={guardSessionNavigation}
                             >
-                              View Evidence
+                              View evidence
                             </HistoryActionLink>
                           </div> : <div className="space-y-1 text-text-muted">
-                            <button type="button" disabled>Open in Analysis Workspace · Unavailable</button>
-                            <p>Analysis Session missing or outside this Project; source navigation is unavailable.</p>
+                            <button type="button" disabled aria-label="Open analysis (unavailable)">Open analysis</button>
+                            <p>Unavailable</p>
                           </div>}
                         </td>
                       </tr>
@@ -2257,16 +2258,15 @@ function DemoProjectEvidenceRegistry() {
             </Card>
 
             <Card className="rounded-lg bg-white p-4">
-              <h2 className="text-sm font-bold text-text-main">Linked Session</h2>
-              <p className="mt-1 text-xl font-bold text-primary">{linked?.sourceAnalysisId || 'No linked session'}</p>
-              <p className="mt-2 text-xs leading-relaxed text-text-muted">
-                This panel keeps the Analysis Workspace session reachable from project context.
-              </p>
+              <h2 className="text-sm font-semibold text-text-main">Linked analysis</h2>
+              <p className="mt-2 break-words text-sm text-text-main">{linked?.fileName || 'No analysis linked'}</p>
+              {linked && !linkedWorkspacePath && <p className="mt-1 text-xs text-amber-800">Unavailable</p>}
+              {linked && <details className="mt-2 text-xs text-text-muted"><summary className="cursor-pointer">Analysis details</summary><p className="mt-2 break-all">Analysis ID: {linked.sourceAnalysisId}</p></details>}
               <div className="mt-4 grid gap-2">
                 {[
-                  ['Open in Analysis Workspace', linkedWorkspacePath],
-                  ['View Evidence', linkedWorkspacePath ? linked?.sourceAnalysisId.startsWith('registry-') ? linkedWorkspacePath : `${linkedWorkspacePath}?tab=features` : null],
-                  ['Send to Agent', registryProject ? `/demo/agent?${projectQuery}` : null],
+                  ['Open analysis', linkedWorkspacePath],
+                  ['View evidence', linkedWorkspacePath ? linked?.sourceAnalysisId.startsWith('registry-') ? linkedWorkspacePath : `${linkedWorkspacePath}?tab=features` : null],
+                  ['Send to agent', registryProject ? `/demo/agent?${projectQuery}` : null],
                   ['Notebook', registryProject ? `/notebook?${projectQuery}` : null],
                   ['Export', linkedWorkspacePath ? linked?.sourceAnalysisId.startsWith('registry-') && registryProject ? `/reports?${projectQuery}` : `${linkedWorkspacePath}/export` : null],
                 ].map(([label, path]) => path ? (
@@ -2274,10 +2274,7 @@ function DemoProjectEvidenceRegistry() {
                     {label}
                   </Link>
                 ) : (
-                  <div key={label} className="rounded-md border border-border p-2 text-xs text-text-muted">
-                    <button type="button" disabled>{label} · Unavailable</button>
-                    <p>No compatible linked source or project context is available for this action.</p>
-                  </div>
+                  <button key={label} type="button" disabled aria-label={`${label} (unavailable)`} className="h-9 rounded-md border border-border px-3 text-xs text-text-muted opacity-60">{label}</button>
                 ))}
               </div>
             </Card>

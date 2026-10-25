@@ -40,7 +40,7 @@ describe('Dashboard and modal use nullable authorized context', () => {
   });
   it('open modal without selection keeps an actionable truthful boundary', () => {
     const html = render(<ExperimentModal open defaultProjectId="foreign" onClose={() => {}} onCreated={() => {}} />);
-    expect(html).toContain('Project required'); expect(html).toContain('Close'); expect(html).not.toContain('CuFe');
+    expect(html).toContain('Choose a project'); expect(html).toContain('Close'); expect(html).not.toContain('CuFe');
   });
   it('valid selected project opens the existing experiment workflow', () => {
     Object.assign(state.context, { status: 'PROJECT_SELECTED', projects: [project], selectedProject: project, selectedProjectId: project.id });
@@ -52,7 +52,7 @@ describe('Dashboard and modal use nullable authorized context', () => {
     setRecordScope(scope);
     const before = localStorage.length;
     const html = render(<ExperimentModal open defaultProjectId={project.id} onClose={() => {}} onCreated={() => {}} />);
-    expect(html).toContain('Project required');
+    expect(html).toContain('Choose a project');
     expect(html).not.toContain('Experiment title');
     expect(localStorage.length).toBe(before);
   });
@@ -69,5 +69,12 @@ describe('Dashboard and modal use nullable authorized context', () => {
   it('preserves intentional Demo Dashboard examples', () => {
     vi.stubEnv('VITE_WORKSPACE_DATA_MODE', 'demo'); state.context = null;
     const html = render(<Dashboard />); expect(html).toContain('Research Dashboard'); expect(html).toContain('CuFe');
+  });
+  it('shows a user project name literally without inferred chemical formatting', () => {
+    const named = { ...project, title: 'NiFe2O4 and α-Fe₂O₃' };
+    Object.assign(state.context, { status: 'PROJECT_SELECTED', projects: [named], selectedProject: named, selectedProjectId: named.id });
+    const html = render(<Dashboard />);
+    expect(html).toContain('NiFe2O4 and α-Fe₂O₃');
+    expect(html).not.toContain('NiFe₂O₄');
   });
 });

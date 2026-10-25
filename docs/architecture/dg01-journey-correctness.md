@@ -65,3 +65,17 @@ F01 retains the local Create identity and payload before the first Experiment wr
 F02 resolves Registry entries from the current route, verifies local Analysis source ID, Project and technique before enabling row/shortcut destinations, and rechecks session links at activation. Missing, foreign or stale source links show Unavailable with a reason; valid curated bundled sources remain separate. This is navigation validation, not a replacement for server authorization.
 
 Regression coverage includes post-write acknowledgement failure/recovery without a second write, stable identity after pre-write failure, conflicting Create payload/Project rejection, missing/foreign/wrong-technique source rejection, and browser assertions for a source removed after render and an in-place Project route change. `scripts/verify_dg01_corrections.cjs` captures F01/F02 states during those browser checks. Run an ignored copy with `__REVIEW_COMMIT_SHA__` replaced by the clean reviewed HEAD, from a dedicated local Demo Playwright CLI session; create `output/playwright/dg01-final/` first. Its returned capture manifest records Finding ID, route, viewport, SHA, state and expected behavior. The full review index and image package are attached from Draft PR #10 rather than committed as browser state or screenshot collections.
+
+## DG-01 UX clarity acceptance
+
+Baseline: `136b7ba`. Scope stays within Quick Experiment, the experiment wizard/Review, related Dashboard entry and Project Evidence Registry. Default views use sentence case, literal names, concise status/actions and visible critical warnings. Useful save/source/interpretation details remain available through native keyboard/touch-accessible Details; duplicate banners and internal-contract explanations are removed from the default view. Scientific definitions, record values/IDs, authorization, F01/F02 reconciliation and V09/V10/V11 behavior are preserved.
+
+| User-supplied criteria | DG-01 application |
+| --- | --- |
+| UX-COPY-01–07 | Sentence case; no decorative caps or metadata chains; literal names; interpretation/provenance disclosed on demand; no repeated ready/success panels; preserve technique notation, filenames, IDs and critical warnings. |
+| UX-TEXT-01–03, 05–07 | Show names verbatim, preserve existing Unicode, remove inferred formula formatting from the scoped Dashboard, distinguish original filenames from display/context labels and keep stable IDs in Details. No editor, parser or schema is added. |
+| UX-TEXT-04 | Verify literal names/Unicode through supported Save/Reopen paths. Search/Export changes are deferred to their applicable scope; no new capability is claimed. |
+| UX-CLARITY-01–05 | Reduce default text first; keep unsaved/uncertain save, missing data and scientific limitations visible. Automated disclosure/layout checks support, but do not replace, the eight human-review questions. |
+| HR-01–07 | Capture affected states during necessary browser tests, reuse attributed baselines, provide Before/After contact sheets, full-resolution images, route/viewport/SHA/state metadata and a short index linked from PR #10. Synthetic data only; images/browser state stay outside source history. |
+
+`scripts/verify_dg01_ux.cjs` checks literal names/filenames through Save/Reopen, visible validation/unsaved states, accessible Details and scoped overflow. Human comprehension/density approval remains pending review; this is not Production or scientific acceptance.

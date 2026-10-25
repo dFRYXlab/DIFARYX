@@ -17,7 +17,7 @@ export function CreateMenu({ open, onClose, onSelectOption }: CreateMenuProps) {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <h2 className="text-base font-semibold text-text-main">Create New</h2>
+          <h2 className="text-base font-semibold text-text-main">Create new</h2>
           <button
             type="button"
             onClick={onClose}
@@ -65,10 +65,10 @@ export function CreateMenu({ open, onClose, onSelectOption }: CreateMenuProps) {
               </div>
               <div className="flex-1">
                 <h3 className="font-semibold text-text-main group-hover:text-primary transition-colors">
-                  Quick Experiment
+                  Quick experiment
                 </h3>
                 <p className="mt-1 text-xs text-text-muted leading-relaxed">
-                  For a single synthesis, characterization run, R&D trial, or short lab entry.
+                  Set up a single experiment.
                 </p>
               </div>
             </div>

@@ -5,6 +5,7 @@ async (page) => {
   if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error('Supply the reviewed commit SHA in an ignored driver copy');
   const origin = new URL(page.url()).origin;
   if (!['localhost', '127.0.0.1'].includes(new URL(origin).hostname)) throw new Error('Local isolated Demo verification only');
+  await page.setViewportSize({ width: 1024, height: 900 });
   const check = (ok, message) => { if (!ok) throw new Error(message); };
   const captures = [];
   const capture = async (id, state, expected) => {
@@ -16,27 +17,28 @@ async (page) => {
   const records = () => page.evaluate(() => JSON.parse(localStorage.getItem('difaryx-demo-experiments') || '[]'));
   const results = [];
   await page.goto(`${origin}/dashboard`);
+  await page.getByRole('button', { name: 'Continue as Guest / Researcher' }).or(page.getByRole('heading', { name: 'Research Dashboard' })).first().waitFor();
   if (await page.getByRole('button', { name: 'Continue as Guest / Researcher' }).isVisible()) {
     await page.getByRole('button', { name: 'Continue as Guest / Researcher' }).click();
   }
   await page.getByRole('heading', { name: 'Research Dashboard' }).waitFor();
   for (const source of ['later', 'bundled']) {
     await page.getByRole('button', { name: 'New', exact: true }).click();
-    await page.getByRole('button').filter({ has: page.getByRole('heading', { name: 'Quick Experiment', exact: true }) }).click();
-    const quick = page.getByRole('dialog', { name: 'Quick Experiment', exact: true });
-    await quick.getByRole('button').filter({ has: page.getByRole('heading', { name: 'Analytical Run', exact: true }) }).click();
-    await quick.getByRole('button').filter({ hasText: 'Attach to Project' }).click();
-    await quick.getByRole('button', { name: /Continue to/ }).click();
-    const wizard = page.getByRole('dialog', { name: 'New Experiment', exact: true });
+    await page.getByRole('button').filter({ has: page.getByRole('heading', { name: 'Quick experiment', exact: true }) }).click();
+    const quick = page.getByRole('dialog', { name: 'Quick experiment', exact: true });
+    await quick.getByRole('button').filter({ has: page.getByRole('heading', { name: 'Analytical run', exact: true }) }).click();
+    await quick.getByRole('button').filter({ hasText: 'Attach to project' }).click();
+    await quick.getByRole('button', { name: 'Continue', exact: true }).click();
+    const wizard = page.getByRole('dialog', { name: 'New experiment', exact: true });
     await wizard.getByLabel('Project', { exact: true }).selectOption('nife2o4');
     const title = `DG01 F01 ${source} ${Date.now()}`;
     await wizard.getByLabel('Experiment title', { exact: true }).fill(title);
     await wizard.getByRole('button', { name: 'Next', exact: true }).click();
     await wizard.getByRole('button', { name: 'Next', exact: true }).click();
-    if (source === 'later') await wizard.getByRole('button', { name: /Add Dataset later/ }).click();
+    if (source === 'later') await wizard.getByRole('button', { name: /Add dataset later/ }).click();
     await wizard.getByRole('button', { name: 'Next', exact: true }).click();
     await wizard.getByRole('button', { name: 'Next', exact: true }).click();
-    await wizard.getByRole('button', { name: 'Create Experiment', exact: true }).waitFor();
+    await wizard.getByRole('button', { name: 'Create experiment', exact: true }).waitFor();
     const beforeCount = (await records()).length;
     await page.evaluate(() => {
       window.dg01FinalGet = Storage.prototype.getItem;
@@ -55,16 +57,21 @@ async (page) => {
       };
     });
     try {
-      await wizard.getByRole('button', { name: 'Create Experiment', exact: true }).click();
+      await wizard.getByRole('button', { name: 'Create experiment', exact: true }).click();
       await wizard.getByRole('alert').waitFor();
       const afterFailure = await records();
       const original = afterFailure.filter(item => item.title === title);
       check(afterFailure.length === beforeCount + 1 && original.length === 1, 'First write must exist despite missing acknowledgement');
-      check((await wizard.getByRole('alert').innerText()).includes('may already be saved'), 'Uncertain save must not be reported as definitely unsaved');
+      check((await wizard.getByRole('alert').innerText()).includes('confirm the save'), 'Uncertain save must not be reported as definitely unsaved');
       check(await wizard.getByRole('button', { name: 'Back', exact: true }).isDisabled(), 'Uncertain Create content must remain frozen');
+      check(await wizard.getByText('Save unconfirmed', { exact: true }).isVisible(), 'Footer must preserve uncertain persistence');
+      const saveDetails = wizard.locator('summary').filter({ hasText: 'Save details' });
+      await saveDetails.focus(); await saveDetails.press('Enter');
+      check(await saveDetails.evaluate(el => el.parentElement.open), 'Save details are not keyboard accessible during uncertain persistence');
+      await saveDetails.press('Enter');
       const writesBeforeRetry = await page.evaluate(() => [...window.dg01FinalWrites]);
       await capture('F01', `${source}-acknowledgement-unavailable`, 'One persisted Experiment; unknown acknowledgement; retain original identity and frozen content for retry');
-      await wizard.getByRole('button', { name: 'Retry Experiment save', exact: true }).click();
+      await wizard.getByRole('button', { name: 'Retry', exact: true }).click();
       await wizard.waitFor({ state: 'detached' });
       const recovered = (await records()).filter(item => item.title === title);
       const writesAfterRetry = await page.evaluate(() => [...window.dg01FinalWrites]);
@@ -98,7 +105,7 @@ async (page) => {
   await page.goto(registry);
   await page.evaluate(() => localStorage.setItem('difaryx-analysis-sessions-v1', '[]'));
   await page.reload();
-  await page.getByText('Analysis Session missing or outside this Project; source navigation is unavailable.', { exact: true }).waitFor();
+  await page.getByText("Some analyses aren't available for this project. Choose an available analysis.", { exact: true }).waitFor();
   check(await page.locator('main').first().locator('a[href*="ANL-2024-000126"]').count() === 0, 'Missing source retained an enabled destination');
   check(await page.locator('main').first().locator('a[href="/workspace/xrd?project=nife2o4"]').count() > 0, 'Valid bundled source was incorrectly disabled');
   await capture('F02', 'missing-session-unavailable', 'Missing Analysis Session has no row or shortcut destination; valid bundled source remains available');
@@ -111,7 +118,7 @@ async (page) => {
     localStorage.setItem('difaryx-analysis-sessions-v1', JSON.stringify(sessions));
   });
   await page.reload();
-  await page.getByText('Analysis Session missing or outside this Project; source navigation is unavailable.', { exact: true }).waitFor();
+  await page.getByText("Some analyses aren't available for this project. Choose an available analysis.", { exact: true }).waitFor();
   check(await page.locator('main').first().locator('a[href*="ANL-2024-000126"]').count() === 0, 'Foreign Project source retained an enabled destination');
   await capture('F02', 'foreign-project-unavailable', 'A source ID owned by another Project cannot authorize row, View Evidence or Export links');
   results.push({ finding: 'F02', case: 'foreign Project source', status: 'PASS', enabledForeignSourceLinks: 0 });
@@ -121,7 +128,7 @@ async (page) => {
   await linked.waitFor();
   await page.evaluate(() => localStorage.setItem('difaryx-analysis-sessions-v1', '[]'));
   await linked.click();
-  await page.getByRole('alert').filter({ hasText: 'The destination was not opened.' }).waitFor();
+  await page.getByRole('alert').filter({ hasText: 'Choose another analysis or reload the registry.' }).waitFor();
   check(page.url() === registry, 'A source deleted after render was opened');
   check(await page.locator('main').first().locator('a[href*="ANL-2024-000126"]').count() === 0, 'Stale destination was not disabled after guard');
   await capture('F02', 'stale-at-click-blocked', 'Revalidate source at activation; remain in current Project, display reason and remove stale links');
