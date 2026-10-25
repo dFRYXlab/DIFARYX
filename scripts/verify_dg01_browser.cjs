@@ -51,11 +51,11 @@ async (page) => {
     check((await wizard().innerText()).includes(modeLabel.replace(' Mode', '')), 'Review lost requested mode');
   };
   await page.goto(`${origin}/dashboard`);
-  await page.getByRole('button', { name: 'Continue as Guest / Researcher' }).or(page.getByRole('heading', { name: 'Research Dashboard' })).first().waitFor();
+  await page.getByRole('button', { name: 'Continue as Guest / Researcher' }).or(page.getByRole('heading', { name: 'Research dashboard' })).first().waitFor();
   if (await page.getByRole('button', { name: 'Continue as Guest / Researcher' }).isVisible()) {
     await page.getByRole('button', { name: 'Continue as Guest / Researcher' }).click();
   }
-  await page.getByRole('heading', { name: 'Research Dashboard' }).waitFor();
+  await page.getByRole('heading', { name: 'Research dashboard' }).waitFor();
   let baseline = (await records()).length;
   const completed = [];
   for (const [mode, entry, label] of [
@@ -96,7 +96,7 @@ async (page) => {
     check((await records()).length === baseline, 'Reopen/Cancel changed record count');
     completed.push(`${mode}: no navigation writes, one Create, exact Project/mode, reload/reopen`);
     await page.goto(`${origin}/dashboard`);
-    await page.getByRole('heading', { name: 'Research Dashboard' }).waitFor();
+    await page.getByRole('heading', { name: 'Research dashboard' }).waitFor();
   }
   await instrument();
   await open('Analytical run');

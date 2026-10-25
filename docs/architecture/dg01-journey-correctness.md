@@ -79,3 +79,9 @@ Baseline: `136b7ba`. Scope stays within Quick Experiment, the experiment wizard/
 | HR-01–07 | Capture affected states during necessary browser tests, reuse attributed baselines, provide Before/After contact sheets, full-resolution images, route/viewport/SHA/state metadata and a short index linked from PR #10. Synthetic data only; images/browser state stay outside source history. |
 
 `scripts/verify_dg01_ux.cjs` checks literal names/filenames through Save/Reopen, visible validation/unsaved states, accessible Details and scoped overflow. Human comprehension/density approval remains pending review; this is not Production or scientific acceptance.
+
+## Live visual review handoff
+
+The live-review baseline is `f523616e842f58cd09038503c5f4cde38331473b`. Its Dashboard already preserves `CuFe₂O₄/SBA-15`; `main` still uses inferred formula formatting. Remaining scoped correction uses sentence case for the Dashboard heading and shared navigation/status labels without changing their destinations. The literal-name regression includes the composite name explicitly.
+
+`scripts/verify_dg01_live.cjs` exercises the exact verified local Demo or PR Preview in a dedicated browser at 1280×720 and 1024×900. It covers direct navigation/reload, Project-row identity, Samples, Quick setup/Review without writes, shared navigation, existing hover/focus help, expanded Details/overflow and touch. F01/F02 fault injection remains restricted to the isolated local Demo. Capture Before/After at matching viewports, bind every After image to the reviewed SHA, and attach the live URLs, access instructions and short click paths from PR #10. Vercel Protection and application authentication remain unchanged. Delivery status is `READY_FOR_LIVE_HUMAN_REVIEW`; visual acceptance belongs to the human reviewer.

@@ -27,7 +27,7 @@ describe('Dashboard and modal use nullable authorized context', () => {
   it.each(['NO_PROJECTS', 'LOADING', 'STALE_SELECTION', 'ERROR'])('Dashboard safely renders %s without demo ownership', status => {
     state.context.status = status;
     const html = render(<Dashboard />);
-    expect(html).toContain('Research Dashboard');
+    expect(html).toContain('Research dashboard');
     expect(html).not.toContain('CuFe');
     expect(html).not.toContain('61 persisted features');
     if (status === 'LOADING' || status === 'ERROR') expect(html).toContain('Unknown');
@@ -68,13 +68,14 @@ describe('Dashboard and modal use nullable authorized context', () => {
   });
   it('preserves intentional Demo Dashboard examples', () => {
     vi.stubEnv('VITE_WORKSPACE_DATA_MODE', 'demo'); state.context = null;
-    const html = render(<Dashboard />); expect(html).toContain('Research Dashboard'); expect(html).toContain('CuFe');
+    const html = render(<Dashboard />); expect(html).toContain('Research dashboard'); expect(html).toContain('CuFe');
   });
-  it('shows a user project name literally without inferred chemical formatting', () => {
-    const named = { ...project, title: 'NiFe2O4 and α-Fe₂O₃' };
+  it.each(['NiFe2O4 and α-Fe₂O₃', 'CuFe₂O₄/SBA-15'])('shows the literal user project name %s without inferred chemical formatting', title => {
+    const named = { ...project, title };
     Object.assign(state.context, { status: 'PROJECT_SELECTED', projects: [named], selectedProject: named, selectedProjectId: named.id });
     const html = render(<Dashboard />);
-    expect(html).toContain('NiFe2O4 and α-Fe₂O₃');
+    expect(html).toContain(title);
+    expect(html).not.toContain('SBA-₁₅');
     expect(html).not.toContain('NiFe₂O₄');
   });
 });

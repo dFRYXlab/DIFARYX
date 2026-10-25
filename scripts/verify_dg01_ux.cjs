@@ -13,9 +13,9 @@ async (page) => {
     captures.push({ task: 'DG-01 UX clarity', state, expected, filename, commit, route: new URL(page.url()).pathname + new URL(page.url()).search, viewport: page.viewportSize() });
   };
   await page.goto(`${origin}/dashboard`);
-  await page.getByRole('button', { name: 'Continue as Guest / Researcher' }).or(page.getByRole('heading', { name: 'Research Dashboard' })).first().waitFor();
+  await page.getByRole('button', { name: 'Continue as Guest / Researcher' }).or(page.getByRole('heading', { name: 'Research dashboard' })).first().waitFor();
   if (await page.getByRole('button', { name: 'Continue as Guest / Researcher' }).isVisible()) await page.getByRole('button', { name: 'Continue as Guest / Researcher' }).click();
-  await page.getByRole('heading', { name: 'Research Dashboard' }).waitFor();
+  await page.getByRole('heading', { name: 'Research dashboard' }).waitFor();
   await page.setViewportSize({ width: 1440, height: 1000 });
   await capture('dashboard-entry', 'Project names remain literal; adjacent metadata is concise; New opens the existing experiment entry');
   await page.getByRole('button', { name: 'New', exact: true }).click();
@@ -115,7 +115,7 @@ async (page) => {
     const touch = await touchContext.newPage();
     await touch.goto(`${origin}/signin`);
     await touch.getByRole('button', { name: 'Continue as Guest / Researcher' }).tap();
-    await touch.getByRole('heading', { name: 'Research Dashboard' }).waitFor();
+    await touch.getByRole('heading', { name: 'Research dashboard' }).waitFor();
     await touch.goto(`${origin}/project/nife2o4/evidence`);
     const summary = touch.locator('table summary').first();
     await summary.tap();

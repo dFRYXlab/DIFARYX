@@ -300,7 +300,7 @@ export default function Dashboard() {
             {/* Row 1: Title + Primary Action */}
             <div className="flex items-center justify-between gap-3">
               <h1 className="text-[17px] font-semibold tracking-tight text-slate-900 leading-none">
-                Research Dashboard
+                Research dashboard
               </h1>
 
               <div className="flex items-center gap-2 shrink-0">

@@ -163,8 +163,8 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
       path: `/workspace?${uploadedEvidenceSearch}`,
       match: ['/workspace', '/analysis'],
     },
-    { label: 'Agent Workspace', icon: Bot, path: `/demo/agent?${uploadedEvidenceSearch}`, match: ['/demo/agent', '/agent'] },
-    { label: 'Notebook Lab', icon: BookOpen, path: `/notebook?${uploadedEvidenceSearch}&template=research`, match: ['/notebook'] },
+    { label: 'Agent workspace', icon: Bot, path: `/demo/agent?${uploadedEvidenceSearch}`, match: ['/demo/agent', '/agent'] },
+    { label: 'Notebook lab', icon: BookOpen, path: `/notebook?${uploadedEvidenceSearch}&template=research`, match: ['/notebook'] },
     { label: 'Reports', icon: FileText, path: `/report?${uploadedEvidenceSearch}&template=xrd-summary`, match: ['/reports', '/report'] },
     { label: 'History', icon: History, path: `/history?${uploadedEvidenceSearch}`, match: ['/history'] },
     { label: 'Settings', icon: Settings, path: '/settings', match: ['/settings'] },
@@ -176,8 +176,8 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
       path: useUserWorkspaceNav ? `/workspace${selectedProjectQuery}` : `/workspace${demoProjectQuery}`,
       match: ['/workspace', '/analysis'],
     },
-    { label: 'Agent Workspace', icon: Bot, path: useUserWorkspaceNav ? '/agent' : `/demo/agent${demoProjectQuery}`, match: ['/demo/agent', '/agent'] },
-    { label: 'Notebook Lab', icon: BookOpen, path: useUserWorkspaceNav ? '/notebook' : `/notebook${demoProjectQuery}`, match: ['/notebook'] },
+    { label: 'Agent workspace', icon: Bot, path: useUserWorkspaceNav ? '/agent' : `/demo/agent${demoProjectQuery}`, match: ['/demo/agent', '/agent'] },
+    { label: 'Notebook lab', icon: BookOpen, path: useUserWorkspaceNav ? '/notebook' : `/notebook${demoProjectQuery}`, match: ['/notebook'] },
     { label: 'Reports', icon: FileText, path: useUserWorkspaceNav ? '/reports' : `/reports${demoProjectQuery}`, match: ['/reports'] },
     { label: 'History', icon: History, path: useUserWorkspaceNav ? '/history' : `/history${demoModeOnlySuffix}`, match: ['/history'] },
     { label: 'Settings', icon: Settings, path: '/settings', match: ['/settings'] },
@@ -302,11 +302,11 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50/90 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
               <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
-              Public Beta
+              Public beta
             </span>
             {effectiveWorkspaceMode === 'user' && authStatus === 'authenticated' && import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server' && (
               <span className="hidden sm:inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-800">
-                Authenticated Workspace
+                Authenticated workspace
               </span>
             )}
           </div>

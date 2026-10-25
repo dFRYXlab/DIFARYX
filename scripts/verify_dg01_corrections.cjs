@@ -17,11 +17,11 @@ async (page) => {
   const records = () => page.evaluate(() => JSON.parse(localStorage.getItem('difaryx-demo-experiments') || '[]'));
   const results = [];
   await page.goto(`${origin}/dashboard`);
-  await page.getByRole('button', { name: 'Continue as Guest / Researcher' }).or(page.getByRole('heading', { name: 'Research Dashboard' })).first().waitFor();
+  await page.getByRole('button', { name: 'Continue as Guest / Researcher' }).or(page.getByRole('heading', { name: 'Research dashboard' })).first().waitFor();
   if (await page.getByRole('button', { name: 'Continue as Guest / Researcher' }).isVisible()) {
     await page.getByRole('button', { name: 'Continue as Guest / Researcher' }).click();
   }
-  await page.getByRole('heading', { name: 'Research Dashboard' }).waitFor();
+  await page.getByRole('heading', { name: 'Research dashboard' }).waitFor();
   for (const source of ['later', 'bundled']) {
     await page.getByRole('button', { name: 'New', exact: true }).click();
     await page.getByRole('button').filter({ has: page.getByRole('heading', { name: 'Quick experiment', exact: true }) }).click();
