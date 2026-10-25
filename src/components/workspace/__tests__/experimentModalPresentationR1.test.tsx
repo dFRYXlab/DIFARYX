@@ -15,6 +15,12 @@ beforeEach(()=>{
 });
 afterEach(()=>{setRecordScope(null);vi.unstubAllEnvs();});
 describe('ExperimentModal condition/source presentation',()=>{
+  it.each([['research', 'Research Mode'], ['rd', 'R&D Mode'], ['analytical', 'Analytical Mode']] as const)('retains requested %s mode without persisting a draft', (initialMode, label) => {
+    const html = renderToStaticMarkup(<MemoryRouter><ExperimentModal open initialMode={initialMode} defaultProjectId={project.id} onClose={() => {}} onCreated={() => {}} /></MemoryRouter>);
+    expect(html).toContain(`Workflow mode: ${label.replace('&', '&amp;')}`);
+    expect(html).toContain('Project: Authorized project');
+    expect(localStorage.length).toBe(0);
+  });
   it('shows genuine User context and truthful unsaved conditions without storage writes',()=>{
     const html=render();expect(html).toContain(project.title);expect(html).toContain('authorized server project context');
     expect(html).toContain('Experiment form draft');expect(html).toContain('reconcile unresolved requests');expect(html).not.toContain('curated Demo project context');

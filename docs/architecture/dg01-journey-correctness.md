@@ -1,0 +1,59 @@
+# DG-01: explicit Experiment intent and project navigation
+
+Date: 2026-10-25. Base: `a2529647331c791fa3cb43347648f64390d16d1a`.
+
+Status: implemented for review; Demo-local checks pass. Authenticated browser/database acceptance and human sign-off remain pending. This is not acceptance of DG-02–DG-06 or any release level.
+
+## Evidence and scope
+
+This change addresses the existing 2026-10-24 findings V10, V11 and V09:
+
+| Finding | Existing authority | Additional criteria | Correction |
+| --- | --- | --- | --- |
+| V10 | DASH-005; P02/P11/P16 | CJ-04/CJ-05, DG-01 | Pass the Quick Experiment type into the wizard's existing `templateMode`; show effective mode/Project throughout setup. |
+| V11 | DASH-005/DATA-008; P11/P12 | CJ-04, DG-01 | Navigation and implicit submit cannot save. Only explicit Create/Save on Review enters the existing persistence path. |
+| V09 | GLOBAL-001; P02/P11/P21/P23 | CJ-04, DG-01 | Replace inert section buttons with same-project links; expose unsupported destinations as disabled with a visible reason. |
+
+Root causes: Dashboard retained Quick Setup choices only for its banner; the wizard always initialized Research. Next and Create occupied an unkeyed button position whose native type changed during a click, while the form submit handler had no Review-step boundary. Evidence Registry section buttons had neither handlers nor destinations. Its legacy project lookup also substituted a default example for unknown IDs.
+
+## Implementation boundaries
+
+Reuse the existing modal, mode values, local Experiment writer, acknowledged server Experiment API, ownership guards and retry journal. No database migration, API payload change, scientific contract change, processing execution, entitlement change or new dependency is introduced. Existing record IDs, condition review semantics, algorithms and result authority remain unchanged.
+
+The wizard's form prevents implicit submit. Separate keyed Next and Save buttons both have `type="button"`; Save checks the Review step and supported source boundary. The existing synchronous in-flight guard and acknowledgement reference remain the duplicate-write boundary. Draft controls freeze while saving and after acknowledgement, allowing a completion retry without editing the already saved content. An ordinary failed save retains the editable draft.
+
+Quick Setup selections reset when the dialog closes. Standalone **Experiment records** are explicitly unavailable in this project-owned workflow. Continue remains blocked until the user chooses Attach to Project and then selects/reviews the Project. Standalone Analysis sessions elsewhere are a separate existing workflow. Implementing project-free Experiment persistence requires a separately approved contract; this change does not relabel standalone intent as project-owned.
+
+Evidence Registry resolves exact registered Demo projects before enabling project destinations. Aliases normalize to the same project. Session-only projects can open their linked Analysis; incompatible Notebook/Agent/Report/Overview destinations and missing-source shortcuts are disabled. Unknown IDs retain their requested identity and cannot acquire the default example's title through this registry lookup. Authenticated Registry continues to use the existing protected `ServerProjectRecords` surface.
+
+## Validation performed
+
+- 105 tests across 11 targeted suites passed: Dashboard project context, modal presentation/source, Experiment discovery/condition integrity, Analysis actions, project navigation, Experiment authority, auth-mode isolation, project creation and server project presentation. Server-facing suites use test doubles and do not prove live database/RLS acceptance.
+- `npx tsc --noEmit`: passed.
+- `VITE_WORKSPACE_DATA_MODE=demo npm run build`: passed (set the variable using the host shell's syntax).
+- Playwright CLI, local Chromium: full script passed at 1024×900. All three entry modes reached Review without storage writes, Cancel remained unsaved, an actual double-click created one source-free Experiment, mode/Project matched serialized records, and reload/Notebook reopen retained them.
+- Injected browser storage failure: visible error, unchanged record count, and exactly one successful record after retry. This failure injection is restricted to the isolated test browser.
+- Overview, Analysis, Notebook, Agent & Gaps and Reports links activated by keyboard reached their declared same-project URLs. Unknown-project sections and incompatible shortcuts displayed Unavailable.
+- Review screenshot inspected at 1024×900: mode, Project, condition state and Create/Back/Cancel remained readable and reachable.
+- `git diff --check`: passed.
+- `npm run lint`: fails with the same three baseline errors reproduced on the untouched base checkout: duplicate `results` declaration in `scripts/c2b3b-final-acceptance/jevMcpClient.mjs:66`, and two `process` globals in `vite.config.js:8`. Existing ESLint configuration excludes TS/TSX; targeted ESLint is not TSX lint coverage. These unrelated issues were not expanded into this PR.
+
+To repeat browser verification in a fresh, isolated CLI browser:
+
+```powershell
+npx vite --host 127.0.0.1 --port 5178 --strictPort
+# In another terminal, at the repository root:
+New-Item -ItemType Directory -Force output/playwright | Out-Null
+npx --yes --package @playwright/cli playwright-cli -s=dg01 open http://127.0.0.1:5178/dashboard --headed
+# Enter the local Guest Demo first if the Sign In surface is shown.
+npx --yes --package @playwright/cli playwright-cli -s=dg01 resize 1024 900
+npx --yes --package @playwright/cli playwright-cli -s=dg01 run-code --filename scripts/verify_dg01_browser.cjs
+```
+
+The script creates synthetic, source-free Demo records in that isolated browser. Screenshots go to `output/playwright/`; browser state, generated screenshots and local logs are excluded from the commit. If this checkout's existing Vite watcher ignores its `DIFARYX-demo` directory, restart the server after edits before verifying.
+
+## Remaining acceptance and release limits
+
+Live authenticated A/B account and organization browser journeys, real server acknowledgement loss/reconciliation, and database restart/restore acceptance are not established by this patch. Preserve P01/P13 prerequisites before authoritative lifecycle claims. No numerical/scientific acceptance, full mobile accessibility certification, public-source clearance or payment approval follows from these UI checks.
+
+Keep the repository Private. Product PR review/merge, production deployment, public visibility and Founder approval remain separate decisions. No deployment/domain configuration, Git history, license or sensitive scientific fixture is changed here.

@@ -65,7 +65,7 @@ import {
   type UploadedSignalRun,
   type Technique as UploadedTechnique,
 } from '../data/uploadedSignalRuns';
-import { getRegistryProject, normalizeRegistryProjectId } from '../data/demoProjectRegistry';
+import { demoProjectRegistry, getRegistryProject, normalizeRegistryProjectId } from '../data/demoProjectRegistry';
 import { cn } from '../components/ui/Button';
 import { runWhenIdle } from '../utils/idle';
 import { useProjectContext } from '../contexts/ProjectContext';
@@ -2106,18 +2106,30 @@ function DemoProjectEvidenceRegistry() {
   const [entries, setEntries] = React.useState(() => getProjectEvidenceEntries(projectId));
   const sessions = getAnalysisSessions();
   const normalizedProjectId = normalizeRegistryProjectId(projectId) ?? projectId;
-  const registryProject = normalizedProjectId ? getRegistryProject(normalizedProjectId) : null;
+  // The legacy lookup substitutes a default for unknown IDs. Navigation must
+  // never present that different project's content as the requested project.
+  const registryProject = demoProjectRegistry.find(project => project.id === normalizedProjectId);
   const projectName =
     registryProject?.title ||
     PROJECT_OPTIONS.find((project) => project.id === normalizedProjectId)?.name ||
     sessions.find((session) => session.projectId === normalizedProjectId)?.projectName ||
     'Project not found';
   const linked = entries[0];
+  const projectQuery = `project=${encodeURIComponent(normalizedProjectId ?? '')}`;
+  const projectTabs = [
+    { label: 'Overview', to: registryProject ? `/project/${encodeURIComponent(registryProject.id)}` : null },
+    { label: 'Evidence Registry', to: `/project/${encodeURIComponent(projectId ?? '')}/evidence` },
+    { label: 'Analysis', to: registryProject ? `/workspace?${projectQuery}` : linked && !linked.sourceAnalysisId.startsWith('registry-') ? `/analysis/session/${encodeURIComponent(linked.sourceAnalysisId)}` : null },
+    { label: 'Notebook', to: registryProject ? `/notebook?${projectQuery}` : null },
+    { label: 'Agent & Gaps', to: registryProject ? `/demo/agent?${projectQuery}` : null },
+    { label: 'Reports', to: registryProject ? `/reports?${projectQuery}` : null },
+  ];
+  const unavailableTabReason = 'Unavailable: this project has no compatible context for this destination. Evidence Registry remains available.';
   const linkedWorkspacePath = linked?.sourceAnalysisId.startsWith('registry-')
     ? `/workspace/${linked.technique}?project=${linked.projectId}`
     : linked
       ? `/analysis/session/${linked.sourceAnalysisId}`
-      : '/analysis';
+      : null;
 
   React.useEffect(() => {
     setEntries(getProjectEvidenceEntries(projectId));
@@ -2138,20 +2150,26 @@ function DemoProjectEvidenceRegistry() {
             </Link>
           </div>
 
-          <div className="flex gap-1 overflow-x-auto rounded-lg border border-border bg-white p-1">
-            {['Overview', 'Evidence Registry', 'Analysis', 'Notebook', 'Agent & Gaps', 'Reports'].map((tab) => (
-              <button
-                key={tab}
-                type="button"
+          <nav aria-label="Project sections" className="flex gap-1 overflow-x-auto rounded-lg border border-border bg-white p-1">
+            {projectTabs.map((tab) => tab.to ? (
+              <Link
+                key={tab.label}
+                to={tab.to}
+                aria-current={tab.label === 'Evidence Registry' ? 'page' : undefined}
                 className={cn(
                   'shrink-0 rounded-md px-3 py-2 text-xs font-bold',
-                  tab === 'Evidence Registry' ? 'bg-primary text-white' : 'text-text-muted hover:bg-surface-hover hover:text-text-main',
+                  tab.label === 'Evidence Registry' ? 'bg-primary text-white' : 'text-text-muted hover:bg-surface-hover hover:text-text-main',
                 )}
               >
-                {tab}
+                {tab.label}
+              </Link>
+            ) : (
+              <button key={tab.label} type="button" disabled aria-describedby="project-section-unavailable" className="shrink-0 rounded-md px-3 py-2 text-xs font-bold text-text-muted opacity-50">
+                {tab.label} · Unavailable
               </button>
             ))}
-          </div>
+          </nav>
+          {projectTabs.some(tab => !tab.to) && <p id="project-section-unavailable" className="text-xs text-text-muted">{unavailableTabReason}</p>}
 
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
             <Card className="rounded-lg bg-white">
@@ -2226,14 +2244,19 @@ function DemoProjectEvidenceRegistry() {
               <div className="mt-4 grid gap-2">
                 {[
                   ['Open in Analysis Workspace', linkedWorkspacePath],
-                  ['View Evidence', linked?.sourceAnalysisId.startsWith('registry-') ? linkedWorkspacePath : linked ? `/analysis/session/${linked.sourceAnalysisId}?tab=features` : '/analysis'],
-                  ['Send to Agent', `/demo/agent?project=${normalizedProjectId}`],
-                  ['Notebook', `/notebook?project=${normalizedProjectId}`],
-                  ['Export', linked?.sourceAnalysisId.startsWith('registry-') ? `/reports?project=${normalizedProjectId}` : linked ? `/analysis/session/${linked.sourceAnalysisId}/export` : '/analysis'],
-                ].map(([label, path]) => (
+                  ['View Evidence', linked?.sourceAnalysisId.startsWith('registry-') ? linkedWorkspacePath : linked ? `/analysis/session/${linked.sourceAnalysisId}?tab=features` : null],
+                  ['Send to Agent', registryProject ? `/demo/agent?${projectQuery}` : null],
+                  ['Notebook', registryProject ? `/notebook?${projectQuery}` : null],
+                  ['Export', linked?.sourceAnalysisId.startsWith('registry-') && registryProject ? `/reports?${projectQuery}` : linked && !linked.sourceAnalysisId.startsWith('registry-') ? `/analysis/session/${linked.sourceAnalysisId}/export` : null],
+                ].map(([label, path]) => path ? (
                   <Link key={label} to={path} className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-white px-3 text-xs font-bold text-text-main hover:bg-surface-hover">
                     {label}
                   </Link>
+                ) : (
+                  <div key={label} className="rounded-md border border-border p-2 text-xs text-text-muted">
+                    <button type="button" disabled>{label} · Unavailable</button>
+                    <p>No compatible linked source or project context is available for this action.</p>
+                  </div>
                 ))}
               </div>
             </Card>

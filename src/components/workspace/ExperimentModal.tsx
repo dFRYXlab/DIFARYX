@@ -1,4 +1,4 @@
-import React, { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import React, { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, ChevronRight, FilePlus2, LockKeyhole, Upload, X } from 'lucide-react';
 import { Button } from '../ui/Button';
 import {
@@ -31,6 +31,7 @@ import { getDataset } from '../../data/demoProjects';
 interface ExperimentModalProps {
   open: boolean;
   defaultProjectId?: string;
+  initialMode?: ModeId;
   onClose: () => void;
   onCreated: (outcome: ExperimentCreated) => void | Promise<void>;
   initialExperiment?: DemoExperiment;
@@ -298,7 +299,7 @@ function OpenExperimentModal(props: ExperimentModalProps) {
   return <ExperimentModalContent key={`${recordNamespace()}:${id}:${props.serverExperiment?.experimentId ?? props.initialExperiment?.id ?? 'new'}`} {...props} defaultProjectId={id!} initialProject={initialProject} />;
 }
 
-function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, onClose, onCreated, onUpdated, initialExperiment, serverExperiment, initialProject }: ExperimentModalProps & { initialProject: DemoProject }) {
+function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, initialMode = 'research', onClose, onCreated, onUpdated, initialExperiment, serverExperiment, initialProject }: ExperimentModalProps & { initialProject: DemoProject }) {
   const context = useProjectContext();
   const availableProjects = context?.server ? context.projects.map(serverProjectProjection) : demoProjects;
   const resolveProject = (id: string) => availableProjects.find(project => project.id === id) ?? null;
@@ -338,7 +339,7 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
   const sourceOperation = useRef<AbortController | null>(null);
   useEffect(() => () => { sourceOperation.current?.abort(); parseAttempt.current += 1; }, []);
   const currentDraft = useRef({ projectId: defaultProjectId, technique, context });
-  const [templateMode, setTemplateMode] = useState<ModeId>('research');
+  const [templateMode, setTemplateMode] = useState<ModeId>(initialMode);
   const [modeSetup, setModeSetup] = useState<Record<ModeId, Record<string, string>>>(() => createModeSetupState());
   const [conditionLock, setConditionLock] = useState<ExperimentConditionLock>(() => createDraftExperimentConditionLock());
   const [form, setForm] = useState({
@@ -377,10 +378,10 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
     });
     setParsedUpload(null);
     setUploadMessage('');
-    setTemplateMode('research');
+    setTemplateMode(initialMode);
     setModeSetup(createModeSetupState());
     setConditionLock(createDraftExperimentConditionLock());
-  }, [defaultProjectId, open]);
+  }, [defaultProjectId, open, initialMode]);
 
   useEffect(() => {
     if (!open) return;
@@ -833,9 +834,8 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
       .join('\n');
   };
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if ((!readyToCreate && !acknowledged.current) || saveInFlight.current) return;
+  const handleSave = async () => {
+    if (activeStep !== 'review' || sourceBoundary || (!readyToCreate && !acknowledged.current) || saveInFlight.current) return;
 
     if (datasetSource === 'upload' && (!parsedUpload || parsedUpload.points.length < 10)) {
       return;
@@ -1364,15 +1364,17 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
 
   return (
     <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/50 px-4 backdrop-blur-sm">
-      <form onSubmit={handleSubmit} className="flex max-h-[88vh] w-full max-w-5xl flex-col rounded-xl border border-border bg-background shadow-2xl">
+      <form onSubmit={(event) => event.preventDefault()} role="dialog" aria-modal="true" aria-label={editing ? 'Edit Experiment' : 'New Experiment'} className="flex max-h-[88vh] w-full max-w-5xl flex-col rounded-xl border border-border bg-background shadow-2xl">
         <div className="flex items-start justify-between border-b border-border p-5">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-wider text-primary">DIFARYX experiment setup</p>
             <h2 className="mt-1 text-lg font-bold text-text-main">{editing ? 'Edit Experiment' : 'New Experiment'}</h2>
             <p className="mt-1 text-xs text-text-muted">Project - Mode - Data - Conditions - Review & Save</p>
+            <p className="mt-1 text-xs text-text-muted">Workflow mode: {MODE_OPTIONS[templateMode].label} · Project: {effectiveProjectName}</p>
           </div>
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
             className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-border text-text-muted hover:bg-surface-hover hover:text-text-main"
             aria-label="Close new experiment form"
@@ -1381,6 +1383,7 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
           </button>
         </div>
 
+        <fieldset disabled={saving || Boolean(acknowledged.current)} className="contents">
         <div className="border-b border-border px-5 py-3">
           <div className="grid grid-cols-5 gap-2">
             {STEPS.map((step, index) => {
@@ -1424,6 +1427,7 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
           {activeStep === 'review' && renderReviewStep()}
         </div>
 
+        </fieldset>
         <div className="flex items-center justify-between gap-3 border-t border-border p-5">
           <div className="max-w-md text-xs text-text-muted">
             {saving ? 'Saving Experiment; waiting for persistence acknowledgement…' : sourceBoundary ? sourceBoundary : readyToCreate ? (
@@ -1443,14 +1447,14 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
             )}
           </div>
           <div className="flex items-center gap-2">
-            <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
-            <Button type="button" variant="outline" onClick={goToPreviousStep} disabled={stepIndex === 0}>Back</Button>
+            <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+            <Button type="button" variant="outline" onClick={goToPreviousStep} disabled={stepIndex === 0 || saving || Boolean(acknowledged.current)}>Back</Button>
             {activeStep === 'review' ? (
-              <Button type="submit" className="gap-2" disabled={(!readyToCreate && !acknowledged.current) || saving}>
+              <Button key="save" type="button" onClick={handleSave} className="gap-2" disabled={Boolean(sourceBoundary) || (!readyToCreate && !acknowledged.current) || saving}>
                 <FilePlus2 size={16} /> {acknowledged.current ? 'Retry completion' : editing ? 'Save Experiment revision' : 'Create Experiment'}
               </Button>
             ) : (
-              <Button type="button" className="gap-2" onClick={goToNextStep}>
+              <Button key="next" type="button" className="gap-2" onClick={goToNextStep} disabled={saving}>
                 Next <ChevronRight size={14} />
               </Button>
             )}

@@ -32,13 +32,17 @@ const EXPERIMENT_TYPES = {
   },
 };
 
-export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperimentSetupProps) {
+export function QuickExperimentSetup(props: QuickExperimentSetupProps) {
+  if (!props.open) return null;
+  return <QuickExperimentSetupContent {...props} />;
+}
+
+function QuickExperimentSetupContent({ onClose, onContinue }: QuickExperimentSetupProps) {
   const [selectedType, setSelectedType] = useState<ExperimentType>('research');
   const [selectedAttachment, setSelectedAttachment] = useState<ExperimentAttachment>('standalone');
 
-  if (!open) return null;
-
   const handleContinue = () => {
+    if (selectedAttachment === 'standalone') return;
     onContinue({
       type: selectedType,
       attachment: selectedAttachment,
@@ -57,6 +61,9 @@ export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperim
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={handleClose}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Quick Experiment"
         className="relative w-full max-w-lg rounded-lg border border-border bg-surface shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -64,6 +71,7 @@ export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperim
           <h2 className="text-base font-semibold text-text-main">Quick Experiment</h2>
           <button
             type="button"
+            aria-label="Close Quick Experiment"
             onClick={handleClose}
             className="rounded-md p-1 text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors"
           >
@@ -86,6 +94,7 @@ export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperim
                   <button
                     key={type}
                     type="button"
+                    aria-pressed={isSelected}
                     onClick={() => setSelectedType(type)}
                     className={`w-full text-left rounded-md border p-3 transition-colors ${
                       isSelected
@@ -124,7 +133,8 @@ export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperim
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setSelectedAttachment('standalone')}
+                disabled
+                aria-describedby="standalone-experiment-boundary"
                 className={`rounded-md border p-3 transition-colors ${
                   selectedAttachment === 'standalone'
                     ? 'border-primary bg-primary/10'
@@ -144,7 +154,7 @@ export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperim
                       Standalone
                     </h3>
                     <p className="mt-0.5 text-xs text-text-muted">
-                      Independent entry
+                      Unavailable
                     </p>
                   </div>
                 </div>
@@ -152,6 +162,7 @@ export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperim
 
               <button
                 type="button"
+                aria-pressed={selectedAttachment === 'attach'}
                 onClick={() => setSelectedAttachment('attach')}
                 className={`rounded-md border p-3 transition-colors ${
                   selectedAttachment === 'attach'
@@ -182,8 +193,8 @@ export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperim
 
           {/* Helper Text */}
           <div className="rounded-md border border-border bg-background p-3">
-            <p className="text-xs text-text-muted leading-relaxed">
-              This entry can remain standalone or be attached to a notebook project later.
+            <p id="standalone-experiment-boundary" className="text-xs text-text-muted leading-relaxed">
+              Standalone experiment records are unavailable in this workflow. Experiments require an explicit Project association. Choose Attach to Project to continue; no record is created by Continue.
             </p>
           </div>
         </div>
@@ -193,7 +204,7 @@ export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperim
           <Button variant="secondary" onClick={handleClose}>
             Cancel
           </Button>
-          <Button variant="primary" onClick={handleContinue}>
+          <Button variant="primary" onClick={handleContinue} disabled={selectedAttachment === 'standalone'}>
             {continueButtonLabel}
           </Button>
         </div>

@@ -734,6 +734,7 @@ export default function Dashboard() {
       <ExperimentModal
         open={experimentModalOpen}
         defaultProjectId={experimentProjectId}
+        initialMode={experimentContext?.type}
         onClose={() => {
           setExperimentModalOpen(false);
           setExperimentContext(null);
