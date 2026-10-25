@@ -2,10 +2,10 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ProjectEvidenceRegistry } from '../AnalysisWorkspace';
+import { ProjectEvidenceRegistry, projectEvidenceSourcePath } from '../AnalysisWorkspace';
 import { QuickExperimentSetup } from '../../components/dashboard/QuickExperimentSetup';
 import { setRecordScope } from '../../utils/recordNamespace';
-import { ANALYSIS_SESSION_STORAGE_KEY, seedAnalysisSessions } from '../../data/analysisSessions';
+import { ANALYSIS_SESSION_STORAGE_KEY, seedAnalysisSessions, getProjectEvidenceEntries } from '../../data/analysisSessions';
 
 vi.mock('../../components/layout/DashboardLayout', () => ({ DashboardLayout: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }));
 const registry = (project: string) => renderToStaticMarkup(
@@ -54,5 +54,28 @@ describe('DG-01 project navigation and association boundaries', () => {
     expect(html).toContain('Standalone experiment records are unavailable');
     expect(html).toMatch(/disabled=""[^>]*>Continue to Research Experiment Setup/);
     expect(localStorage.length).toBe(0);
+  });
+  it('disables row and linked-session destinations when the source catalog is empty', () => {
+    localStorage.setItem(ANALYSIS_SESSION_STORAGE_KEY, '[]');
+    const html = registry('nife2o4');
+    expect(html).toContain('Analysis Session missing or outside this Project');
+    expect(html).not.toContain('href="/analysis/session/ANL-2024-000126');
+    expect(html).toContain('Open in Analysis Workspace · Unavailable');
+    // A genuine bundled source remains reachable independently of the removed session.
+    expect(html).toContain('href="/workspace/xrd?project=nife2o4"');
+    expect(localStorage.getItem(ANALYSIS_SESSION_STORAGE_KEY)).toBe('[]');
+  });
+  it.each(['foreign-project', undefined])('rejects a present source owned by %s rather than the displayed Project', projectId => {
+    const sessions = seedAnalysisSessions.map(session => session.analysisId === 'ANL-2024-000126' ? { ...session, projectId } : session);
+    localStorage.setItem(ANALYSIS_SESSION_STORAGE_KEY, JSON.stringify(sessions));
+    expect(registry('nife2o4')).not.toContain('href="/analysis/session/ANL-2024-000126');
+  });
+  it('resolves exact source identity, Project and technique without redirecting to another source', () => {
+    const entry = getProjectEvidenceEntries('nife2o4').find(item => item.sourceAnalysisId === 'ANL-2024-000126')!;
+    expect(projectEvidenceSourcePath(entry, 'nife2o4', seedAnalysisSessions)).toBe('/analysis/session/ANL-2024-000126');
+    expect(projectEvidenceSourcePath(entry, 'cofe2o4', seedAnalysisSessions)).toBeNull();
+    expect(projectEvidenceSourcePath(entry, 'nife2o4', [])).toBeNull();
+    expect(projectEvidenceSourcePath({ ...entry, technique: 'xrd' }, 'nife2o4', seedAnalysisSessions)).toBeNull();
+    expect(projectEvidenceSourcePath(undefined, 'nife2o4', seedAnalysisSessions)).toBeNull();
   });
 });

@@ -105,7 +105,7 @@ async (page) => {
   check((await records()).length === baseline, 'Failed write created a record');
   check((await wizard().getByRole('alert').innerText()).includes('DG01 injected storage failure'), 'Failure was not disclosed');
   await page.evaluate(() => { window.dg01FailSave = false; });
-  await wizard().getByRole('button', { name: 'Create Experiment', exact: true }).click();
+  await wizard().getByRole('button', { name: 'Retry Experiment save', exact: true }).click();
   await wizard().waitFor({ state: 'detached' });
   check((await records()).length === baseline + 1, 'Retry did not create exactly one record');
   await page.evaluate(() => { Storage.prototype.setItem = window.dg01OriginalSetItem; });

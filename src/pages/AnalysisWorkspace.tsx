@@ -36,6 +36,7 @@ import {
   AnalysisSession,
   AnalysisStatus,
   AnalysisTechnique,
+  ProjectEvidenceEntry,
   PROJECT_OPTIONS,
   PipelineStepStatus,
   ProcessingParameter,
@@ -533,7 +534,7 @@ function FileDropZone({ selectedTechnique, className }: { selectedTechnique?: An
   return <div className={className}><AnalysisFileIntake technique={selectedTechnique ?? undefined} /></div>;
 }
 
-function HistoryActionLink({ to, children, onClick }: { to: string; children: React.ReactNode; onClick?: () => void }) {
+function HistoryActionLink({ to, children, onClick }: { to: string; children: React.ReactNode; onClick?: React.MouseEventHandler<HTMLAnchorElement> }) {
   return (
     <Link
       to={to}
@@ -2101,9 +2102,21 @@ export function ProjectEvidenceRegistry() {
     ? <ServerProjectRecords projectId={projectId} evidence /> : <DemoProjectEvidenceRegistry />;
 }
 
+export function projectEvidenceSourcePath(entry: ProjectEvidenceEntry | undefined, projectId: string | undefined, sessions: AnalysisSession[]): string | null {
+  if (!entry || !projectId || entry.projectId !== projectId) return null;
+  if (entry.sourceAnalysisId === `registry-${projectId}-${entry.technique}`) {
+    return `/workspace/${entry.technique}?project=${encodeURIComponent(projectId)}`;
+  }
+  const session = sessions.find(item => item.analysisId === entry.sourceAnalysisId);
+  return session && normalizeRegistryProjectId(session.projectId) === projectId && session.technique === entry.technique
+    ? `/analysis/session/${encodeURIComponent(session.analysisId)}` : null;
+}
+
 function DemoProjectEvidenceRegistry() {
   const { projectId } = useParams<{ projectId: string }>();
-  const [entries, setEntries] = React.useState(() => getProjectEvidenceEntries(projectId));
+  const [sourceNotice, setSourceNotice] = React.useState('');
+  // Resolve from this route on every render; do not retain the previous Project's entries.
+  const entries = getProjectEvidenceEntries(projectId);
   const sessions = getAnalysisSessions();
   const normalizedProjectId = normalizeRegistryProjectId(projectId) ?? projectId;
   // The legacy lookup substitutes a default for unknown IDs. Navigation must
@@ -2115,25 +2128,28 @@ function DemoProjectEvidenceRegistry() {
     sessions.find((session) => session.projectId === normalizedProjectId)?.projectName ||
     'Project not found';
   const linked = entries[0];
+  const linkedWorkspacePath = projectEvidenceSourcePath(linked, normalizedProjectId, sessions);
   const projectQuery = `project=${encodeURIComponent(normalizedProjectId ?? '')}`;
   const projectTabs = [
     { label: 'Overview', to: registryProject ? `/project/${encodeURIComponent(registryProject.id)}` : null },
     { label: 'Evidence Registry', to: `/project/${encodeURIComponent(projectId ?? '')}/evidence` },
-    { label: 'Analysis', to: registryProject ? `/workspace?${projectQuery}` : linked && !linked.sourceAnalysisId.startsWith('registry-') ? `/analysis/session/${encodeURIComponent(linked.sourceAnalysisId)}` : null },
+    { label: 'Analysis', to: registryProject ? `/workspace?${projectQuery}` : linkedWorkspacePath },
     { label: 'Notebook', to: registryProject ? `/notebook?${projectQuery}` : null },
     { label: 'Agent & Gaps', to: registryProject ? `/demo/agent?${projectQuery}` : null },
     { label: 'Reports', to: registryProject ? `/reports?${projectQuery}` : null },
   ];
   const unavailableTabReason = 'Unavailable: this project has no compatible context for this destination. Evidence Registry remains available.';
-  const linkedWorkspacePath = linked?.sourceAnalysisId.startsWith('registry-')
-    ? `/workspace/${linked.technique}?project=${linked.projectId}`
-    : linked
-      ? `/analysis/session/${linked.sourceAnalysisId}`
-      : null;
-
-  React.useEffect(() => {
-    setEntries(getProjectEvidenceEntries(projectId));
-  }, [projectId]);
+  const guardSessionNavigation: React.MouseEventHandler<HTMLAnchorElement> = event => {
+    const match = new URL(event.currentTarget.href).pathname.match(/^\/analysis\/session\/([^/]+)/);
+    if (!match) return;
+    try {
+      const sourceId = decodeURIComponent(match[1]);
+      const entry = entries.find(item => item.sourceAnalysisId === sourceId);
+      if (projectEvidenceSourcePath(entry, normalizedProjectId, getAnalysisSessions())) return;
+    } catch { /* A missing/corrupt source catalog cannot authorize navigation. */ }
+    event.preventDefault();
+    setSourceNotice('Analysis Session unavailable or outside this Project. The destination was not opened.');
+  };
 
   return (
     <DashboardLayout>
@@ -2155,6 +2171,7 @@ function DemoProjectEvidenceRegistry() {
               <Link
                 key={tab.label}
                 to={tab.to}
+                onClick={guardSessionNavigation}
                 aria-current={tab.label === 'Evidence Registry' ? 'page' : undefined}
                 className={cn(
                   'shrink-0 rounded-md px-3 py-2 text-xs font-bold',
@@ -2170,6 +2187,7 @@ function DemoProjectEvidenceRegistry() {
             ))}
           </nav>
           {projectTabs.some(tab => !tab.to) && <p id="project-section-unavailable" className="text-xs text-text-muted">{unavailableTabReason}</p>}
+          {sourceNotice && <p role="alert" className="text-xs text-amber-800">{sourceNotice}</p>}
 
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
             <Card className="rounded-lg bg-white">
@@ -2191,7 +2209,9 @@ function DemoProjectEvidenceRegistry() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {entries.map((entry) => (
+                    {entries.map((entry) => {
+                      const destination = projectEvidenceSourcePath(entry, normalizedProjectId, sessions);
+                      return (
                       <tr key={entry.evidenceId} className="hover:bg-slate-50">
                         <td className="px-4 py-3">
                           <span className={cn('rounded border px-2 py-0.5 text-[10px] font-bold uppercase', techniqueClass(entry.technique))}>
@@ -2211,25 +2231,26 @@ function DemoProjectEvidenceRegistry() {
                           </span>
                         </td>
                         <td className="px-4 py-3">
-                          <div className="flex flex-wrap gap-1.5">
+                          {destination ? <div className="flex flex-wrap gap-1.5">
                             <HistoryActionLink
-                              to={entry.sourceAnalysisId.startsWith('registry-')
-                                ? `/workspace/${entry.technique}?project=${entry.projectId}`
-                                : `/analysis/session/${entry.sourceAnalysisId}`}
+                              to={destination}
+                              onClick={guardSessionNavigation}
                             >
                               Open in Analysis Workspace
                             </HistoryActionLink>
                             <HistoryActionLink
-                              to={entry.sourceAnalysisId.startsWith('registry-')
-                                ? `/workspace/${entry.technique}?project=${entry.projectId}`
-                                : `/analysis/session/${entry.sourceAnalysisId}?tab=features`}
+                              to={entry.sourceAnalysisId.startsWith('registry-') ? destination : `${destination}?tab=features`}
+                              onClick={guardSessionNavigation}
                             >
                               View Evidence
                             </HistoryActionLink>
-                          </div>
+                          </div> : <div className="space-y-1 text-text-muted">
+                            <button type="button" disabled>Open in Analysis Workspace · Unavailable</button>
+                            <p>Analysis Session missing or outside this Project; source navigation is unavailable.</p>
+                          </div>}
                         </td>
                       </tr>
-                    ))}
+                    ); })}
                   </tbody>
                 </table>
               </div>
@@ -2244,12 +2265,12 @@ function DemoProjectEvidenceRegistry() {
               <div className="mt-4 grid gap-2">
                 {[
                   ['Open in Analysis Workspace', linkedWorkspacePath],
-                  ['View Evidence', linked?.sourceAnalysisId.startsWith('registry-') ? linkedWorkspacePath : linked ? `/analysis/session/${linked.sourceAnalysisId}?tab=features` : null],
+                  ['View Evidence', linkedWorkspacePath ? linked?.sourceAnalysisId.startsWith('registry-') ? linkedWorkspacePath : `${linkedWorkspacePath}?tab=features` : null],
                   ['Send to Agent', registryProject ? `/demo/agent?${projectQuery}` : null],
                   ['Notebook', registryProject ? `/notebook?${projectQuery}` : null],
-                  ['Export', linked?.sourceAnalysisId.startsWith('registry-') && registryProject ? `/reports?${projectQuery}` : linked && !linked.sourceAnalysisId.startsWith('registry-') ? `/analysis/session/${linked.sourceAnalysisId}/export` : null],
+                  ['Export', linkedWorkspacePath ? linked?.sourceAnalysisId.startsWith('registry-') && registryProject ? `/reports?${projectQuery}` : `${linkedWorkspacePath}/export` : null],
                 ].map(([label, path]) => path ? (
-                  <Link key={label} to={path} className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-white px-3 text-xs font-bold text-text-main hover:bg-surface-hover">
+                  <Link key={label} to={path} onClick={guardSessionNavigation} className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-white px-3 text-xs font-bold text-text-main hover:bg-surface-hover">
                     {label}
                   </Link>
                 ) : (

@@ -418,16 +418,26 @@ export function readLocalConditionRecords(projectId?: string): LocalConditionRec
 }
 
 /** Persist through the existing local Experiment writer, then verify its acknowledgement. */
-export function saveLocalConditionExperiment(input: Omit<DemoExperiment, 'id'> & { id?: string }) {
+export function saveLocalConditionExperiment(input: Omit<DemoExperiment, 'id'> & { id?: string }, options?: { reconcileCreate: boolean }) {
   const owner = recordNamespace();
   const before = readLocalConditionRecords();
   if (before.status === 'unavailable') throw new Error(before.error);
+  if (options?.reconcileCreate) {
+    if (!input.id) throw new Error('Create reconciliation requires the original Experiment identity');
+    const existing = before.experiments.find(record => record.id === input.id);
+    if (existing) {
+      if (existing.projectId !== input.projectId || JSON.stringify(existing) !== JSON.stringify(input)) {
+        throw new Error('The original Create identity has different persisted content. Reconcile before another save.');
+      }
+      return existing;
+    }
+  }
   const saved = saveExperiment(input);
   if (recordNamespace() !== owner) throw new Error('Condition save belongs to a previous account or organization');
   const after = readLocalConditionRecords(input.projectId);
   const record = after.experiments.find(item => item.id === saved.id);
   if (after.status !== 'available' || JSON.stringify(record) !== JSON.stringify(saved)) {
-    throw new Error('The local condition record was not saved. No condition-save success was acknowledged.');
+    throw new Error('Local Experiment save acknowledgement is unavailable. The record may already be saved; retry reconciles the original Create.');
   }
   return saved;
 }

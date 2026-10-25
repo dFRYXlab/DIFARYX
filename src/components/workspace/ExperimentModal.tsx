@@ -334,6 +334,8 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, i
   const [datasetRetry, setDatasetRetry] = useState(0);
   const sourceSaved = useRef<{dataset:DemoDataset;source:ExperimentFileSource;owner:string} | null>(null);
   const acknowledged = useRef<ExperimentCreated | 'updated' | null>(null);
+  const localCreateAttempt = useRef<{ owner: string; input: DemoExperiment } | null>(null);
+  const [localCreatePending, setLocalCreatePending] = useState(false);
   const parseAttempt = useRef(0);
   const saveInFlight = useRef(false);
   const sourceOperation = useRef<AbortController | null>(null);
@@ -868,6 +870,15 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, i
         }
       };
       assertCurrent();
+      if (!context?.server && !editing && localCreateAttempt.current && !acknowledged.current) {
+        const attempt = localCreateAttempt.current;
+        if (attempt.owner !== owner || attempt.input.projectId !== savedProjectId || attempt.input.technique !== technique) {
+          throw new Error('The original local Create belongs to a different context. Reconcile it before another save.');
+        }
+        const restored = saveLocalConditionExperiment(attempt.input, { reconcileCreate: true });
+        assertCurrent();
+        acknowledged.current = experimentCreated({ experimentId: restored.id, projectId: restored.projectId, datasetId: restored.datasetIds[0] ?? null }, 'demo_local');
+      }
       if (!acknowledged.current) {
         if (context?.server && !editing) {
           const pending=pendingExperiment(savedProjectId);
@@ -909,7 +920,7 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, i
         } else {
           const dataset= savedDataset ?? (datasetId ? getDataset(datasetId) : null);
           if (datasetId && (!dataset || dataset.projectId!==savedProjectId || dataset.technique!==technique)) throw new Error('Demo Dataset is not in this Experiment context');
-          const experiment = saveLocalConditionExperiment({
+          const input: Omit<DemoExperiment, 'id'> & { id?: string } = {
       id:initialExperiment?.id,
       projectId: savedProjectId,
       projectSource,
@@ -932,7 +943,13 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, i
       notes: editing ? buildNotes() : dataset?.metadata.notes ?? buildNotes(),
       datasetIds: datasetId ? initialExperiment?.datasetIds.includes(datasetId) ? initialExperiment.datasetIds : [datasetId] : [],
       conditionLock,
-          });
+          };
+          if (!editing) {
+            localCreateAttempt.current = { owner, input: { ...input, id: crypto.randomUUID() } };
+            setLocalCreatePending(true);
+          }
+          const experiment = saveLocalConditionExperiment(localCreateAttempt.current?.input ?? input,
+            editing ? undefined : { reconcileCreate: true });
           acknowledged.current=editing ? 'updated' : experimentCreated({experimentId:experiment.id,projectId:experiment.projectId,datasetId},'demo_local');
         }
       }
@@ -1383,7 +1400,7 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, i
           </button>
         </div>
 
-        <fieldset disabled={saving || Boolean(acknowledged.current)} className="contents">
+        <fieldset disabled={saving || localCreatePending || Boolean(acknowledged.current)} className="contents">
         <div className="border-b border-border px-5 py-3">
           <div className="grid grid-cols-5 gap-2">
             {STEPS.map((step, index) => {
@@ -1420,6 +1437,7 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, i
               ? editing ? 'Existing Demo Experiment restored from this browser. Changes are saved only on acknowledgement.' : 'Persisted local condition records exist for this project. This new draft does not overwrite them.'
               : 'No saved local condition record is available for this project. This draft is not persisted.'}</p>}
           {saveError && <p role="alert" className="mb-3 text-xs text-red-700">{saveError}</p>}
+          {localCreatePending && !acknowledged.current && <p role="status" className="mb-3 text-xs text-text-muted">The original Create identity and content are retained. Retry reconciles that attempt before writing. Closing this dialog does not undo a save; inspect saved Experiments before starting another Create.</p>}
           {activeStep === 'project' && renderProjectStep()}
           {activeStep === 'mode' && renderModeStep()}
           {activeStep === 'data' && renderDataStep()}
@@ -1448,10 +1466,10 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, i
           </div>
           <div className="flex items-center gap-2">
             <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
-            <Button type="button" variant="outline" onClick={goToPreviousStep} disabled={stepIndex === 0 || saving || Boolean(acknowledged.current)}>Back</Button>
+            <Button type="button" variant="outline" onClick={goToPreviousStep} disabled={stepIndex === 0 || saving || localCreatePending || Boolean(acknowledged.current)}>Back</Button>
             {activeStep === 'review' ? (
               <Button key="save" type="button" onClick={handleSave} className="gap-2" disabled={Boolean(sourceBoundary) || (!readyToCreate && !acknowledged.current) || saving}>
-                <FilePlus2 size={16} /> {acknowledged.current ? 'Retry completion' : editing ? 'Save Experiment revision' : 'Create Experiment'}
+                <FilePlus2 size={16} /> {acknowledged.current ? 'Retry completion' : localCreatePending ? 'Retry Experiment save' : editing ? 'Save Experiment revision' : 'Create Experiment'}
               </Button>
             ) : (
               <Button key="next" type="button" className="gap-2" onClick={goToNextStep} disabled={saving}>
