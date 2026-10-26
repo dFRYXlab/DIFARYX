@@ -44,6 +44,34 @@ describe('DG-01 discoverable Project overview', () => {
     const html = overview(data.demoProjects[0].id);
     expect(html).toContain(`>${name}</h1>`);
   });
+  it('separates the Spinel export checklist from unresolved scientific validation and human approval', () => {
+    const project = data.demoProjects.find(item => item.id === 'cu-fe2o4-spinel')!;
+    const before = structuredClone(project);
+    expect(project.status).toBe('Report Ready');
+    expect(project.reportReadiness.exportReady).toBe(true);
+    expect(project.validationGaps.length).toBeGreaterThan(0);
+    const html = overview(project.id);
+    const defaultContent = html.slice(0, html.indexOf('<details'));
+    expect(defaultContent).toContain('Demo export checklist: Ready');
+    expect(defaultContent).not.toContain('Project status:');
+    expect(defaultContent).not.toContain('Report Ready');
+    expect(defaultContent).toContain('Validation needed');
+    expect(defaultContent).toContain('Surface oxidation state not confirmed');
+    expect(defaultContent).toContain('Phase purity claims limited');
+    expect(defaultContent).toContain('scientific validation and reviewer approval are not established');
+    expect(project).toEqual(before);
+    expect(localStorage.length).toBe(0);
+  });
+  it('uses exportReady rather than a generic Demo status to present readiness', () => {
+    const project = structuredClone(data.demoProjects[0]);
+    project.status = 'Report Ready';
+    project.reportReadiness.exportReady = false;
+    vi.spyOn(data, 'getProject').mockReturnValue(project);
+    const html = overview(project.id);
+    expect(html).toContain('Demo export checklist: Not ready');
+    expect(html).not.toContain('Project status:');
+    expect(project.status).toBe('Report Ready');
+  });
   it('keeps original scientific context in Details and does not mutate decisions or records', () => {
     const project = structuredClone(data.demoProjects[1]);
     project.nextDecisions.reverse();

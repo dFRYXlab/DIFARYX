@@ -104,6 +104,12 @@ The baseline `DemoWorkspaceLauncher.tsx` was identical to `main`. Its fixed-heig
 
 `scripts/verify_dg01_design.cjs` covers Dashboard discovery, contextual action, Registry search/disclosure/Analysis, all four rendered technique destinations, Cross-tech selection, two Project selections, Back/Forward/reload and import without implicit attachment at 1280×720, 1024×900 and 768×900. Touch disclosure and no Experiment/ProcessingRun writes are checked separately from human visual acceptance. Before/After images, exact SHA, current Preview interactions and remaining downstream limitations are attached from PR #10. This is visual recovery within DG-01, not scientific, authenticated or Production acceptance.
 
+## Project overview status distinction
+
+IH-01: Demo `status` is free-form workflow/report copy, not an authoritative Project lifecycle. Overview presents `reportReadiness.exportReady` as a Demo export checklist, independently of visible validation gaps and the existing scientific-validation/reviewer-approval limitation. No stored status, readiness flag or scientific record is changed; authenticated Project presentation is unchanged.
+
+IH-02 (non-blocking DG-02 observation): the contextual next-step recommendation can name a scientific operation while `Inspect evidence` opens the same-Project Registry. A new scientific handoff is deferred to DG-02 and is not implemented by IH-01.
+
 ## Scientific application design references and hierarchy
 
 TradingView is excluded as a scientific-application UI/layout reference; it may inform separate marketing/landing-page communication. Functional references are [Benchling research organization](https://help.benchling.com/hc/en-us/articles/39955310171789-Organize-your-data-in-Benchling), [OriginPro data analysis and graphing](https://docs.originlab.com/user-guide/data-analysis/) and [Materials Project contextual material information/visualization](https://docs.materialsproject.org/apps/explorer-apps/materials-explorer/tutorial). These inform tasks and relationships, not visual templates, copied layouts or palettes.

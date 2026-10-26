@@ -68,7 +68,8 @@ function DemoProjectOverview({ project }: { project: DemoProject }) {
   // Sorting a presentation copy must not mutate the shared project or its decision order.
   const decisions = [...project.nextDecisions].sort((a, b) => urgency[a.urgency] - urgency[b.urgency]);
   const next = decisions[0];
-  const status = project.status === 'In Progress' ? 'In progress' : project.status;
+  // Demo status mixes workflow/report copy; an export checklist is not lifecycle or scientific approval.
+  const exportChecklist = project.reportReadiness.exportReady ? 'Ready' : 'Not ready';
   return <DashboardLayout>
     <div className="h-full overflow-y-auto bg-white">
       <div className="mx-auto max-w-7xl px-5 pb-8 pt-5 md:px-8 md:pt-6">
@@ -77,7 +78,7 @@ function DemoProjectOverview({ project }: { project: DemoProject }) {
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-soft/70 text-primary"><FolderKanban size={23} strokeWidth={1.5} /></span>
             <h1 className="min-w-0 break-words text-[28px] font-semibold leading-tight tracking-tight text-text-main">{project.name}</h1>
-            <span className="inline-flex items-center gap-1.5 text-xs text-text-muted"><span className="h-1.5 w-1.5 rounded-full bg-primary/70" />Project status: {status}</span>
+            <span className="inline-flex items-center gap-1.5 text-xs text-text-muted"><span className="h-1.5 w-1.5 rounded-full bg-primary/70" />Demo export checklist: {exportChecklist}</span>
           </div>
           <p role="note" className="mb-4 mt-3 max-w-3xl text-xs leading-relaxed text-amber-800">Demo project. Generated spectra and example summaries; scientific validation and reviewer approval are not established here.</p>
           <ProjectNavigation projectId={project.id} current="overview" supported={supported} />
