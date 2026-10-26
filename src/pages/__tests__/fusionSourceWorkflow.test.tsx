@@ -23,6 +23,12 @@ function storageSnapshot() { return Array.from({ length: localStorage.length }, 
 beforeEach(() => { localStorage.clear(); });
 
 describe('Fusion ordinary source-view contracts', () => {
+  it('keeps free-form Project names literal in the selector', () => {
+    const html = render();
+    const selector = html.match(/<select aria-label="Select project"[\s\S]*?<\/select>/)?.[0] ?? '';
+    expect(selector).toContain('CuFe₂O₄/SBA-15');
+    expect(selector).not.toContain('SBA-₁₅');
+  });
   it('never presents preloaded markers as a saved Result or an inferred phase', () => {
     const html = render();
     expect(html).toContain('Preloaded or raw dataset context; no saved Result selected');

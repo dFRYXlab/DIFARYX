@@ -7,7 +7,7 @@ async(page)=>{
  const environment=host.endsWith('.vercel.app')?'preview':'local',captures=[],results=[];
  const check=(ok,message)=>{if(!ok)throw new Error(message);};
  const records=()=>page.evaluate(()=>['difaryx-demo-experiments','difaryx-demo-processing-runs','difaryx-demo-project-notebooks','difaryx-wizard-history'].map(key=>localStorage.getItem(key)));
- const capture=async(state)=>{await page.evaluate(()=>document.fonts.ready);const viewport=page.viewportSize(),filename=`${environment}-${viewport.width}x${viewport.height}-${state}.png`;await page.screenshot({path:`output/playwright/dg01-redesign/after/${filename}`,fullPage:true});captures.push({commit,filename,state,viewport,route:new URL(page.url()).pathname+new URL(page.url()).search,origin,expected:'Compact action list with truthful labels; focus remains in the dialog; opening/cancel/action selection do not persist records'});};
+ const capture=async(state)=>{await page.evaluate(()=>document.fonts.ready);const viewport=page.viewportSize(),filename=`${environment}-${viewport.width}x${viewport.height}-${state}.png`;await page.screenshot({path:`output/playwright/dg01-redesign/after/${filename}`,fullPage:true});captures.push({commit,filename,state,viewport,route:new URL(page.url()).pathname+new URL(page.url()).search,origin,expected:state==='new-project'?'One sentence-case task heading; opening and Cancel do not persist a Project':'Compact action list with truthful labels; focus remains in the dialog; opening/cancel/action selection do not persist records'});};
  await page.goto(`${origin}/dashboard`);
  await page.getByRole('button',{name:'Continue as Guest / Researcher'}).or(page.getByRole('heading',{name:'Research dashboard'})).first().waitFor();
  if(await page.getByRole('button',{name:'Continue as Guest / Researcher'}).isVisible())await page.getByRole('button',{name:'Continue as Guest / Researcher'}).click();
@@ -25,7 +25,8 @@ async(page)=>{
   check(await page.getByRole('button',{name:'New',exact:true}).evaluate(el=>document.activeElement===el),'Escape failed to restore trigger focus');
   await open();await page.mouse.click(5,5);await dialog.waitFor({state:'hidden'});
   await open();await dialog.getByRole('button',{name:/New project/}).press('Enter');
-  const projectHeading=page.getByRole('heading',{name:'DIFARYX SCIENTIFIC WORKFLOW SETUP',exact:true});await projectHeading.waitFor();
+  const projectHeading=page.getByRole('heading',{name:'New project',exact:true});await projectHeading.waitFor();
+  await capture('new-project');
   await page.waitForFunction(()=>Array.from(document.querySelectorAll('.fixed.inset-0')).some(el=>el.contains(document.activeElement)));
   await page.getByRole('button',{name:'Cancel',exact:true}).click();await projectHeading.waitFor({state:'hidden'});
   await open();await dialog.getByRole('button',{name:/Quick experiment/}).press('Enter');

@@ -50,6 +50,8 @@ async(page)=>{
   await page.getByRole('navigation',{name:'Project sections'}).getByRole('link',{name:'Analysis',exact:true}).click();
   const launcher=page.getByRole('heading',{name:'Workspace',exact:true});await launcher.waitFor();
   const selector=page.getByRole('combobox',{name:'Active project',exact:true});check(await selector.inputValue()==='cufe2o4-sba15','Launcher lost Project');
+  check(!await page.getByRole('navigation',{name:'Project sections'}).count(),'Workspace duplicates Project section navigation');
+  const literalProjectName=await selector.locator('option:checked').innerText();
   check(!/Evidence Available|No Dataset|techniques available/.test(await page.locator('main').innerText()),'Launcher fabricated evidence availability');
   check(await page.locator('main').getByRole('link',{name:'Import data',exact:true}).count()===1,'Duplicate import action');
   await noOverflow();await capture('workspace-cufe');
@@ -62,6 +64,7 @@ async(page)=>{
   }
   await page.getByRole('link',{name:'Cross-tech comparison',exact:true}).click();await page.getByRole('heading',{name:'Selected scientific sources',exact:true}).waitFor();
   check(await page.getByRole('combobox',{name:'Select project',exact:true}).inputValue()==='cufe2o4-sba15','Rendered Cross-tech selected a different Project');
+  check(await page.getByRole('combobox',{name:'Select project',exact:true}).locator('option:checked').innerText()===literalProjectName,'Cross-tech altered the free-form Project name');
   check(new URL(page.url()).searchParams.get('project')==='cufe2o4-sba15','Cross-tech lost Project');if(viewport.width===1280)await capture('cross-tech-handoff');await page.goBack();await launcher.waitFor();
   await selector.selectOption('nife2o4');await page.waitForFunction(()=>document.querySelector('main select')?.value==='nife2o4');check(await selector.inputValue()==='nife2o4','Project selector failed');
   check(await page.locator('main').getByRole('link',{name:'XRD',exact:true}).getAttribute('href')==='/workspace/xrd?project=nife2o4&mode=demo','Operation links retain old Project');

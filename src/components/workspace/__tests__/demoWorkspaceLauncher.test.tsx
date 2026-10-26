@@ -21,6 +21,7 @@ describe('DG-01 Demo workspace operation entry', () => {
     for (const technique of ['xrd', 'xps', 'ftir', 'raman']) expect(html).toContain(`href="/workspace/${technique}?project=${id}&amp;mode=demo"`);
     expect(html).toContain(`href="/workspace/multi?project=${id}&amp;mode=demo"`);
     expect(html).toContain(`href="/project/${id}"`);
+    expect(html).not.toContain('aria-label="Project sections"');
     expect(html).not.toMatch(/Evidence Available|No Dataset|techniques available|Validated|Reviewed/);
     expect(localStorage.getItem('difaryx-analysis-sessions-v1')).toBe(before);
     expect(localStorage.getItem('difaryx-demo-experiments')).toBeNull();

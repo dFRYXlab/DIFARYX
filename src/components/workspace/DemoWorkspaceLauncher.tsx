@@ -2,12 +2,10 @@ import React from 'react';
 import { Link, useSearchParams, Navigate } from 'react-router-dom';
 import {
   ArrowRight,
-  ArrowLeft,
   Layers3,
   Upload,
 } from 'lucide-react';
 import { DashboardLayout } from '../layout/DashboardLayout';
-import { ProjectNavigation } from './ProjectNavigation';
 import { Card } from '../ui/Card';
 import { useAuth } from '../../contexts/AuthContext';
 import {
@@ -269,17 +267,17 @@ export function DemoWorkspaceLauncher() {
     <DashboardLayout hideSearch>
       <div className="min-h-0 flex-1 overflow-y-auto bg-white">
         <div className="mx-auto w-full max-w-7xl px-5 pb-8 pt-5 md:px-8 md:pt-6">
-          <Link to={`/project/${encodeURIComponent(project.id)}`} className="mb-5 inline-flex items-center gap-1.5 rounded text-xs text-text-muted hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"><ArrowLeft size={13} />Project overview</Link>
-          <header>
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
+          <header className="border-b border-border pb-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
               <div><h1 className="text-[28px] font-semibold tracking-tight text-text-main">Workspace</h1><p className="mt-1.5 text-xs text-text-muted">Demo project</p></div>
-              <label className="w-full text-xs sm:w-72"><span className="mb-1.5 block font-medium text-text-muted">Active project</span>
+              <div className="w-full sm:w-72"><label className="block text-xs"><span className="mb-1.5 block font-medium text-text-muted">Active project</span>
                 <select value={project.id} onChange={event => updateProject(event.target.value)} className="h-10 w-full rounded-lg border border-border bg-soft/60 px-3 text-sm font-medium text-text-main outline-none focus:border-primary focus:ring-2 focus:ring-primary/20">
                   {demoProjectRegistry.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
                 </select>
               </label>
+                <Link to={`/project/${encodeURIComponent(project.id)}`} className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded text-xs text-text-muted hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">Project overview <ArrowRight size={13} /></Link>
+              </div>
             </div>
-            <ProjectNavigation projectId={project.id} current="analysis" supported />
           </header>
           <div className="grid items-start gap-7 py-7 md:grid-cols-[minmax(0,1fr)_240px] lg:grid-cols-[minmax(0,1fr)_280px] lg:gap-10">
             <section aria-labelledby="technique-workspaces" className="min-w-0">
