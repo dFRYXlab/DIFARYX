@@ -114,7 +114,7 @@ async (page) => {
   completed.push('storage failure: no false acknowledgement; retry creates one record');
   for (const [label, destination] of [
     ['Overview', '/project/cu-fe2o4-spinel'], ['Analysis', '/workspace?project=cu-fe2o4-spinel'],
-    ['Notebook', '/notebook?project=cu-fe2o4-spinel'], ['Agent & gaps', '/demo/agent?project=cu-fe2o4-spinel'],
+    ['Notebook', '/notebook?project=cu-fe2o4-spinel'], ['Agent', '/demo/agent?project=cu-fe2o4-spinel'],
     ['Reports', '/reports?project=cu-fe2o4-spinel'],
   ]) {
     await page.goto(`${origin}/project/cufe2o4/evidence`);

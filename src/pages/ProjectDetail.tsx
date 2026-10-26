@@ -1,627 +1,126 @@
 import React, { useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
+import { ArrowLeft } from 'lucide-react';
 import { DashboardLayout } from '../components/layout/DashboardLayout';
-import { Card } from '../components/ui/Card';
 import { Graph } from '../components/ui/Graph';
-import {
-  AlertTriangle,
-  ArrowLeft,
-  ArrowRight,
-  BookOpen,
-  Bot,
-  CheckCircle2,
-  Clock,
-  FileText,
-  FlaskConical,
-  Layers,
-  Lightbulb,
-  ListChecks,
-  Play,
-  Target,
-  Workflow,
-} from 'lucide-react';
-import {
-  Technique,
-  DemoProject,
-  EvidenceSource,
-  ValidationGap,
-  NextDecision,
-  getProject,
-  getDefaultTechnique,
-  getTechniqueLabels,
-  getNotebookPath,
-  getAgentPath,
-  getProjectInsight,
-  makeTechniquePattern,
-} from '../data/demoProjects';
-import { formatChemicalFormula } from '../utils';
-import {
-  getProjectJobTypeLabel,
-  getProjectJobTypeBadgeColor,
-} from '../utils/projectEvidence';
-import { ActivityTimelineWidget } from '../components/dashboard/ActivityTimelineWidget';
-import { formatClaimStatus as formatSharedClaimStatus, sanitizeScientificWording } from '../utils/claimBoundaryPresentation';
 import { EmptyStateCard } from '../components/ui/EmptyStateCard';
 import { ServerProjectRecords } from '../components/workspace/ServerProjectRecords';
+import { ProjectNavigation } from '../components/workspace/ProjectNavigation';
+import { ActivityTimelineWidget } from '../components/dashboard/ActivityTimelineWidget';
+import { DemoProject, Technique, getProject, getDefaultTechnique, getTechniqueLabels, getProjectInsight, makeTechniquePattern } from '../data/demoProjects';
+import { demoProjectRegistry, normalizeRegistryProjectId } from '../data/demoProjectRegistry';
+import { getProjectEvidenceEntries } from '../data/analysisSessions';
+import { formatClaimStatus, sanitizeScientificWording } from '../utils/claimBoundaryPresentation';
 
-/* ---------- helpers ---------- */
-
-function formatClaimStatus(status: string): string {
-  return formatSharedClaimStatus(status);
-}
-
-function statusColor(status: string): string {
-  if (status === 'strongly_supported') return 'text-emerald-600';
-  if (status === 'supported') return 'text-cyan';
-  if (status === 'partial') return 'text-amber-500';
-  return 'text-text-muted';
-}
-
-function gapSeverityColor(severity: string) {
-  if (severity === 'critical') return 'text-red-600 bg-red-50 border-red-200';
-  if (severity === 'moderate') return 'text-amber-600 bg-amber-50 border-amber-200';
-  return 'text-text-muted bg-surface border-border';
-}
-
-function urgencyColor(urgency: string) {
-  if (urgency === 'high') return 'text-red-600';
-  if (urgency === 'medium') return 'text-amber-600';
-  return 'text-text-muted';
-}
-
-function readinessBarColor(percent: number) {
-  if (percent >= 80) return 'bg-emerald-500';
-  if (percent >= 50) return 'bg-amber-500';
-  return 'bg-red-400';
-}
-
-function readinessLabelColor(percent: number) {
-  if (percent >= 80) return 'text-emerald-600';
-  if (percent >= 50) return 'text-amber-600';
-  return 'text-red-500';
-}
-
-/* ---------- sub-components ---------- */
-
-function SectionHeader({ icon: Icon, label }: { icon: React.ElementType; label: string }) {
-  return (
-    <div className="flex items-center gap-2 mb-3">
-      <Icon size={14} className="text-primary" />
-      <h3 className="text-xs font-bold uppercase tracking-wider text-text-muted">{label}</h3>
-    </div>
-  );
-}
-
-function WorkflowChainBar() {
-  const steps = ['Objective', 'Context', 'Evidence', 'Reasoning', 'Gap', 'Decision', 'Memory'];
-  return (
-    <div className="mb-4 rounded-md border border-border bg-surface px-3 py-2">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-text-muted">Workflow</span>
-        {steps.map((step, index) => (
-          <React.Fragment key={step}>
-            <span className="rounded-md border border-border bg-background px-2 py-0.5 text-[10px] font-semibold text-text-main">
-              {step}
-            </span>
-            {index < steps.length - 1 && (
-              <ArrowRight size={10} className="text-primary/50" />
-            )}
-          </React.Fragment>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-/* ========== main page ========== */
+// Concise presentation of the curated examples' objectives. Original text stays in Details.
+const exampleObjectives: Record<string, string> = {
+  'cu-fe2o4-spinel': 'Assess the CuFe₂O₄ phase assignment and its validation limits.',
+  'cufe2o4-sba15': 'Compare XRD, XPS, FTIR and Raman evidence to assess CuFe₂O₄ dispersion on SBA-15.',
+  nife2o4: 'Assess NiFe₂O₄ as a control sample for the ferrite study.',
+  cofe2o4: 'Compare XRD and XPS evidence for cobalt ferrite phase and surface chemistry.',
+  'fe3o4-nanoparticles': 'Compare FTIR and Raman evidence for iron oxide nanoparticles and remaining phase ambiguity.',
+};
+const plainExampleNote = (text: string) => text.replace(/^(?:Validation Boundary|Cross-Technique Fusion|XRD|XPS|FTIR|Raman)(?: Science)? Skill:\s*/, '');
+const detailsClass = 'border-t border-border py-4 text-sm';
+const summaryClass = 'cursor-pointer font-medium text-text-main';
 
 export default function ProjectDetail() {
   const { projectId } = useParams<{ projectId: string }>();
-  return import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server'
-    ? <ServerProjectRecords projectId={projectId} /> : <DemoProjectDetail />;
+  if (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server') return <ServerProjectRecords projectId={projectId} />;
+  const id = normalizeRegistryProjectId(projectId);
+  const project = id ? getProject(id) : null;
+  if (!project) return <DashboardLayout><div className="flex h-full flex-col items-center justify-center gap-4 p-6">
+    <EmptyStateCard type="generic" title="Project not found" description="This project is unavailable. Choose a project from the dashboard." />
+    <Link to="/dashboard" className="text-sm text-primary">Back to dashboard</Link>
+  </div></DashboardLayout>;
+  return <DemoProjectOverview key={project.id} project={project} />;
 }
 
-function DemoProjectDetail() {
-  const { projectId } = useParams<{ projectId: string }>();
-  const project = getProject(projectId);
+function ExampleSpectrum({ project }: { project: DemoProject }) {
+  const [technique, setTechnique] = useState<Technique>(getDefaultTechnique(project));
+  const labels = getTechniqueLabels(technique);
+  const data = makeTechniquePattern(project, technique);
+  const source = project.evidenceSources.find(item => item.technique === technique);
+  return <div className="mt-4 space-y-3">
+    <p className="text-xs text-amber-800">Generated example data. This preview does not run analysis.</p>
+    <label className="block text-xs">Technique
+      <select aria-label="Example technique" value={technique} onChange={event => setTechnique(event.target.value as Technique)} className="ml-3 rounded border border-border bg-white p-2">
+        {project.techniques.map(value => <option key={value}>{value}</option>)}
+      </select>
+    </label>
+    {source && <p className="break-words font-medium">{source.datasetLabel}</p>}
+    <div className="h-[260px] min-w-0">{data ? <Graph type={technique.toLowerCase() as any} height="100%" showBackground={false} showCalculated={false} showResidual={false} showLegend={false} externalData={data} xAxisLabel={labels.xLabel} yAxisLabel={labels.yLabel} /> : <p>Example data unavailable.</p>}</div>
+    {project.xrdPeaks.length > 0 && <div className="overflow-x-auto">
+      <h3 className="mb-2 font-medium">Example XRD peaks</h3>
+      <table className="w-full text-left text-xs"><thead><tr><th className="py-2">Position (2θ)</th><th>Intensity</th><th>Label</th></tr></thead>
+        <tbody>{project.xrdPeaks.map((peak, index) => <tr key={index} className="border-t border-border"><td className="py-2">{peak.position}</td><td>{peak.intensity}</td><td>{peak.label}</td></tr>)}</tbody>
+      </table>
+    </div>}
+  </div>;
+}
 
-  /* project not found fallback */
-  if (!project) {
-    return (
-      <DashboardLayout>
-        <div className="p-6 h-full overflow-y-auto flex flex-col items-center justify-center">
-          <EmptyStateCard 
-            type="generic" 
-            title="Project Not Found" 
-            description={`No project matches "${projectId}". Check the project ID or return to the dashboard.`} 
-          />
-          <Link
-            to="/dashboard"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline mt-4"
-          >
-            <ArrowLeft size={14} /> Back to Dashboard
-          </Link>
-        </div>
-      </DashboardLayout>
-    );
-  }
-
-  /* selected technique for the mini graph */
-  const [selectedTechnique, setSelectedTechnique] = useState<Technique>(
-    getDefaultTechnique(project),
-  );
-
-  /* evidence sources from the project — no cross-project data leakage */
-  const currentEvidenceSources: EvidenceSource[] = project.evidenceSources ?? [];
-  const activeSource = currentEvidenceSources.find((src) => src.technique === selectedTechnique) ?? currentEvidenceSources[0];
-
-  /* graph helpers — always use current project data */
-  const graphData = makeTechniquePattern(project, selectedTechnique);
-  const graphLabels = getTechniqueLabels(selectedTechnique);
-
+function DemoProjectOverview({ project }: { project: DemoProject }) {
+  const [showExamples, setShowExamples] = useState(false);
+  const supported = demoProjectRegistry.some(item => item.id === project.id);
+  const entries = getProjectEvidenceEntries(project.id);
   const insight = getProjectInsight(project);
-
-  /* derived values */
-  const hasCriticalGaps = project.validationGaps.some((g) => g.severity === 'critical');
-  const totalEvidence = project.techniqueMetadata.length;
-  const readyEvidence = project.techniqueMetadata.filter((t) => t.dataAvailable).length;
-  const evidencePercent = totalEvidence > 0 ? Math.round((readyEvidence / totalEvidence) * 100) : 0;
-  const topDecision = project.nextDecisions.sort((a, b) => {
-    const order = { high: 0, medium: 1, low: 2 };
-    return (order[a.urgency as keyof typeof order] ?? 2) - (order[b.urgency as keyof typeof order] ?? 2);
-  })[0];
-
-  return (
-    <DashboardLayout>
-      <div className="p-6 h-full overflow-y-auto">
-        <p className="mb-4 text-xs text-text-muted">Demo project — generated example spectra and seeded scientific summaries. These are not authenticated User measurements or validation.</p>
-        {/* Back button */}
-        <div className="mb-4">
-          <Link
-            to="/dashboard"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-text-muted hover:text-primary transition-colors"
-          >
-            <ArrowLeft size={14} /> Back to Dashboard
-          </Link>
-        </div>
-
-        {/* =============== HEADER =============== */}
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 mb-4">
-          <div className="flex-1">
-            <div className="flex items-center gap-2 mb-2">
-              <span className={`text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${getProjectJobTypeBadgeColor(project)}`}>
-                {getProjectJobTypeLabel(project)}
-              </span>
-              <div className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${gapSeverityColor(project.claimStatus === 'strongly_supported' ? 'low' : project.claimStatus === 'partial' ? 'moderate' : 'low')}`}>
-                {formatClaimStatus(project.claimStatus)}
-              </div>
+  const urgency = { high: 0, medium: 1, low: 2 };
+  // Sorting a presentation copy must not mutate the shared project or its decision order.
+  const decisions = [...project.nextDecisions].sort((a, b) => urgency[a.urgency] - urgency[b.urgency]);
+  const next = decisions[0];
+  const status = project.status === 'In Progress' ? 'In progress' : project.status;
+  return <DashboardLayout>
+    <div className="h-full overflow-y-auto bg-slate-50">
+      <div className="mx-auto max-w-6xl space-y-5 p-4 md:p-6">
+        <Link to="/dashboard" className="inline-flex items-center gap-1.5 text-sm text-text-muted hover:text-primary"><ArrowLeft size={14} />Dashboard</Link>
+        <header className="space-y-2">
+          <h1 className="break-words text-2xl font-semibold text-text-main">{project.name}</h1>
+          <p className="text-sm text-text-muted">Project status: <span className="text-text-main">{status}</span></p>
+          <p role="note" className="text-xs text-amber-800">Demo project. Generated spectra and example summaries; scientific validation and reviewer approval are not established here.</p>
+        </header>
+        <ProjectNavigation projectId={project.id} current="overview" supported={supported} />
+        <section className="grid gap-5 border-b border-border pb-5 md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+          <div><h2 className="mb-2 font-semibold">Research objective</h2><p className="text-sm leading-relaxed">{supported ? exampleObjectives[project.id] ?? project.objective : project.objective}</p></div>
+          <div><h2 className="mb-2 font-semibold">Next step</h2><p className="text-sm leading-relaxed">{next?.label || 'Inspect the available evidence.'}</p></div>
+        </section>
+        <section className="flex flex-wrap gap-x-12 gap-y-2 text-sm" aria-label="Data overview">
+          <div><span className="text-text-muted">Sources listed</span><p className="mt-1 font-medium">{entries.length}</p></div>
+          <div><span className="text-text-muted">Techniques</span><p className="mt-1 font-medium">{project.techniques.join(', ')}</p></div>
+        </section>
+        {(project.validationGaps.length > 0 || project.recommendations.length > 0) && <section aria-label="Validation and limitations" className="border-l-2 border-amber-400 pl-4">
+          <h2 className="mb-3 font-semibold">Validation needed</h2>
+          <ul className="space-y-3 text-sm">{project.validationGaps.map(gap => <li key={gap.id}>
+            <p className={gap.severity === 'critical' ? 'text-amber-900' : ''}>{gap.severity === 'critical' && <strong>Critical: </strong>}{plainExampleNote(gap.description)}</p>
+            <p className="mt-1 text-xs leading-relaxed text-text-muted">Suggested check: {plainExampleNote(gap.suggestedResolution)}</p>
+          </li>)}</ul>
+          {project.recommendations.length > 0 && <div className="mt-4"><h3 className="mb-2 text-sm font-medium">Limits and next checks</h3><ul className="list-inside list-disc space-y-1 text-xs text-text-muted">{project.recommendations.map((note, index) => <li key={index}>{note}</li>)}</ul></div>}
+        </section>}
+        <div>
+          <details className={detailsClass}><summary className={summaryClass}>Project details</summary>
+            <dl className="mt-4 grid gap-4 break-words text-xs sm:grid-cols-2">
+              {Object.entries({ 'Original research objective': project.objective, Material: project.material, Phase: project.phase, 'Project ID': project.id, Created: project.createdDate, Updated: project.lastUpdated }).map(([label, value]) => <div key={label}><dt className="text-text-muted">{label}</dt><dd className="mt-1 leading-relaxed">{value}</dd></div>)}
+            </dl>
+            <div className="mt-4 text-xs"><h3 className="font-medium">Demo report notes</h3><p className="mt-1">{project.reportReadiness.label}</p><p className="mt-1 text-text-muted">Example checklist, not scientific validation: notebook {project.reportReadiness.notebookReady ? 'available' : 'pending'}; export {project.reportReadiness.exportReady ? 'available' : 'pending'}.</p></div>
+          </details>
+          <details className={detailsClass}><summary className={summaryClass}>Scientific context and interpretation</summary>
+            <div className="mt-4 space-y-4 text-sm leading-relaxed">
+              <p>{project.summary}</p>
+              <dl className="grid gap-3 text-xs sm:grid-cols-2"><div><dt className="text-text-muted">Example interpretation</dt><dd>{sanitizeScientificWording(insight.primaryResult)}</dd></div><div><dt className="text-text-muted">Claim boundary</dt><dd>{formatClaimStatus(insight.claimStatus)}</dd></div><div><dt className="text-text-muted">Demo validation note</dt><dd>{insight.validationState.replace(/_/g, ' ')}</dd></div></dl>
+              <h3 className="font-medium">Supporting context</h3><ul className="list-inside list-disc space-y-2 text-xs">{project.evidence.map((text, index) => <li key={index}>{text}</li>)}</ul>
+              <h3 className="font-medium">Source descriptions</h3><dl className="space-y-3 text-xs">{project.evidenceSources.map(source => <div key={`${source.technique}-${source.datasetId}`}><dt className="font-medium">{source.datasetLabel}</dt><dd className="mt-1">{source.description}</dd></div>)}</dl>
+              <h3 className="font-medium">Further decisions</h3><ul className="space-y-3 text-xs">{decisions.map(decision => <li key={decision.id}><p className="font-medium">{decision.label}</p><p>{decision.description}</p></li>)}</ul>
             </div>
-            <h1 className="text-2xl font-bold tracking-tight text-text-main">
-              {formatChemicalFormula(project.name)}
-            </h1>
-            <p className="text-sm text-text-muted mt-1">{project.material}</p>
-            <div className="flex items-center gap-3 mt-2 text-xs text-text-muted">
-              <span className="flex items-center gap-1">
-                <Clock size={12} /> Updated {project.lastUpdated}
-              </span>
-              <span className="flex items-center gap-1">
-                <Target size={12} /> Created {project.createdDate}
-              </span>
+          </details>
+          <details className={detailsClass} onToggle={event => setShowExamples(event.currentTarget.open)}><summary className={summaryClass}>Example spectra and peak list</summary>{showExamples && <ExampleSpectrum project={project} />}</details>
+          <details className={detailsClass}><summary className={summaryClass}>Notebook and history</summary>
+            <div className="mt-4 space-y-4 text-xs">
+              <h3 className="text-sm font-medium">{project.notebook.title}</h3><p>{project.notebook.peakDetection}</p><ol className="list-inside list-decimal space-y-1">{project.notebook.pipeline.map((step, index) => <li key={index}>{step}</li>)}</ol>
+              <h3 className="font-medium">Example history</h3><div className="overflow-x-auto"><table className="w-full text-left"><thead><tr><th className="py-2">Run</th><th>Technique</th><th>Claim boundary</th><th>Date</th></tr></thead><tbody>{project.history.map(entry => <tr key={entry.id} className="border-t border-border"><td className="py-2">{entry.run}</td><td>{entry.technique}</td><td>{formatClaimStatus(entry.claimStatus)}</td><td>{entry.date}</td></tr>)}</tbody></table></div>
+              <ActivityTimelineWidget projectId={project.id} />
             </div>
-          </div>
-
-          {/* Report readiness summary in header */}
-          <div className="text-right min-w-[180px]">
-            <div className={`text-lg font-bold ${readinessLabelColor(project.reportReadiness.readinessPercent)}`}>
-              {project.reportReadiness.readinessPercent}%
-            </div>
-            <div className="text-[10px] text-text-muted uppercase tracking-wider mb-1">
-              Report Readiness
-            </div>
-            <div className="h-1.5 rounded-full bg-surface overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all ${readinessBarColor(project.reportReadiness.readinessPercent)}`}
-                style={{ width: `${project.reportReadiness.readinessPercent}%` }}
-              />
-            </div>
-            <div className="text-[10px] text-text-dim mt-1">{project.reportReadiness.label}</div>
-          </div>
-        </div>
-
-        {/* Workflow chain */}
-        <WorkflowChainBar />
-
-        <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-          {/* =============== LEFT COLUMN — Scientific Workflow Chain =============== */}
-          <div className="xl:col-span-2 space-y-6">
-
-            {/* ── 1. RESEARCH OBJECTIVE ── */}
-            <Card className="p-5">
-              <SectionHeader icon={Target} label="Research Objective" />
-              <p className="text-sm text-text-main leading-relaxed">{project.objective}</p>
-              <div className="mt-3 flex items-center gap-2 text-[11px]">
-                <span className="text-text-muted">Phase:</span>
-                <span className="font-medium text-text-main">{project.phase}</span>
-                <span className="text-text-muted ml-2">Status:</span>
-                <span className={`font-medium ${statusColor(project.claimStatus)}`}>{project.status}</span>
-              </div>
-            </Card>
-
-            {/* ── 2. EVIDENCE SOURCES — Technique Preview Graph ── */}
-            <Card className="p-0 overflow-hidden">
-              <div className="px-4 pt-4 pb-2 border-b border-border bg-surface-hover/30 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Layers size={14} className="text-primary" />
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-text-muted">
-                    Evidence Sources
-                  </h3>
-                </div>
-                <div className="flex gap-1.5">
-                  {project.techniques.map((tag) => (
-                    <button
-                      key={tag}
-                      type="button"
-                      onClick={() => setSelectedTechnique(tag)}
-                      className={`px-2 py-0.5 border rounded text-[10px] font-medium uppercase tracking-wider transition-colors ${
-                        selectedTechnique === tag
-                          ? 'bg-primary/10 border-primary/40 text-primary'
-                          : 'bg-surface border-border text-text-dim hover:border-primary/40 hover:text-primary'
-                      }`}
-                    >
-                      {tag}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="p-4">
-                <div className="h-[260px]">
-                  {graphData ? (
-                    <Graph
-                      type={selectedTechnique.toLowerCase() as any}
-                      height="100%"
-                      showBackground={false}
-                      showCalculated={false}
-                      showResidual={false}
-                      showLegend={false}
-                      externalData={graphData}
-                      xAxisLabel={graphLabels.xLabel}
-                      yAxisLabel={graphLabels.yLabel}
-                    />
-                  ) : (
-                    <div className="h-full flex items-center justify-center">
-                      <EmptyStateCard 
-                        type="missing_evidence" 
-                        title="Dataset Required" 
-                        description="Load compatible data to generate evidence." 
-                      />
-                    </div>
-                  )}
-                </div>
-              </div>
-            </Card>
-
-            {/* ── 3. EVIDENCE COVERAGE — Per-project evidence sources ── */}
-            <Card className="p-5">
-              <SectionHeader icon={CheckCircle2} label="Supporting Evidence" />
-              <div className="mb-3">
-                <div className="flex items-center justify-between text-[10px] mb-1">
-                  <span className="text-text-muted font-medium">Evidence Coverage</span>
-                  <span className="text-text-main font-semibold">{readyEvidence}/{totalEvidence} sources</span>
-                </div>
-                <div className="h-1.5 rounded-full bg-surface overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all ${evidencePercent >= 80 ? 'bg-emerald-500' : evidencePercent >= 50 ? 'bg-amber-500' : 'bg-red-400'}`}
-                    style={{ width: `${evidencePercent}%` }}
-                  />
-                </div>
-              </div>
-              <ul className="space-y-2">
-                {currentEvidenceSources.map((src) => (
-                  <li key={`${src.technique}-${src.datasetId}`} className="flex items-start gap-2 text-xs text-text-main leading-relaxed">
-                    {src.available ? (
-                      <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-primary" />
-                    ) : (
-                      <AlertTriangle size={13} className="mt-0.5 shrink-0 text-amber-500" />
-                    )}
-                    <div>
-                      <span className="font-semibold text-primary">{src.technique}</span>
-                      <span className="text-text-muted ml-1">— {src.description}</span>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </Card>
-
-            {/* ── 4. AGENT REASONING ── */}
-            <Card className="p-5">
-              <SectionHeader icon={Bot} label="Agent Reasoning" />
-              <p className="text-sm text-text-main leading-relaxed mb-4">
-                {project.summary}
-              </p>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-md border border-border bg-surface px-3 py-2">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-text-muted mb-1">Primary Result</div>
-                  <div className="text-xs text-text-main font-medium">{sanitizeScientificWording(insight.primaryResult)}</div>
-                </div>
-                <div className="rounded-md border border-border bg-surface px-3 py-2">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-text-muted mb-1">Confidence</div>
-                  <div className={`text-xs font-bold ${statusColor(insight.claimStatus)}`}>
-                    {(insight.confidenceScore * 100).toFixed(0)}%
-                  </div>
-                </div>
-                <div className="rounded-md border border-border bg-surface px-3 py-2">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-text-muted mb-1">Claim Status</div>
-                  <div className={`text-xs font-bold ${statusColor(insight.claimStatus)}`}>
-                    {formatClaimStatus(insight.claimStatus)}
-                  </div>
-                </div>
-                <div className="rounded-md border border-border bg-surface px-3 py-2">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-text-muted mb-1">Validation</div>
-                  <div className="text-xs text-text-main font-medium capitalize">{insight.validationState.replace('_', ' ')}</div>
-                </div>
-              </div>
-            </Card>
-
-            {/* ── 5. VALIDATION GAPS ── */}
-            {project.validationGaps.length > 0 && (
-              <Card className="p-5">
-                <SectionHeader icon={AlertTriangle} label="Validation Gaps" />
-                <div className="flex items-center gap-2 mb-3">
-                  <span className={`text-sm font-bold ${hasCriticalGaps ? 'text-red-600' : 'text-amber-600'}`}>
-                    {project.validationGaps.length} gap{project.validationGaps.length !== 1 ? 's' : ''}
-                  </span>
-                  {hasCriticalGaps && (
-                    <span className="text-[9px] font-bold uppercase tracking-wider text-red-500 bg-red-50 border border-red-200 rounded px-1.5 py-0.5">
-                      Critical
-                    </span>
-                  )}
-                </div>
-                <div className="space-y-3">
-                  {project.validationGaps.map((gap) => (
-                    <div key={gap.id} className="rounded-md border border-border bg-surface p-3">
-                      <div className="flex items-start justify-between gap-2 mb-1">
-                        <p className="text-xs text-text-main font-medium leading-relaxed">{gap.description}</p>
-                        <span className={`shrink-0 text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border ${gapSeverityColor(gap.severity)}`}>
-                          {gap.severity}
-                        </span>
-                      </div>
-                      <div className="flex items-start gap-1.5 mt-2">
-                        <Lightbulb size={11} className="shrink-0 text-amber-500 mt-0.5" />
-                        <p className="text-[11px] text-text-muted leading-relaxed">{gap.suggestedResolution}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </Card>
-            )}
-
-            {/* ── 6. NEXT DECISIONS ── */}
-            {project.nextDecisions.length > 0 && (
-              <Card className="p-5">
-                <SectionHeader icon={Lightbulb} label="Next Scientific Decisions" />
-                <div className="space-y-3">
-                  {project.nextDecisions.sort((a, b) => {
-                    const order = { high: 0, medium: 1, low: 2 };
-                    return (order[a.urgency as keyof typeof order] ?? 2) - (order[b.urgency as keyof typeof order] ?? 2);
-                  }).map((decision) => (
-                    <div key={decision.id} className="rounded-md border border-border bg-surface p-3">
-                      <div className="flex items-start justify-between gap-2 mb-1">
-                        <p className={`text-xs font-semibold ${urgencyColor(decision.urgency)}`}>{decision.label}</p>
-                        <span className={`shrink-0 text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border ${
-                          decision.urgency === 'high' ? 'text-red-600 bg-red-50 border-red-200' :
-                          decision.urgency === 'medium' ? 'text-amber-600 bg-amber-50 border-amber-200' :
-                          'text-text-muted bg-surface border-border'
-                        }`}>
-                          {decision.urgency}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-text-muted leading-relaxed">{decision.description}</p>
-                      {decision.linkedTechnique && (
-                        <span className="inline-flex items-center gap-1 mt-2 rounded-full border border-primary/30 bg-primary/5 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-primary">
-                          <FlaskConical size={9} /> {decision.linkedTechnique}
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </Card>
-            )}
-
-            {/* ── 7. LIMITATIONS & RECOMMENDATIONS ── */}
-            {project.recommendations.length > 0 && (
-              <Card className="p-5">
-                <SectionHeader icon={FileText} label="Limitations & Recommendations" />
-                <ul className="space-y-2">
-                  {project.recommendations.map((rec, i) => (
-                    <li key={i} className="flex items-start gap-2 text-xs text-text-main leading-relaxed">
-                      <AlertTriangle size={13} className="mt-0.5 shrink-0 text-amber-500" />
-                      <span>{rec}</span>
-                    </li>
-                  ))}
-                </ul>
-              </Card>
-            )}
-
-            {/* ── 8. RUN HISTORY ── */}
-            {project.history.length > 0 && (
-              <Card className="p-5">
-                <SectionHeader icon={Workflow} label="Run History" />
-                <div className="space-y-2">
-                  {project.history.map((entry) => {
-                    const actionIcon =
-                      entry.action === 'agent' ? (
-                        <Bot size={12} />
-                      ) : entry.action === 'notebook' ? (
-                        <BookOpen size={12} />
-                      ) : (
-                        <FlaskConical size={12} />
-                      );
-                    return (
-                      <div key={entry.id} className="flex items-center justify-between rounded-md border border-border bg-surface px-3 py-2 text-xs">
-                        <div className="flex items-center gap-2">
-                          <span className="text-primary">{actionIcon}</span>
-                          <span className="font-medium text-text-main">{entry.run}</span>
-                          <span className="text-text-muted">·</span>
-                          <span className="text-text-muted">{entry.technique}</span>
-                        </div>
-                        <div className="flex items-center gap-3">
-                          <span className={`font-semibold ${statusColor(entry.claimStatus)}`}>
-                            {formatClaimStatus(entry.claimStatus)}
-                          </span>
-                          <span className="text-text-muted">{entry.date}</span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </Card>
-            )}
-          </div>
-
-          {/* =============== RIGHT SIDEBAR =============== */}
-          <div className="space-y-6">
-
-            {/* ── Quick Actions ── */}
-            <Card className="p-5">
-              <SectionHeader icon={Play} label="Quick Actions" />
-              <div className="space-y-2">
-                <Link
-                  to={`/workspace/${selectedTechnique.toLowerCase()}?project=${project.id}`}
-                  className="flex items-center gap-2 w-full rounded-md border border-primary bg-primary/10 px-3 py-2 text-xs font-semibold text-primary hover:bg-primary/20 transition-colors"
-                >
-                  <FlaskConical size={14} /> Analyze Evidence
-                </Link>
-                <Link
-                  to={getAgentPath(project)}
-                  className="flex items-center gap-2 w-full rounded-md border border-border px-3 py-2 text-xs font-medium text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors"
-                >
-                  <Bot size={14} /> Run Agent
-                </Link>
-                <Link
-                  to={getNotebookPath(project)}
-                  className="flex items-center gap-2 w-full rounded-md border border-border px-3 py-2 text-xs font-medium text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors"
-                >
-                  <BookOpen size={14} /> Open Notebook
-                </Link>
-              </div>
-            </Card>
-
-            {/* ── Evidence Sources (Technique Status) ── */}
-            <Card className="p-5">
-              <SectionHeader icon={FlaskConical} label="Evidence Sources" />
-              <div className="space-y-2">
-                {project.techniqueMetadata.map((tm) => (
-                  <div
-                    key={tm.key}
-                    className="rounded-md border border-border bg-surface px-3 py-2 flex items-center justify-between"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
-                        tm.dataAvailable
-                          ? 'border-primary/40 bg-primary/10 text-primary'
-                          : 'border-border bg-background text-text-muted'
-                      }`}>
-                        {tm.dataAvailable && <CheckCircle2 size={9} />}
-                        {tm.label}
-                      </span>
-                    </div>
-                    <span className="text-[10px] text-text-muted">{tm.role}</span>
-                  </div>
-                ))}
-              </div>
-            </Card>
-
-            {/* ── Report Readiness ── */}
-            <Card className="p-5">
-              <SectionHeader icon={BookOpen} label="Report Readiness" />
-              <div className="space-y-3">
-                <div>
-                  <div className="flex items-center justify-between text-[10px] mb-1">
-                    <span className="text-text-muted font-medium">Overall</span>
-                    <span className={`font-bold ${readinessLabelColor(project.reportReadiness.readinessPercent)}`}>
-                      {project.reportReadiness.readinessPercent}%
-                    </span>
-                  </div>
-                  <div className="h-2 rounded-full bg-surface overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all ${readinessBarColor(project.reportReadiness.readinessPercent)}`}
-                      style={{ width: `${project.reportReadiness.readinessPercent}%` }}
-                    />
-                  </div>
-                </div>
-                <div className="space-y-1.5 text-[11px]">
-                  <div className="flex items-center justify-between">
-                    <span className="text-text-muted">Notebook</span>
-                    <span className={project.reportReadiness.notebookReady ? 'text-emerald-600 font-semibold' : 'text-amber-600 font-medium'}>
-                      {project.reportReadiness.notebookReady ? 'Ready' : 'Pending'}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-text-muted">Export</span>
-                    <span className={project.reportReadiness.exportReady ? 'text-emerald-600 font-semibold' : 'text-amber-600 font-medium'}>
-                      {project.reportReadiness.exportReady ? 'Ready' : 'Pending'}
-                    </span>
-                  </div>
-                </div>
-                <p className="text-[10px] text-text-dim">{project.reportReadiness.label}</p>
-              </div>
-            </Card>
-
-            {/* ── Provenance Timeline ── */}
-            <ActivityTimelineWidget projectId={project.id} />
-
-            {/* ── Detected Peaks ── */}
-            {project.xrdPeaks.length > 0 && (
-              <Card className="p-5">
-                <SectionHeader icon={ListChecks} label="Detected Peaks" />
-                <div className="overflow-x-auto">
-                  <table className="w-full text-[11px]">
-                    <thead>
-                      <tr className="text-left text-text-muted border-b border-border">
-                        <th className="pb-1 font-medium">Position (2θ)</th>
-                        <th className="pb-1 font-medium">Intensity</th>
-                        <th className="pb-1 font-medium">Label</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {project.xrdPeaks.map((peak, i) => (
-                        <tr key={i} className="border-b border-border/50 last:border-0">
-                          <td className="py-1 text-text-main font-mono">{peak.position}</td>
-                          <td className="py-1 text-text-main font-mono">{peak.intensity}</td>
-                          <td className="py-1 text-text-muted">{peak.label}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </Card>
-            )}
-
-            {/* ── Notebook Preview ── */}
-            <Card className="p-5">
-              <SectionHeader icon={FileText} label="Notebook Preview" />
-              <h4 className="text-sm font-semibold text-text-main mb-1">{project.notebook.title}</h4>
-              <p className="text-[11px] text-text-muted leading-relaxed mb-3">
-                {project.notebook.peakDetection}
-              </p>
-              <div className="space-y-1.5">
-                {project.notebook.pipeline.map((step, i) => (
-                  <div key={i} className="flex items-start gap-2 text-[11px] text-text-main">
-                    <span className="text-primary font-mono">{i + 1}.</span>
-                    <span>{step}</span>
-                  </div>
-                ))}
-              </div>
-              <Link
-                to={getNotebookPath(project)}
-                className="mt-3 inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
-              >
-                Open full notebook <ArrowRight size={10} />
-              </Link>
-            </Card>
-          </div>
+          </details>
         </div>
       </div>
-    </DashboardLayout>
-  );
+    </div>
+  </DashboardLayout>;
 }

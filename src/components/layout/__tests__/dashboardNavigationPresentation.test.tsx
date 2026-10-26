@@ -26,4 +26,26 @@ describe('Dashboard shared navigation presentation', () => {
       vi.unstubAllEnvs();
     }
   });
+  it('keeps the Project from the current overview/evidence path in shared navigation', () => {
+    vi.stubEnv('VITE_WORKSPACE_DATA_MODE', 'demo');
+    try {
+      for (const path of ['/project/cufe2o4-sba15', '/project/cufe2o4-sba15/evidence']) {
+        const html = renderToStaticMarkup(<MemoryRouter initialEntries={[path]}><DashboardLayout><p>Project</p></DashboardLayout></MemoryRouter>);
+        expect(html).toContain('/notebook?project=cufe2o4-sba15');
+        expect(html).toContain('/reports?project=cufe2o4-sba15');
+        expect(html).not.toContain('project=cu-fe2o4-spinel');
+      }
+    } finally { vi.unstubAllEnvs(); }
+  });
+  it('does not turn an unknown Project into enabled default-project destinations', () => {
+    vi.stubEnv('VITE_WORKSPACE_DATA_MODE', 'demo');
+    try {
+      const html = renderToStaticMarkup(<MemoryRouter initialEntries={['/project/not-a-project/evidence']}><DashboardLayout><p>Unavailable</p></DashboardLayout></MemoryRouter>);
+      expect(html).toContain('Workspace unavailable for this project');
+      expect(html).not.toContain('href="/workspace');
+      expect(html).not.toContain('href="/notebook');
+      expect(html).not.toContain('cu-fe2o4-spinel');
+    } finally { vi.unstubAllEnvs(); }
+  });
+
 });

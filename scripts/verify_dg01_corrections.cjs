@@ -98,7 +98,7 @@ async (page) => {
   await linked.waitFor();
   await capture('F02', 'linked-session-available', 'Existing same-Project, same-technique Analysis Session enables source links');
   await linked.focus(); await linked.press('Enter');
-  await page.waitForURL(`${origin}${linkedHref}`);
+  await page.waitForURL(url => url.pathname === '/workspace/xps' && url.searchParams.get('sessionId') === 'ANL-2024-000126' && url.searchParams.get('project') === 'nife2o4' && url.searchParams.get('technique') === 'xps');
   check(!(await page.locator('main').first().innerText()).includes('Local session unavailable'), 'Existing source did not open');
   results.push({ finding: 'F02', case: 'existing same-project source', status: 'PASS' });
 

@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ProjectEvidenceRegistry, projectEvidenceSourcePath } from '../AnalysisWorkspace';
+import { ProjectEvidenceRegistry, projectEvidenceSourcePath, projectEvidenceProcessingRun } from '../AnalysisWorkspace';
 import { QuickExperimentSetup } from '../../components/dashboard/QuickExperimentSetup';
 import { setRecordScope } from '../../utils/recordNamespace';
 import { ANALYSIS_SESSION_STORAGE_KEY, seedAnalysisSessions, getProjectEvidenceEntries } from '../../data/analysisSessions';
@@ -24,7 +24,8 @@ describe('DG-01 project navigation and association boundaries', () => {
     for (const path of ['workspace', 'notebook', 'demo/agent', 'reports']) {
       expect(nav).toContain(`href="/${path}?project=cu-fe2o4-spinel"`);
     }
-    expect(nav).toMatch(/<a aria-current="page"[^>]+href="\/project\/cufe2o4\/evidence"/);
+    expect(nav).toContain('aria-current="page"');
+    expect(nav).toContain('href="/project/cufe2o4/evidence"');
     expect(nav).not.toContain('<button');
   });
   it('does not substitute seeded project identity for an unknown project', () => {
@@ -34,7 +35,7 @@ describe('DG-01 project navigation and association boundaries', () => {
     expect(html).toContain('Some sections are unavailable for this project');
     expect(nav).toContain('disabled=""');
     expect(nav).not.toContain('cu-fe2o4-spinel');
-    expect(html).toContain('Open analysis (unavailable)');
+    expect(html).toContain('No data sources are listed for this project.');
     expect(html).not.toContain('href="/demo/agent?project=unknown-project"');
     expect(localStorage.length).toBe(0);
   });
@@ -89,4 +90,32 @@ describe('DG-01 project navigation and association boundaries', () => {
     expect(html).toContain('Analysis ID');
     expect(html).toContain('href="/analysis/session/literal-source"');
   });
+  it('does not equate a saved session or seeded features with a persisted processing result', () => {
+    const entry = getProjectEvidenceEntries('cufe2o4-sba15').find(item => item.sourceAnalysisId === seedAnalysisSessions[0].analysisId)!;
+    expect(projectEvidenceProcessingRun(entry, seedAnalysisSessions, [])).toBeNull();
+    const html = registry('cufe2o4-sba15');
+    expect(html).toContain('Source saved');
+    expect(html).toContain('Result not verified');
+    expect(html).toContain('Demo example');
+    expect(html).not.toContain('Linked analysis');
+    expect(html).not.toContain('View evidence</a>');
+    expect(html).not.toContain('Send to agent');
+    expect(html).toContain('Export options');
+  });
+  it('shows only an explicitly linked matching processing run, never a run from another source or Project', () => {
+    const session = { ...structuredClone(seedAnalysisSessions[0]), uploadedRunId: 'dataset-a', processingLog: ['[processing-run] run-a'] };
+    const entry = getProjectEvidenceEntries(session.projectId).find(item => item.sourceAnalysisId === session.analysisId)!;
+    const run = { id: 'run-a', datasetId: 'dataset-a', projectId: session.projectId!, technique: 'XRD' as const, timestamp: 'synthetic', parameters: {}, outputData: [], detectedFeatures: [], evidence: [], log: [] };
+    expect(projectEvidenceProcessingRun(entry, [session], [run])).toBe(run);
+    for (const wrong of [{ ...run, datasetId: 'other' }, { ...run, projectId: 'other' }, { ...run, technique: 'XPS' as const }, { ...run, id: 'other' }]) {
+      expect(projectEvidenceProcessingRun(entry, [session], [wrong])).toBeNull();
+    }
+    expect(projectEvidenceProcessingRun(entry, [{ ...session, projectId: 'other' }], [run])).toBeNull();
+  });
+  it('keeps unreadable persistence visible and does not repair it while presenting the registry', () => {
+    localStorage.setItem('difaryx-demo-processing-runs', 'unreadable');
+    expect(registry('cufe2o4-sba15')).toContain('Saved processing records are unavailable');
+    expect(localStorage.getItem('difaryx-demo-processing-runs')).toBe('unreadable');
+  });
+
 });

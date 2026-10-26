@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronDown, Circle, Database, FileText, Layers, Play, Sparkles } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { TechniqueWorkspaceConfig } from '../../data/techniqueWorkspaceContent';
-import { formatChemicalFormula } from '../../utils/chemicalFormula';
 
 export type PipelineStepState = 'done' | 'active' | 'pending' | 'optional';
 
@@ -102,7 +101,7 @@ function DatasetTab({
           <div className="min-w-0">
             <p className="text-[10px] font-bold uppercase tracking-wider text-text-muted">Dataset</p>
             <p className="mt-0.5 break-words text-xs font-semibold leading-snug text-text-main">
-              {formatChemicalFormula(dataset.fileName)}
+              {dataset.fileName}
             </p>
           </div>
         </div>

@@ -200,6 +200,7 @@ export default function Dashboard() {
 
   /* Operational Filter: [ All ] [ Needs attention ] [ Ready for review ] */
   const [filter, setFilter] = useState<FilterOption>('all');
+  const [searchQuery, setSearchQuery] = useState('');
 
   /* Workspace / data mode (demo vs user) */
   const [workspaceMode, setWorkspaceModeState] = useState<WorkspaceMode>(() => toWorkspaceMode(getEffectiveWorkspaceMode({ authUser: user, searchParams: new URLSearchParams(location.search), storedMode: getStoredWorkspaceMode() })));
@@ -280,9 +281,14 @@ export default function Dashboard() {
     return activeSessions;
   }, [activeSessions, filter]);
 
+  const query = searchQuery.trim().toLocaleLowerCase();
+  const visibleProjects = filteredProjects.filter(project => project.title.toLocaleLowerCase().includes(query));
+  const visibleSessions = filteredSessions.filter(session => `${getSamplePrimaryIdentity(session).label} ${session.projectName || ''}`.toLocaleLowerCase().includes(query));
+  const visibleServerProjects = projectContext?.projects.filter(project => project.title.toLocaleLowerCase().includes(query)) ?? [];
+
   /* Canonical Route Generators */
   const projectUrl = (projectId: string) =>
-    `/workspace/analysis?project=${projectId}${isDemoMode ? '&mode=demo' : ''}`;
+    isDemoMode ? `/project/${encodeURIComponent(projectId)}` : `/workspace/analysis?project=${encodeURIComponent(projectId)}`;
 
   const sampleUrl = (session: AnalysisSession) =>
     `/workspace/${session.technique}?session=${session.analysisId}${isDemoMode ? '&mode=demo' : ''}`;
@@ -293,7 +299,7 @@ export default function Dashboard() {
 
   return (
     <>
-      <DashboardLayout>
+      <DashboardLayout search={{ value: searchQuery, onChange: setSearchQuery, label: activeTab === 'projects' ? 'Find a project' : 'Find a sample', placeholder: activeTab === 'projects' ? 'Find a project…' : 'Find a sample or filename…' }}>
         <div className="flex flex-col min-h-full p-4 md:p-6 gap-3.5 db-page-bg overflow-y-auto">
           {/* ── Operational Header: Cohesive Two-Row Block ── */}
           <div className="flex flex-col gap-2.5 shrink-0">
@@ -331,7 +337,7 @@ export default function Dashboard() {
                   type="button"
                   role="tab"
                   aria-selected={activeTab === 'projects'}
-                  onClick={() => setActiveTab('projects')}
+                  onClick={() => { setActiveTab('projects'); setSearchQuery(''); }}
                   className={cn(
                     'flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded transition-all select-none',
                     activeTab === 'projects'
@@ -354,7 +360,7 @@ export default function Dashboard() {
                   type="button"
                   role="tab"
                   aria-selected={activeTab === 'samples'}
-                  onClick={() => setActiveTab('samples')}
+                  onClick={() => { setActiveTab('samples'); setSearchQuery(''); }}
                   className={cn(
                     'flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded transition-all select-none',
                     activeTab === 'samples'
@@ -418,7 +424,7 @@ export default function Dashboard() {
             <div className="w-full">
               {projectContext?.server ? (
                 <div className="bg-white border border-slate-200/90 rounded-lg shadow-sm overflow-hidden divide-y divide-slate-100">
-                  {filter === 'ready_for_review' ? <p className="p-4 text-xs">No server review-ready state is available for this catalog.</p> : projectContext.projects.map(project => (
+                  {filter === 'ready_for_review' ? <p className="p-4 text-xs">No server review-ready state is available for this catalog.</p> : visibleServerProjects.map(project => (
                     <div key={project.id} className="flex items-center justify-between px-4 py-3">
                       <button className="text-left" aria-pressed={projectContext.selectedProjectId === project.id} onClick={() => projectContext.selectProject(project.id)}>
                         <span className="block text-sm font-semibold">{project.title}</span>
@@ -427,6 +433,7 @@ export default function Dashboard() {
                       <Link className="text-xs text-primary underline" onClick={() => projectContext.selectProject(project.id)} to={projectUrl(project.id)}>Open Workspace</Link>
                     </div>
                   ))}
+                  {searchQuery && visibleServerProjects.length === 0 && <p className="p-4 text-xs">No projects match this search.</p>}
                   {projectContext.status === 'NO_PROJECTS' && <p className="p-4 text-xs">No authorized projects. Create a project in the Workspace Hub.</p>}
                   <Link className="block p-4 text-xs text-primary underline" to="/workspace/analysis">Open Workspace Hub</Link>
                 </div>
@@ -442,13 +449,13 @@ export default function Dashboard() {
                   </div>
 
                   {/* Compact Rows */}
-                  {filteredProjects.length === 0 ? (
+                  {visibleProjects.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-12 gap-2 text-[12px] text-slate-400">
                       <Layers size={22} className="text-slate-300" />
-                      <span>No projects match the selected filter</span>
+                      <span>No projects match this search or filter</span>
                     </div>
                   ) : (
-                    filteredProjects.map((project) => {
+                    visibleProjects.map((project) => {
                       const status = getProjectStatus(project);
                       const nextAction = getProjectNextAction(project);
                       const sessionCountForProj = projectSessionCounts[project.id] || 0;
@@ -561,13 +568,13 @@ export default function Dashboard() {
                   </div>
 
                   {/* Compact Rows */}
-                  {filteredSessions.length === 0 ? (
+                  {visibleSessions.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-12 gap-2 text-[12px] text-slate-400">
                       <FlaskConical size={22} className="text-slate-300" />
-                      <span>No samples match the selected filter</span>
+                      <span>No samples match this search or filter</span>
                     </div>
                   ) : (
-                    filteredSessions.map((session) => {
+                    visibleSessions.map((session) => {
                       const status = getSampleStatus(session);
                       const nextAction = getSampleNextAction(session);
                       const primaryIdentity = getSamplePrimaryIdentity(session);

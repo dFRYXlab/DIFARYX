@@ -35,7 +35,7 @@ async (page) => {
     await noOverflow(page.locator('main')); await capture('dashboard');
     const row = page.locator('main').getByRole('link').filter({has:name});
     const rowHref = await row.getAttribute('href');
-    check(new URL(rowHref,origin).searchParams.get('project') === 'cufe2o4-sba15', 'Literal display name changed stable Project navigation');
+    check(new URL(rowHref,origin).pathname === '/project/cufe2o4-sba15', 'Literal display name changed stable Project navigation');
     await capture('composite-row', row);
     await row.hover(); await row.focus(); await row.press('Enter');
     await page.waitForURL(`${origin}${rowHref}`); await page.locator('main').first().waitFor();

@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../ui/Button';
 import { DEFAULT_PROJECT_ID } from '../../data/demoProjects';
-import { isKnownProjectId } from '../../data/demoProjectRegistry';
+import { isKnownProjectId, normalizeRegistryProjectId } from '../../data/demoProjectRegistry';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   clearWorkspaceMode,
@@ -44,12 +44,12 @@ export function isMeasurementTechniqueRoute(pathname: string): boolean {
 
 export function resolveNavigationProjectId(requestedProjectId: string | null): string | null {
   if (!requestedProjectId) return DEFAULT_PROJECT_ID;
-  return isKnownProjectId(requestedProjectId) ? requestedProjectId : null;
+  return isKnownProjectId(requestedProjectId) ? normalizeRegistryProjectId(requestedProjectId) : null;
 }
 
 const TECHNIQUE_SIDEBAR_COMPACT_BREAKPOINT = 1380;
 
-export function DashboardLayout({ children }: { children: React.ReactNode }) {
+export function DashboardLayout({ children, search }: { children: React.ReactNode; search?: { value: string; onChange: (value: string) => void; label: string; placeholder: string } }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { isAuthenticated, status: authStatus, user, signOut, error: authError } = useAuth();
@@ -149,7 +149,8 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
   const demoModeOnlySuffix = effectiveWorkspaceMode === 'demo_explicit' ? '?mode=demo' : '';
   const projectContext = useProjectContext();
   const selectedProjectQuery = projectContext?.server && projectContext.selectedProjectId ? `?project=${encodeURIComponent(projectContext.selectedProjectId)}` : '';
-  const requestedProjectId = new URLSearchParams(location.search).get('project');
+  const projectRouteId = !useUserWorkspaceNav ? location.pathname.match(/^\/project\/([^/]+)/)?.[1] : undefined;
+  const requestedProjectId = new URLSearchParams(location.search).get('project') ?? (projectRouteId ? decodeURIComponent(projectRouteId) : null);
   const activeProjectId = resolveNavigationProjectId(requestedProjectId);
   const demoProjectQuery = activeProjectId
     ? `?project=${encodeURIComponent(activeProjectId)}${demoModeSuffix}`
@@ -197,6 +198,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
     <div className="space-y-1">
       {items.map((item, i) => {
         const active = isActiveItem(item);
+        if (!useUserWorkspaceNav && requestedProjectId && !activeProjectId && ['/workspace', '/demo/agent', '/notebook', '/reports'].some(prefix => item.path.startsWith(prefix))) return <button key={`${item.label}-${i}`} type="button" disabled aria-label={`${item.label} unavailable for this project`} className="flex h-[38px] w-full items-center gap-2.5 rounded px-2.5 text-left text-[13px] text-text-muted opacity-50"><item.icon size={18}/><span className={isSidebarCollapsed ? 'sr-only' : ''}>{item.label}</span></button>;
         return (
           <Link
             key={`${item.label}-${i}`}
@@ -290,14 +292,17 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
         {/* Topbar */}
         <header className="z-40 flex h-12 shrink-0 items-center justify-between border-b border-[#dbe3ef] bg-white px-3 md:px-4">
           <div className="hidden min-w-0 flex-[0_1_420px] sm:block">
-            <div className="relative">
+            {(search || !projectRouteId) && <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[#667085]" size={15} />
               <input
                 type="text" 
-                placeholder="Search projects, patterns, or tags..." 
+                placeholder={search?.placeholder ?? 'Search projects, patterns, or tags...'}
+                aria-label={search?.label ?? 'Search'}
+                value={search?.value}
+                onChange={search ? event => search.onChange(event.target.value) : undefined}
                 className="h-8 w-full rounded-[5px] border border-[#d6e0ed] bg-[#f2f6fb] pl-8 pr-3 text-[12px] font-medium text-[#101828] outline-none transition-colors placeholder:text-[#98a2b3] focus:border-primary focus:ring-2 focus:ring-primary/10"
               />
-            </div>
+            </div>}
           </div>
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50/90 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
