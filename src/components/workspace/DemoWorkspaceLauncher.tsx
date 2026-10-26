@@ -278,7 +278,7 @@ export function DemoWorkspaceLauncher() {
           </Card>
           <Card className="rounded-lg bg-white p-4 md:p-5">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-sm font-semibold">Choose a technique</h2>
+              <h2 className="text-sm font-semibold">Start an analysis</h2>
               <Link to="/workspace?action=upload&source=user_uploaded" className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md bg-primary px-4 text-xs font-semibold text-white transition-colors hover:bg-primary/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"><Upload size={14} />Import data</Link>
             </div>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
