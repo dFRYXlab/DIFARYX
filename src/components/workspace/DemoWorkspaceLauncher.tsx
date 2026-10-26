@@ -7,6 +7,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { DashboardLayout } from '../layout/DashboardLayout';
+import { ProjectNavigation } from './ProjectNavigation';
 import { Card } from '../ui/Card';
 import { useAuth } from '../../contexts/AuthContext';
 import {
@@ -256,38 +257,47 @@ export function DemoWorkspaceLauncher() {
     setSearchParams(next, { replace: false });
   };
 
+  const techniqueNames: Record<WorkspaceTechniqueId, string> = {
+    xrd: 'X-ray diffraction', xps: 'X-ray photoelectron spectroscopy',
+    ftir: 'Fourier-transform infrared spectroscopy', raman: 'Raman spectroscopy',
+  };
+  const techniqueColors: Record<WorkspaceTechniqueId, string> = {
+    xrd: 'bg-tech-xrd/10 text-tech-xrd', xps: 'bg-tech-xps/10 text-tech-xps',
+    ftir: 'bg-tech-ftir/10 text-tech-ftir', raman: 'bg-tech-raman/10 text-tech-raman',
+  };
   return (
     <DashboardLayout hideSearch>
-      <div className="min-h-0 flex-1 overflow-y-auto bg-soft">
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 md:p-5">
-          <Link to={`/project/${encodeURIComponent(project.id)}`} className="inline-flex w-fit items-center gap-1.5 rounded text-xs text-text-muted hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"><ArrowLeft size={13} />Project overview</Link>
-          <Card className="flex flex-wrap items-center justify-between gap-4 rounded-lg bg-white px-4 py-4 md:px-5">
-            <div><h1 className="text-[22px] font-semibold tracking-tight text-text-main">Workspace</h1><p className="mt-1 text-xs text-text-muted">Demo project</p></div>
-            <label className="w-full text-xs sm:w-72">
-              <span className="mb-1.5 block font-medium text-text-muted">Active project</span>
-              <select
-                value={project.id}
-                onChange={(event) => updateProject(event.target.value)}
-                className="h-10 w-full rounded-md border border-border bg-soft px-3 text-sm font-medium text-text-main outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
-              >
-                {demoProjectRegistry.map((item) => (
-                  <option key={item.id} value={item.id}>{item.title}</option>
-                ))}
-              </select>
-            </label>
-          </Card>
-          <Card className="rounded-lg bg-white p-4 md:p-5">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-sm font-semibold">Start an analysis</h2>
-              <Link to="/workspace?action=upload&source=user_uploaded" className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md bg-primary px-4 text-xs font-semibold text-white transition-colors hover:bg-primary/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"><Upload size={14} />Import data</Link>
+      <div className="min-h-0 flex-1 overflow-y-auto bg-white">
+        <div className="mx-auto w-full max-w-7xl px-5 pb-8 pt-5 md:px-8 md:pt-6">
+          <Link to={`/project/${encodeURIComponent(project.id)}`} className="mb-5 inline-flex items-center gap-1.5 rounded text-xs text-text-muted hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"><ArrowLeft size={13} />Project overview</Link>
+          <header>
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
+              <div><h1 className="text-[28px] font-semibold tracking-tight text-text-main">Workspace</h1><p className="mt-1.5 text-xs text-text-muted">Demo project</p></div>
+              <label className="w-full text-xs sm:w-72"><span className="mb-1.5 block font-medium text-text-muted">Active project</span>
+                <select value={project.id} onChange={event => updateProject(event.target.value)} className="h-10 w-full rounded-lg border border-border bg-soft/60 px-3 text-sm font-medium text-text-main outline-none focus:border-primary focus:ring-2 focus:ring-primary/20">
+                  {demoProjectRegistry.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+                </select>
+              </label>
             </div>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              {TECHNIQUE_ORDER.map(technique => <Link key={technique} to={techniqueRoute(technique, project.id)} className="group flex min-h-[72px] items-center justify-between gap-3 rounded-md border border-border bg-soft/60 px-4 text-sm font-semibold transition-colors hover:border-primary/50 hover:bg-blue-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">{TECHNIQUE_DISPLAY_NAMES[technique]}<ArrowRight size={15} className="text-text-muted group-hover:text-primary" /></Link>)}
-            </div>
-            <div className="mt-5 border-t border-border pt-4">
-              <Link to={`/workspace/multi?project=${encodeURIComponent(project.id)}&mode=demo`} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-border px-3 text-xs font-medium text-text-main transition-colors hover:border-primary/40 hover:bg-blue-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"><Layers3 size={15} className="text-primary" />Cross-tech comparison<ArrowRight size={13} /></Link>
-            </div>
-          </Card>
+            <ProjectNavigation projectId={project.id} current="analysis" supported />
+          </header>
+          <div className="grid items-start gap-7 py-7 md:grid-cols-[minmax(0,1fr)_240px] lg:grid-cols-[minmax(0,1fr)_280px] lg:gap-10">
+            <section aria-labelledby="technique-workspaces" className="min-w-0">
+              <h2 id="technique-workspaces" className="mb-4 text-base font-semibold tracking-tight">Technique workspaces</h2>
+              <div className="border-t border-border">
+                {TECHNIQUE_ORDER.map(technique => <Link key={technique} aria-label={TECHNIQUE_DISPLAY_NAMES[technique]} to={techniqueRoute(technique, project.id)} className="group flex min-h-[78px] items-center gap-4 border-b border-border px-3 py-3 transition-colors hover:bg-blue-soft/35 focus-visible:bg-blue-soft/35 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
+                  <span className={`flex h-11 w-14 shrink-0 items-center justify-center rounded-lg text-xs font-semibold ${techniqueColors[technique]}`}>{TECHNIQUE_DISPLAY_NAMES[technique]}</span>
+                  <span className="min-w-0 flex-1 text-sm font-medium leading-6 text-text-main">{techniqueNames[technique]}</span>
+                  <ArrowRight size={17} className="shrink-0 text-text-dim transition-transform group-hover:translate-x-0.5 group-hover:text-primary group-focus-visible:text-primary" />
+                </Link>)}
+              </div>
+            </section>
+            <section aria-labelledby="data-operations" className="min-w-0">
+              <h2 id="data-operations" className="mb-4 text-xs font-medium text-text-muted">Data operations</h2>
+              <Link to="/workspace?action=upload&source=user_uploaded" className="flex min-h-[52px] items-center gap-3 rounded-xl bg-primary px-4 text-sm font-semibold text-white transition-colors hover:bg-primary/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"><Upload size={19} strokeWidth={1.7} /><span className="flex-1">Import data</span><ArrowRight size={15} /></Link>
+              <Link to={`/workspace/multi?project=${encodeURIComponent(project.id)}&mode=demo`} className="mt-3 flex min-h-[52px] items-center gap-3 rounded-xl border border-border px-4 text-xs font-medium text-text-main transition-colors hover:bg-blue-soft/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"><Layers3 size={18} strokeWidth={1.7} className="shrink-0 text-primary" /><span className="flex-1">Cross-tech comparison</span><ArrowRight size={14} className="shrink-0 text-text-muted" /></Link>
+            </section>
+          </div>
         </div>
       </div>
     </DashboardLayout>

@@ -2156,18 +2156,19 @@ function DemoProjectEvidenceRegistry() {
     draft: 'Draft source', processing: 'Processing', error: 'Processing failed',
   }[entry.status]);
   return <DashboardLayout>
-    <div className="h-full overflow-y-auto bg-soft">
-      <div className="mx-auto max-w-6xl space-y-4 p-4 md:p-5">
+    <div className="h-full overflow-y-auto bg-white">
+      <div className="mx-auto max-w-7xl space-y-5 px-5 pb-8 pt-5 md:px-8 md:pt-6">
         <Link to="/dashboard" className="inline-flex items-center gap-1.5 rounded text-xs text-text-muted hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"><ArrowLeft size={13} />Dashboard</Link>
-        <Card className="overflow-hidden rounded-lg bg-white">
-          <header className="space-y-2 px-4 py-4 md:px-5"><h1 className="break-words text-[22px] font-semibold tracking-tight">{projectName}</h1><p className="text-xs leading-relaxed text-amber-800">Demo sources. Saved records and processing do not establish scientific validation or reviewer approval.</p></header>
+        <header>
+          <div className="flex items-center gap-4"><span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-soft/70 text-primary"><FolderKanban size={23} strokeWidth={1.5} /></span><h1 className="min-w-0 break-words text-[28px] font-semibold leading-tight tracking-tight">{projectName}</h1></div>
+          <p className="mb-4 mt-3 text-xs leading-relaxed text-amber-800">Demo sources. Saved records and processing do not establish scientific validation or reviewer approval.</p>
           <ProjectNavigation projectId={normalizedProjectId ?? ''} evidenceProjectId={projectId} supported={Boolean(registryProject)} current="evidence" analysisPath={linkedPath} onNavigate={guardSessionNavigation} />
-        </Card>
+        </header>
         {(sourceNotice || entries.some(entry => !projectEvidenceSourcePath(entry, normalizedProjectId, sessions))) && <p role="alert" className="text-sm text-amber-800">{sourceNotice || "Some analyses aren't available for this project. Choose an available analysis."}</p>}
         {runCatalogUnavailable && <p role="alert" className="text-sm text-amber-800">Saved processing records are unavailable. Open analysis to inspect the source before using its results.</p>}
-        <section aria-labelledby="evidence-heading" className="overflow-hidden rounded-lg border border-border bg-white shadow-sm">
+        <section aria-labelledby="evidence-heading" className="overflow-hidden rounded-xl border border-border bg-white">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
-            <div className="flex items-baseline gap-3"><h2 id="evidence-heading" className="text-sm font-semibold">Evidence registry</h2><span className="text-xs text-text-muted">{visibleEntries.length} {visibleEntries.length === 1 ? 'source' : 'sources'}</span></div>
+            <div className="flex items-baseline gap-3"><h2 id="evidence-heading" className="text-base font-semibold tracking-tight">Evidence registry</h2><span className="text-xs text-text-muted">{visibleEntries.length} {visibleEntries.length === 1 ? 'source' : 'sources'}</span></div>
             <label className="relative w-full sm:w-64"><span className="sr-only">Find a dataset</span><Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted" /><input type="text" value={query} onChange={event => { setQuery(event.target.value); setExpandedEvidenceId(null); }} placeholder="Find a dataset or technique…" className="h-9 w-full rounded-md border border-border bg-soft pl-8 pr-3 text-xs outline-none focus:border-primary focus:ring-2 focus:ring-primary/20" /></label>
           </div>
           <div role="region" aria-label="Evidence records" tabIndex={0} className="overflow-x-auto focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">

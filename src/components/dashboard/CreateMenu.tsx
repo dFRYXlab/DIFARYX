@@ -1,5 +1,5 @@
-import React from 'react';
-import { X, FileText, Zap, Upload } from 'lucide-react';
+import React, { useEffect, useRef } from 'react';
+import { ArrowRight, FileUp, FlaskConical, FolderPlus, X } from 'lucide-react';
 
 interface CreateMenuProps {
   open: boolean;
@@ -7,97 +7,57 @@ interface CreateMenuProps {
   onSelectOption: (option: 'project' | 'experiment' | 'import') => void;
 }
 
-export function CreateMenu({ open, onClose, onSelectOption }: CreateMenuProps) {
-  if (!open) return null;
+const actions = [
+  { id: 'project', label: 'New project', description: 'Organize samples and experiments.', icon: FolderPlus },
+  { id: 'experiment', label: 'Quick experiment', description: 'Set up one experiment.', icon: FlaskConical },
+  { id: 'import', label: 'Import data', description: 'Open a supported data file.', icon: FileUp },
+] as const;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onClose}>
-      <div
-        className="relative w-full max-w-md rounded-lg border border-border bg-surface shadow-xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <h2 className="text-base font-semibold text-text-main">Create new</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md p-1 text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors"
-          >
-            <X size={18} />
-          </button>
-        </div>
+export function CreateMenu(props: CreateMenuProps) {
+  return props.open ? <CreateMenuContent {...props} /> : null;
+}
 
-        <div className="p-4 space-y-3">
-          <button
-            type="button"
-            onClick={() => {
-              onSelectOption('project');
-              onClose();
-            }}
-            className="w-full text-left rounded-md border border-border bg-background p-4 hover:border-primary/50 hover:bg-surface-hover transition-colors group"
-          >
-            <div className="flex items-start gap-3">
-              <div className="rounded-md bg-primary/10 p-2 text-primary group-hover:bg-primary/20 transition-colors">
-                <FileText size={20} />
-              </div>
-              <div className="flex-1">
-                <h3 className="font-semibold text-text-main group-hover:text-primary transition-colors">
-                  Project Notebook
-                </h3>
-                <p className="mt-1 text-xs text-text-muted leading-relaxed">
-                  For research projects, R&D campaigns, and analytical jobs with multiple experiments, samples, or files.
-                </p>
-              </div>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onSelectOption('experiment');
-              onClose();
-            }}
-            className="w-full text-left rounded-md border border-border bg-background p-4 hover:border-primary/50 hover:bg-surface-hover transition-colors group"
-          >
-            <div className="flex items-start gap-3">
-              <div className="rounded-md bg-cyan/10 p-2 text-cyan group-hover:bg-cyan/20 transition-colors">
-                <Zap size={20} />
-              </div>
-              <div className="flex-1">
-                <h3 className="font-semibold text-text-main group-hover:text-primary transition-colors">
-                  Quick experiment
-                </h3>
-                <p className="mt-1 text-xs text-text-muted leading-relaxed">
-                  Set up a single experiment.
-                </p>
-              </div>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onSelectOption('import');
-              onClose();
-            }}
-            className="w-full text-left rounded-md border border-border bg-background p-4 hover:border-primary/50 hover:bg-surface-hover transition-colors group"
-          >
-            <div className="flex items-start gap-3">
-              <div className="rounded-md bg-amber-500/10 p-2 text-amber-600 group-hover:bg-amber-500/20 transition-colors">
-                <Upload size={20} />
-              </div>
-              <div className="flex-1">
-                <h3 className="font-semibold text-text-main group-hover:text-primary transition-colors">
-                  Import Data Files
-                </h3>
-                <p className="mt-1 text-xs text-text-muted leading-relaxed">
-                  Start from XRD, Raman, FTIR, XPS, CSV, TXT, XY, or DAT files.
-                </p>
-              </div>
-            </div>
-          </button>
-        </div>
+function CreateMenuContent({ onClose, onSelectOption }: CreateMenuProps) {
+  const panel = useRef<HTMLDivElement>(null);
+  const selected = useRef(false);
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    panel.current?.querySelector<HTMLButtonElement>('[data-first-action]')?.focus();
+    return () => { if (!selected.current && previous?.isConnected) previous.focus(); };
+  }, []);
+  const choose = (option: 'project' | 'experiment' | 'import') => {
+    selected.current = true;
+    onSelectOption(option);
+    onClose();
+    requestAnimationFrame(() => {
+      const destination = document.querySelector<HTMLElement>('[role="dialog"], .fixed.inset-0');
+      destination?.querySelector<HTMLElement>('button, input, select')?.focus();
+    });
+  };
+  const handleKeyDown: React.KeyboardEventHandler<HTMLDivElement> = event => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); }
+    if (event.key !== 'Tab') return;
+    const buttons = panel.current?.querySelectorAll<HTMLButtonElement>('button:not([disabled])');
+    if (!buttons?.length) return;
+    const first = buttons[0], last = buttons[buttons.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  };
+  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-[2px]" onClick={onClose}>
+    <div ref={panel} role="dialog" aria-modal="true" aria-label="Create new" onKeyDown={handleKeyDown} onClick={event => event.stopPropagation()}
+      className="w-full max-w-[480px] overflow-hidden rounded-2xl border border-white/70 bg-white shadow-2xl">
+      <div className="flex items-center justify-between px-6 pb-4 pt-6">
+        <h2 className="text-xl font-semibold tracking-tight text-text-main">Create new</h2>
+        <button type="button" onClick={onClose} aria-label="Close create menu" className="flex h-8 w-8 items-center justify-center rounded-full text-text-muted transition-colors hover:bg-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"><X size={17} /></button>
+      </div>
+      <div className="px-3 pb-3">
+        {actions.map(({ id, label, description, icon: Icon }, index) => <button key={id} type="button" data-first-action={index === 0 ? '' : undefined} onClick={() => choose(id)}
+          className="group flex min-h-[76px] w-full items-center gap-3.5 rounded-xl px-3 text-left transition-colors hover:bg-blue-soft/60 focus-visible:bg-blue-soft/60 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-soft text-primary transition-colors group-hover:bg-white group-focus-visible:bg-white"><Icon size={20} strokeWidth={1.7} /></span>
+          <div className="min-w-0 flex-1"><h3 className="text-sm font-semibold text-text-main">{label}</h3><p className="mt-0.5 text-xs text-text-muted">{description}</p></div>
+          <ArrowRight size={16} className="text-text-dim transition-transform group-hover:translate-x-0.5 group-hover:text-primary group-focus-visible:text-primary" />
+        </button>)}
       </div>
     </div>
-  );
+  </div>;
 }
