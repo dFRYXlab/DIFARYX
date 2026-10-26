@@ -203,9 +203,9 @@ export function DashboardLayout({ children, search, hideSearch = false }: { chil
           <Link
             key={`${item.label}-${i}`}
             to={item.path}
-            title={isSidebarCollapsed ? item.label : undefined}
+            aria-label={item.label}
             className={cn(
-              "flex h-[38px] items-center rounded-[5px] text-[13px] font-semibold transition-colors",
+              "group flex h-[38px] items-center rounded-[5px] text-[13px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary",
               isSidebarCollapsed ? "justify-center px-0" : "justify-start gap-2.5 px-2.5",
               active
                 ? "bg-[#2f66e9] text-white"
@@ -214,6 +214,10 @@ export function DashboardLayout({ children, search, hideSearch = false }: { chil
           >
             <item.icon size={isSidebarCollapsed ? 20 : 18} />
             <span className={cn(isSidebarCollapsed ? "sr-only" : "inline")}>{item.label}</span>
+            <div aria-hidden="true" className={cn(
+              "pointer-events-none fixed left-14 z-50 hidden max-w-[220px] rounded-md bg-[#1f2330] px-2.5 py-2 text-xs font-medium text-white shadow-md",
+              isSidebarCollapsed ? "group-hover:block group-focus-visible:block" : "max-[1100px]:group-hover:block max-[1100px]:group-focus-visible:block"
+            )}>{item.label}</div>
           </Link>
         );
       })}
