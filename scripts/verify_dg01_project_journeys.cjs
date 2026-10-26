@@ -59,13 +59,15 @@ async(page)=>{
   await page.goForward();await projectHeading.waitFor();await page.reload();await projectHeading.waitFor();
   const nav=page.getByRole('navigation',{name:'Project sections'});
   await nav.getByRole('link',{name:'Notebook',exact:true}).click();await page.waitForURL(url=>url.pathname==='/notebook'&&url.searchParams.get('project')==='cufe2o4-sba15');
-  await page.locator('main').first().waitFor();await capture('notebook-handoff');
+  await page.getByRole('heading',{name:'No linked notebook entry',exact:true}).waitFor();await capture('notebook-handoff');
   await page.goBack();await projectHeading.waitFor();
   await page.getByRole('navigation',{name:'Project sections'}).getByRole('link',{name:'Reports',exact:true}).click();await page.waitForURL(url=>url.pathname==='/reports'&&url.searchParams.get('project')==='cufe2o4-sba15');
-  await page.locator('main').first().waitFor();await capture('reports-handoff');
+  await page.getByRole('heading',{name:'No linked notebook entry for this report',exact:true}).waitFor();await capture('reports-handoff');
   await page.goBack();await projectHeading.waitFor();
   await page.getByRole('navigation',{name:'Project sections'}).getByRole('link',{name:'Analysis',exact:true}).click();await page.waitForURL(url=>url.pathname==='/workspace'&&url.searchParams.get('project')==='cufe2o4-sba15');
-  await page.locator('main').first().waitFor();await page.goBack();await projectHeading.waitFor();
+  await page.getByRole('heading',{name:'Workspace',exact:true}).waitFor();
+  check(await page.getByRole('combobox',{name:'Active project',exact:true}).inputValue()==='cufe2o4-sba15','Analysis launcher selected a different Project');
+  await capture('analysis-launcher');await page.goBack();await projectHeading.waitFor();
   check(JSON.stringify(await scienceRecords())===JSON.stringify(before),'Project browsing created/changed an Experiment or processing record');
   results.push({viewport,findAndOpen:'PASS',inspectEvidence:'PASS',returnAndContinue:'PASS',identityAndBoundaries:'PASS',noScientificWrites:'PASS'});
  }
