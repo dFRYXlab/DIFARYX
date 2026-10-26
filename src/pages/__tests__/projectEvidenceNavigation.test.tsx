@@ -86,8 +86,9 @@ describe('DG-01 project navigation and association boundaries', () => {
     expect(html).toContain('NiFe2O4 and α-Fe₂O₃');
     expect(html).toContain('NiFe2O4__α_01.csv');
     expect(html).not.toContain('NiFe₂O₄');
-    expect(html).toMatch(/<details[^>]*><summary[^>]*>Details<\/summary>/);
-    expect(html).toContain('Analysis ID');
+    expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*aria-controls="source-details-/);
+    // Provenance is disclosed on demand, not an oversized cell in every row.
+    expect(html).not.toContain('Analysis ID');
     expect(html).toContain('href="/analysis/session/literal-source"');
   });
   it('does not equate a saved session or seeded features with a persisted processing result', () => {
@@ -100,7 +101,7 @@ describe('DG-01 project navigation and association boundaries', () => {
     expect(html).not.toContain('Linked analysis');
     expect(html).not.toContain('View evidence</a>');
     expect(html).not.toContain('Send to agent');
-    expect(html).toContain('Export options');
+    expect(html).not.toContain('Export options');
   });
   it('shows only an explicitly linked matching processing run, never a run from another source or Project', () => {
     const session = { ...structuredClone(seedAnalysisSessions[0]), uploadedRunId: 'dataset-a', processingLog: ['[processing-run] run-a'] };

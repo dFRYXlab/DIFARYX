@@ -88,7 +88,7 @@ async (page) => {
   const main = page.locator('main').first();
   await main.getByRole('heading', { name: 'Evidence registry', exact: true }).waitFor();
   check(!(await main.innerText()).includes('Mode pattern consistent'), 'Scientific interpretation is attached to the dataset name by default');
-  const rowDetails = main.locator('table summary').first();
+  const rowDetails = main.getByRole('button',{name:'Details',exact:true}).first();
   await rowDetails.focus(); await rowDetails.press('Enter');
   check(await main.getByText('Analysis ID', { exact: true }).first().isVisible(), 'Registry provenance cannot be opened with a keyboard');
   await rowDetails.press('Enter');
@@ -117,11 +117,11 @@ async (page) => {
     await touch.getByRole('button', { name: 'Continue as Guest / Researcher' }).tap();
     await touch.getByRole('heading', { name: 'Research dashboard' }).waitFor();
     await touch.goto(`${origin}/project/nife2o4/evidence`);
-    const summary = touch.locator('table summary').first();
+    const summary = touch.getByRole('button',{name:'Details',exact:true}).first();
     await summary.tap();
-    check(await summary.evaluate(el => el.parentElement.open), 'Registry Details cannot open by touch');
+    check(await summary.getAttribute('aria-expanded')==='true', 'Registry Details cannot open by touch');
     await summary.tap();
-    check(!await summary.evaluate(el => el.parentElement.open), 'Registry Details cannot close by touch');
+    check(await summary.getAttribute('aria-expanded')==='false', 'Registry Details cannot close by touch');
   } finally { await touchContext.close(); }
   return { status: 'PASS', commit, literalNames: { sampleName, filename, savedId: saved.id }, keyboardDetails: 'PASS', touchDetails: 'PASS', dialogOverflow: false, captures,
     deferred: ['Search/export behavior outside DG-01', 'Rich-text editors', 'Human comprehension sign-off'] };

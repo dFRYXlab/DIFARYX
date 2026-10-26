@@ -36,6 +36,7 @@ describe('DG-01 discoverable Project overview', () => {
     expect(html).not.toContain('Workflow</span>');
     expect(html.match(/aria-label="Project sections"/g)).toHaveLength(1);
     expect(html).toContain('href="/project/cufe2o4-sba15/evidence"');
+    expect(html).toMatch(/href="\/project\/cufe2o4-sba15\/evidence"[^>]*>Inspect evidence/);
     for (const destination of ['workspace', 'notebook', 'reports']) expect(html).toContain(`href="/${destination}?project=cufe2o4-sba15"`);
   });
   it.each(['NiFe2O4', 'SBA-15', 'CuFe₂O₄/SBA-15'])('does not infer formatting for the ordinary name %s', name => {

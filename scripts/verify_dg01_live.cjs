@@ -90,9 +90,9 @@ async (page) => {
     await page.getByRole('heading',{name:'Evidence registry',exact:true}).waitFor();
     await page.reload(); await page.getByRole('heading',{name:'Evidence registry',exact:true}).waitFor();
     await noOverflow(page.locator('main').first()); await capture('registry');
-    const registryDetails = page.locator('table summary').first();
+    const registryDetails = page.getByRole('button',{name:'Details',exact:true}).first();
     await registryDetails.focus(); await registryDetails.press('Enter');
-    check(await registryDetails.evaluate(el=>el.parentElement.open), 'Registry Details did not open');
+    check(await registryDetails.getAttribute('aria-expanded')==='true', 'Registry Details did not open');
     await noOverflow(page.locator('[aria-label="Evidence records"]')); await capture('registry-details');
     await registryDetails.press('Enter');
     checks.push({viewport,name:'CuFe₂O₄/SBA-15',navigation:'PASS',reload:'PASS',detailsAndExpandedOverflow:'PASS',noWrites:'PASS'});
@@ -100,9 +100,9 @@ async (page) => {
   const touchContext = await page.context().browser().newContext({viewport:{width:1024,height:900},hasTouch:true,storageState:await page.context().storageState()});
   try {
     const touch = await touchContext.newPage(); await touch.goto(`${origin}/project/cufe2o4-sba15/evidence`);
-    const details = touch.locator('table summary').first(); await details.tap();
-    check(await details.evaluate(el=>el.parentElement.open), 'Touch Details did not open');
-    await details.tap(); check(!await details.evaluate(el=>el.parentElement.open), 'Touch Details did not close');
+    const details = touch.getByRole('button',{name:'Details',exact:true}).first(); await details.tap();
+    check(await details.getAttribute('aria-expanded')==='true', 'Touch Details did not open');
+    await details.tap(); check(await details.getAttribute('aria-expanded')==='false', 'Touch Details did not close');
   } finally { await touchContext.close(); }
   return {status:'PASS',commit,origin,environment,checks,touch:'PASS',captures};
 }

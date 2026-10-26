@@ -49,7 +49,7 @@ export function resolveNavigationProjectId(requestedProjectId: string | null): s
 
 const TECHNIQUE_SIDEBAR_COMPACT_BREAKPOINT = 1380;
 
-export function DashboardLayout({ children, search }: { children: React.ReactNode; search?: { value: string; onChange: (value: string) => void; label: string; placeholder: string } }) {
+export function DashboardLayout({ children, search, hideSearch = false }: { children: React.ReactNode; search?: { value: string; onChange: (value: string) => void; label: string; placeholder: string }; hideSearch?: boolean }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { isAuthenticated, status: authStatus, user, signOut, error: authError } = useAuth();
@@ -292,7 +292,7 @@ export function DashboardLayout({ children, search }: { children: React.ReactNod
         {/* Topbar */}
         <header className="z-40 flex h-12 shrink-0 items-center justify-between border-b border-[#dbe3ef] bg-white px-3 md:px-4">
           <div className="hidden min-w-0 flex-[0_1_420px] sm:block">
-            {(search || !projectRouteId) && <div className="relative">
+            {!hideSearch && (search || !projectRouteId) && <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[#667085]" size={15} />
               <input
                 type="text" 

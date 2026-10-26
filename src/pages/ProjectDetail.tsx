@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowRight } from 'lucide-react';
 import { DashboardLayout } from '../components/layout/DashboardLayout';
 import { Graph } from '../components/ui/Graph';
 import { EmptyStateCard } from '../components/ui/EmptyStateCard';
 import { ServerProjectRecords } from '../components/workspace/ServerProjectRecords';
 import { ProjectNavigation } from '../components/workspace/ProjectNavigation';
+import { Card } from '../components/ui/Card';
 import { ActivityTimelineWidget } from '../components/dashboard/ActivityTimelineWidget';
 import { DemoProject, Technique, getProject, getDefaultTechnique, getTechniqueLabels, getProjectInsight, makeTechniquePattern } from '../data/demoProjects';
 import { demoProjectRegistry, normalizeRegistryProjectId } from '../data/demoProjectRegistry';
@@ -21,8 +22,8 @@ const exampleObjectives: Record<string, string> = {
   'fe3o4-nanoparticles': 'Compare FTIR and Raman evidence for iron oxide nanoparticles and remaining phase ambiguity.',
 };
 const plainExampleNote = (text: string) => text.replace(/^(?:Validation Boundary|Cross-Technique Fusion|XRD|XPS|FTIR|Raman)(?: Science)? Skill:\s*/, '');
-const detailsClass = 'border-t border-border py-4 text-sm';
-const summaryClass = 'cursor-pointer font-medium text-text-main';
+const detailsClass = 'group px-4 py-3 text-sm open:bg-blue-soft/20';
+const summaryClass = 'cursor-pointer rounded font-medium text-text-main outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2';
 
 export default function ProjectDetail() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -70,32 +71,41 @@ function DemoProjectOverview({ project }: { project: DemoProject }) {
   const next = decisions[0];
   const status = project.status === 'In Progress' ? 'In progress' : project.status;
   return <DashboardLayout>
-    <div className="h-full overflow-y-auto bg-slate-50">
-      <div className="mx-auto max-w-6xl space-y-5 p-4 md:p-6">
-        <Link to="/dashboard" className="inline-flex items-center gap-1.5 text-sm text-text-muted hover:text-primary"><ArrowLeft size={14} />Dashboard</Link>
-        <header className="space-y-2">
-          <h1 className="break-words text-2xl font-semibold text-text-main">{project.name}</h1>
-          <p className="text-sm text-text-muted">Project status: <span className="text-text-main">{status}</span></p>
-          <p role="note" className="text-xs text-amber-800">Demo project. Generated spectra and example summaries; scientific validation and reviewer approval are not established here.</p>
-        </header>
-        <ProjectNavigation projectId={project.id} current="overview" supported={supported} />
-        <section className="grid gap-5 border-b border-border pb-5 md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-          <div><h2 className="mb-2 font-semibold">Research objective</h2><p className="text-sm leading-relaxed">{supported ? exampleObjectives[project.id] ?? project.objective : project.objective}</p></div>
-          <div><h2 className="mb-2 font-semibold">Next step</h2><p className="text-sm leading-relaxed">{next?.label || 'Inspect the available evidence.'}</p></div>
-        </section>
-        <section className="flex flex-wrap gap-x-12 gap-y-2 text-sm" aria-label="Data overview">
-          <div><span className="text-text-muted">Sources listed</span><p className="mt-1 font-medium">{entries.length}</p></div>
-          <div><span className="text-text-muted">Techniques</span><p className="mt-1 font-medium">{project.techniques.join(', ')}</p></div>
-        </section>
-        {(project.validationGaps.length > 0 || project.recommendations.length > 0) && <section aria-label="Validation and limitations" className="border-l-2 border-amber-400 pl-4">
-          <h2 className="mb-3 font-semibold">Validation needed</h2>
-          <ul className="space-y-3 text-sm">{project.validationGaps.map(gap => <li key={gap.id}>
+    <div className="h-full overflow-y-auto bg-soft">
+      <div className="mx-auto max-w-6xl space-y-4 p-4 md:p-5">
+        <Link to="/dashboard" className="inline-flex items-center gap-1.5 rounded text-xs text-text-muted hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"><ArrowLeft size={13} />Dashboard</Link>
+        <Card className="overflow-hidden rounded-lg bg-white">
+          <header className="space-y-2 px-4 py-4 md:px-5">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <h1 className="min-w-0 break-words text-[22px] font-semibold tracking-tight text-text-main">{project.name}</h1>
+              <span className="border-l border-border pl-4 text-xs text-text-muted">Project status: {status}</span>
+            </div>
+            <p role="note" className="text-xs leading-relaxed text-amber-800">Demo project. Generated spectra and example summaries; scientific validation and reviewer approval are not established here.</p>
+          </header>
+          <ProjectNavigation projectId={project.id} current="overview" supported={supported} />
+        </Card>
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
+          <Card className="min-w-0 rounded-lg bg-white p-4 md:p-5">
+            <h2 className="mb-2 text-sm font-semibold">Research objective</h2>
+            <p className="text-sm leading-relaxed">{supported ? exampleObjectives[project.id] ?? project.objective : project.objective}</p>
+            <section className="mt-4 flex flex-wrap gap-x-8 gap-y-2 border-t border-border pt-3 text-xs" aria-label="Data overview">
+              <div><span className="text-text-muted">Sources listed</span><span className="ml-2 font-semibold">{entries.length}</span></div>
+              <div><span className="text-text-muted">Techniques</span><span className="ml-2 font-medium">{project.techniques.join(', ')}</span></div>
+            </section>
+          </Card>
+          <Card className="flex flex-col items-start justify-between gap-3 rounded-lg border-primary/20 bg-blue-soft/60 p-4 md:p-5">
+            <div><h2 className="mb-2 text-xs font-semibold text-primary">Next step</h2><p className="text-sm font-medium leading-relaxed">{next?.label || 'Inspect the available evidence.'}</p></div>
+            {supported && entries.length > 0 && <Link to={`/project/${encodeURIComponent(project.id)}/evidence`} className="inline-flex min-h-9 items-center gap-2 rounded-md bg-primary px-3 text-xs font-semibold text-white transition-colors hover:bg-primary/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">Inspect evidence <ArrowRight size={14} /></Link>}
+          </Card>
+        </div>
+        {project.validationGaps.length > 0 && <section aria-label="Validation and limitations" className="overflow-hidden rounded-lg border border-amber-200 bg-white shadow-sm">
+          <div className="flex items-center gap-2 border-b border-amber-200/70 bg-amber-50/70 px-4 py-3"><AlertTriangle size={15} className="shrink-0 text-amber-700" /><h2 className="text-sm font-semibold text-amber-900">Validation needed</h2><span className="ml-auto text-xs text-amber-800">{project.validationGaps.length} open gaps</span></div>
+          <ul className="grid gap-x-6 gap-y-4 p-4 text-sm md:grid-cols-2">{project.validationGaps.map(gap => <li key={gap.id}>
             <p className={gap.severity === 'critical' ? 'text-amber-900' : ''}>{gap.severity === 'critical' && <strong>Critical: </strong>}{plainExampleNote(gap.description)}</p>
             <p className="mt-1 text-xs leading-relaxed text-text-muted">Suggested check: {plainExampleNote(gap.suggestedResolution)}</p>
           </li>)}</ul>
-          {project.recommendations.length > 0 && <div className="mt-4"><h3 className="mb-2 text-sm font-medium">Limits and next checks</h3><ul className="list-inside list-disc space-y-1 text-xs text-text-muted">{project.recommendations.map((note, index) => <li key={index}>{note}</li>)}</ul></div>}
         </section>}
-        <div>
+        <Card className="divide-y divide-border overflow-hidden rounded-lg bg-white">
           <details className={detailsClass}><summary className={summaryClass}>Project details</summary>
             <dl className="mt-4 grid gap-4 break-words text-xs sm:grid-cols-2">
               {Object.entries({ 'Original research objective': project.objective, Material: project.material, Phase: project.phase, 'Project ID': project.id, Created: project.createdDate, Updated: project.lastUpdated }).map(([label, value]) => <div key={label}><dt className="text-text-muted">{label}</dt><dd className="mt-1 leading-relaxed">{value}</dd></div>)}
@@ -109,6 +119,7 @@ function DemoProjectOverview({ project }: { project: DemoProject }) {
               <h3 className="font-medium">Supporting context</h3><ul className="list-inside list-disc space-y-2 text-xs">{project.evidence.map((text, index) => <li key={index}>{text}</li>)}</ul>
               <h3 className="font-medium">Source descriptions</h3><dl className="space-y-3 text-xs">{project.evidenceSources.map(source => <div key={`${source.technique}-${source.datasetId}`}><dt className="font-medium">{source.datasetLabel}</dt><dd className="mt-1">{source.description}</dd></div>)}</dl>
               <h3 className="font-medium">Further decisions</h3><ul className="space-y-3 text-xs">{decisions.map(decision => <li key={decision.id}><p className="font-medium">{decision.label}</p><p>{decision.description}</p></li>)}</ul>
+              {project.recommendations.length > 0 && <><h3 className="font-medium">Further checks</h3><ul className="list-inside list-disc space-y-1 text-xs">{project.recommendations.map((note, index) => <li key={index}>{note}</li>)}</ul></>}
             </div>
           </details>
           <details className={detailsClass} onToggle={event => setShowExamples(event.currentTarget.open)}><summary className={summaryClass}>Example spectra and peak list</summary>{showExamples && <ExampleSpectrum project={project} />}</details>
@@ -119,7 +130,7 @@ function DemoProjectOverview({ project }: { project: DemoProject }) {
               <ActivityTimelineWidget projectId={project.id} />
             </div>
           </details>
-        </div>
+        </Card>
       </div>
     </div>
   </DashboardLayout>;

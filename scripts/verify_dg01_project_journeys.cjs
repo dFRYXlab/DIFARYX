@@ -44,9 +44,9 @@ async(page)=>{
   const row=page.locator('tbody tr').first();check((await row.innerText()).includes('Source saved'),'Saved source state is missing');
   check((await row.innerText()).includes('Result not verified'),'A seeded saved session was presented as a validated Result');
   check(!await row.getByRole('link',{name:'View evidence',exact:true}).count(),'Duplicate analysis action remains');
-  const details=row.locator('summary');await details.focus();await details.press('Enter');
-  check(await details.evaluate(el=>el.parentElement.open),'Details failed keyboard activation');
-  check(await row.getByText('ANL-2024-000123',{exact:true}).isVisible(),'Exact source identity unavailable in Details');
+  const details=row.getByRole('button',{name:'Details',exact:true});await details.focus();await details.press('Enter');
+  check(await details.getAttribute('aria-expanded')==='true','Details failed keyboard activation');
+  check(await page.getByRole('region',{name:'Details for CuFe2O4_SBA15_XRD_001.xy',exact:true}).getByText('ANL-2024-000123',{exact:true}).isVisible(),'Exact source identity unavailable in Details');
   await noOverflow(page.locator('[aria-label="Evidence records"]'));await capture('registry-details');
   await row.getByRole('link',{name:'Open analysis',exact:true}).click();
   await page.waitForURL(url=>url.pathname==='/workspace/xrd'&&url.searchParams.get('sessionId')==='ANL-2024-000123'&&url.searchParams.get('project')==='cufe2o4-sba15');
@@ -75,6 +75,6 @@ async(page)=>{
  await page.goto(`${origin}/project/dg01-not-a-project`);await page.getByRole('heading',{name:'Project not found',exact:true}).waitFor();await capture('unknown-project');
  check(!await page.locator('main a[href*="cu-fe2o4"]').count(),'Unknown Project substituted a different project');
  const touchContext=await page.context().browser().newContext({viewport:{width:1024,height:900},hasTouch:true,storageState:await page.context().storageState()});
- try{const touch=await touchContext.newPage();await touch.goto(`${origin}/project/cufe2o4-sba15/evidence`);const details=touch.locator('table summary').first();await details.tap();check(await details.evaluate(el=>el.parentElement.open),'Touch Details failed');await details.tap();check(!await details.evaluate(el=>el.parentElement.open),'Touch Details could not close');}finally{await touchContext.close();}
+ try{const touch=await touchContext.newPage();await touch.goto(`${origin}/project/cufe2o4-sba15/evidence`);const details=touch.getByRole('button',{name:'Details',exact:true}).first();await details.tap();check(await details.getAttribute('aria-expanded')==='true','Touch Details failed');await details.tap();check(await details.getAttribute('aria-expanded')==='false','Touch Details could not close');}finally{await touchContext.close();}
  return{status:'PASS',commit,origin,environment,results,touchDetails:'PASS',captures,humanUxAcceptance:'PENDING'};
 }
