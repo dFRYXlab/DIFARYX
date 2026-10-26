@@ -2,14 +2,12 @@ import React from 'react';
 import { Link, useSearchParams, Navigate } from 'react-router-dom';
 import {
   ArrowRight,
-  FlaskConical,
   Layers3,
   Upload,
 } from 'lucide-react';
 import { DashboardLayout } from '../layout/DashboardLayout';
 import { Card } from '../ui/Card';
 import { useAuth } from '../../contexts/AuthContext';
-import { formatChemicalFormula } from '../../utils';
 import {
   getStoredWorkspaceMode,
   setWorkspaceMode,
@@ -27,7 +25,6 @@ import {
   getRegistryProject,
   isKnownProjectId,
   normalizeRegistryProjectId,
-  type RegistryProject,
   type TechniqueId,
 } from '../../data/demoProjectRegistry';
 
@@ -44,12 +41,6 @@ const TECHNIQUE_DISPLAY_NAMES: Record<WorkspaceTechniqueId, string> = {
 
 function techniqueRoute(technique: WorkspaceTechniqueId, projectId: string) {
   return `/workspace/${technique}?project=${projectId}&mode=demo`;
-}
-
-function projectTechniqueIds(project: RegistryProject) {
-  return project.selectedTechniques.filter((technique): technique is Exclude<TechniqueId, 'multi'> => (
-    technique !== 'multi'
-  ));
 }
 
 function WorkspaceEmptyState({ email }: { email?: string }) {
@@ -213,36 +204,6 @@ function UploadedWorkspaceState({ routeContext, email }: { routeContext: Evidenc
   );
 }
 
-function HubCard({
-  icon: Icon,
-  title,
-  purpose,
-  children,
-  cta,
-}: {
-  icon: React.ElementType;
-  title: string;
-  purpose: string;
-  children?: React.ReactNode;
-  cta?: React.ReactNode;
-}) {
-  return (
-    <Card className="flex min-h-[220px] flex-col rounded-lg bg-white p-4">
-      <div className="flex items-start gap-3">
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
-          <Icon size={18} />
-        </span>
-        <div className="min-w-0">
-          <h2 className="text-sm font-bold text-text-main">{title}</h2>
-          <p className="mt-1 text-xs leading-relaxed text-text-muted">{purpose}</p>
-        </div>
-      </div>
-      {children ? <div className="mt-4 flex-1">{children}</div> : <div className="flex-1" />}
-      {cta && <div className="mt-4">{cta}</div>}
-    </Card>
-  );
-}
-
 export function DemoWorkspaceLauncher() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
@@ -283,10 +244,10 @@ export function DemoWorkspaceLauncher() {
     return <Navigate to={targetPath} replace />;
   }
 
+  const invalidProjectRequested = Boolean(requestedProjectId) && !isKnownProjectId(requestedProjectId);
+  if (invalidProjectRequested) return <DashboardLayout hideSearch><div className="h-full overflow-y-auto bg-soft p-4 md:p-5"><Card className="mx-auto max-w-3xl rounded-lg bg-white p-5"><h1 className="text-xl font-semibold">Project not found</h1><p className="mt-2 text-sm text-text-muted">Choose a project from the dashboard to open its workspace.</p><Link to="/dashboard" className="mt-4 inline-flex min-h-9 items-center rounded-md bg-primary px-3 text-xs font-semibold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">Back to dashboard</Link></Card></div></DashboardLayout>;
   const projectId = normalizeRegistryProjectId(requestedProjectId);
   const project = getRegistryProject(projectId);
-  const invalidProjectRequested = Boolean(requestedProjectId) && !isKnownProjectId(requestedProjectId);
-  const availableTechniques = projectTechniqueIds(project);
 
   const updateProject = (nextProjectId: string) => {
     const next = new URLSearchParams(searchParams);
@@ -294,103 +255,46 @@ export function DemoWorkspaceLauncher() {
     setSearchParams(next, { replace: false });
   };
 
+  const techniqueNames: Record<WorkspaceTechniqueId, string> = {
+    xrd: 'X-ray diffraction', xps: 'X-ray photoelectron spectroscopy',
+    ftir: 'Fourier-transform infrared spectroscopy', raman: 'Raman spectroscopy',
+  };
+  const techniqueColors: Record<WorkspaceTechniqueId, string> = {
+    xrd: 'bg-tech-xrd/10 text-tech-xrd', xps: 'bg-tech-xps/10 text-tech-xps',
+    ftir: 'bg-tech-ftir/10 text-tech-ftir', raman: 'bg-tech-raman/10 text-tech-raman',
+  };
   return (
-    <DashboardLayout>
-      <div className="min-h-0 flex-1 overflow-y-auto bg-soft">
-        <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4">
-          {invalidProjectRequested && (
-            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
-              <span className="font-semibold">Project not found.</span> Showing {formatChemicalFormula(project.title)} demo workspace.
-            </div>
-          )}
-
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-xl font-bold tracking-[-0.025em] text-text-main">Workspace</h1>
-            </div>
-            <label className="min-w-[260px] text-xs">
-              <span className="mb-1 block font-bold uppercase tracking-wider text-text-muted">Active project</span>
-              <select
-                value={project.id}
-                onChange={(event) => updateProject(event.target.value)}
-                className="h-10 w-full rounded-md border border-border bg-white px-3 text-sm font-semibold text-text-main shadow-sm outline-none focus:border-primary"
-              >
-                {demoProjectRegistry.map((item) => (
-                  <option key={item.id} value={item.id}>{item.title}</option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <HubCard
-              icon={Upload}
-              title="Import Data"
-              purpose="Import a new analytical file."
-              cta={
-                <Link
-                  to="/workspace?action=upload&source=user_uploaded"
-                  className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-md bg-primary px-3 text-xs font-bold text-white hover:bg-primary/90"
-                >
-                  Import Data <ArrowRight size={13} />
-                </Link>
-              }
-            />
-
-            <HubCard
-              icon={FlaskConical}
-              title="Technique Benches"
-              purpose="Open a focused technique workspace."
-            >
-              <div className="grid grid-cols-2 gap-2">
-                {TECHNIQUE_ORDER.map((technique) => {
-                  const available = availableTechniques.includes(technique);
-                  const labelShort = TECHNIQUE_DISPLAY_NAMES[technique];
-                  return (
-                    <Link
-                      key={technique}
-                      to={techniqueRoute(technique, project.id)}
-                      className={`rounded-[8px] border px-2.5 py-2 text-xs transition-colors ${
-                        available
-                          ? 'border-primary/25 bg-primary/5 text-primary hover:bg-primary/10'
-                          : 'border-border bg-slate-50 text-slate-500 hover:bg-slate-100'
-                      }`}
-                    >
-                      <span className="block font-bold">{labelShort}</span>
-                      <span className="mt-1 block text-[10px] leading-snug">
-                        {available ? 'Evidence Available' : 'No Dataset'}
-                      </span>
-                    </Link>
-                  );
-                })}
+    <DashboardLayout hideSearch>
+      <div className="min-h-0 flex-1 overflow-y-auto bg-white">
+        <div className="mx-auto w-full max-w-7xl px-5 pb-8 pt-5 md:px-8 md:pt-6">
+          <header className="border-b border-border pb-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div><h1 className="text-[28px] font-semibold tracking-tight text-text-main">Workspace</h1><p className="mt-1.5 text-xs text-text-muted">Demo project</p></div>
+              <div className="w-full sm:w-72"><label className="block text-xs"><span className="mb-1.5 block font-medium text-text-muted">Active project</span>
+                <select value={project.id} onChange={event => updateProject(event.target.value)} className="h-10 w-full rounded-lg border border-border bg-soft/60 px-3 text-sm font-medium text-text-main outline-none focus:border-primary focus:ring-2 focus:ring-primary/20">
+                  {demoProjectRegistry.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+                </select>
+              </label>
+                <Link to={`/project/${encodeURIComponent(project.id)}`} className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded text-xs text-text-muted hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">Project overview <ArrowRight size={13} /></Link>
               </div>
-            </HubCard>
-
-            <HubCard
-              icon={Layers3}
-              title="Cross-Tech"
-              purpose="Compare evidence across available techniques."
-              cta={
-                <Link
-                  to={`/workspace/multi?project=${project.id}&mode=demo`}
-                  className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-md border border-primary bg-primary/10 px-3 text-xs font-bold text-primary hover:bg-primary/20"
-                >
-                  Open Cross-Tech <ArrowRight size={13} />
-                </Link>
-              }
-            >
-              <div className="space-y-2 text-xs">
-                <div className="rounded-md border border-border bg-slate-50 px-2 py-2">
-                  <span className="font-bold text-text-main">{availableTechniques.length}</span>
-                  <span className="ml-1 text-text-muted">techniques available</span>
-                </div>
-                {availableTechniques.length > 0 && (
-                  <p className="font-semibold text-text-muted">
-                    {availableTechniques.map((t) => TECHNIQUE_DISPLAY_NAMES[t]).join(' · ')}
-                  </p>
-                )}
+            </div>
+          </header>
+          <div className="grid items-start gap-7 py-7 md:grid-cols-[minmax(0,1fr)_240px] lg:grid-cols-[minmax(0,1fr)_280px] lg:gap-10">
+            <section aria-labelledby="technique-workspaces" className="min-w-0">
+              <h2 id="technique-workspaces" className="mb-4 text-base font-semibold tracking-tight">Technique workspaces</h2>
+              <div className="border-t border-border">
+                {TECHNIQUE_ORDER.map(technique => <Link key={technique} aria-label={TECHNIQUE_DISPLAY_NAMES[technique]} to={techniqueRoute(technique, project.id)} className="group flex min-h-[78px] items-center gap-4 border-b border-border px-3 py-3 transition-colors hover:bg-blue-soft/35 focus-visible:bg-blue-soft/35 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
+                  <span className={`flex h-11 w-14 shrink-0 items-center justify-center rounded-lg text-xs font-semibold ${techniqueColors[technique]}`}>{TECHNIQUE_DISPLAY_NAMES[technique]}</span>
+                  <span className="min-w-0 flex-1 text-sm font-medium leading-6 text-text-main">{techniqueNames[technique]}</span>
+                  <ArrowRight size={17} className="shrink-0 text-text-dim transition-transform group-hover:translate-x-0.5 group-hover:text-primary group-focus-visible:text-primary" />
+                </Link>)}
               </div>
-            </HubCard>
+            </section>
+            <section aria-labelledby="data-operations" className="min-w-0">
+              <h2 id="data-operations" className="mb-4 text-xs font-medium text-text-muted">Data operations</h2>
+              <Link to="/workspace?action=upload&source=user_uploaded" className="flex min-h-[52px] items-center gap-3 rounded-xl bg-primary px-4 text-sm font-semibold text-white transition-colors hover:bg-primary/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"><Upload size={19} strokeWidth={1.7} /><span className="flex-1">Import data</span><ArrowRight size={15} /></Link>
+              <Link to={`/workspace/multi?project=${encodeURIComponent(project.id)}&mode=demo`} className="mt-3 flex min-h-[52px] items-center gap-3 rounded-xl border border-border px-4 text-xs font-medium text-text-main transition-colors hover:bg-blue-soft/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"><Layers3 size={18} strokeWidth={1.7} className="shrink-0 text-primary" /><span className="flex-1">Cross-tech comparison</span><ArrowRight size={14} className="shrink-0 text-text-muted" /></Link>
+            </section>
           </div>
         </div>
       </div>

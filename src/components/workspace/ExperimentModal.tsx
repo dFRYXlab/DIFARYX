@@ -1,5 +1,5 @@
-import React, { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, ChevronRight, FilePlus2, LockKeyhole, Upload, X } from 'lucide-react';
+import React, { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, ChevronRight, FilePlus2, X } from 'lucide-react';
 import { Button } from '../ui/Button';
 import {
   DEFAULT_PROJECT_ID,
@@ -31,6 +31,7 @@ import { getDataset } from '../../data/demoProjects';
 interface ExperimentModalProps {
   open: boolean;
   defaultProjectId?: string;
+  initialMode?: ModeId;
   onClose: () => void;
   onCreated: (outcome: ExperimentCreated) => void | Promise<void>;
   initialExperiment?: DemoExperiment;
@@ -57,17 +58,17 @@ const conditionTechniques: Technique[] = ['XRD', 'XPS', 'FTIR', 'Raman'];
 const MODE_OPTIONS: Record<ModeId, { label: string; desc: string; expectedOutput: string }> = {
   research: {
     label: 'Research Mode',
-    desc: 'Discussion-ready scientific interpretation with validation boundaries.',
+    desc: 'Investigate a question using experimental evidence.',
     expectedOutput: 'Discussion-ready scientific interpretation',
   },
   rd: {
     label: 'R&D Mode',
-    desc: 'Technical decision memo for development and next-action review.',
+    desc: 'Compare results against development criteria.',
     expectedOutput: 'Technical decision memo',
   },
   analytical: {
     label: 'Analytical Mode',
-    desc: 'Analytical report and QA/QC status for a bounded method scope.',
+    desc: 'Check results against a method or SOP.',
     expectedOutput: 'Analytical report / QA-QC status',
   },
 };
@@ -153,7 +154,7 @@ function getTemplateProjectPeaks() {
 function ConditionGroup({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="rounded-md border border-border bg-background/70 p-3">
-      <div className="mb-2 text-[10px] font-bold uppercase tracking-wide text-text-main">{title}</div>
+      <div className="mb-2 text-[10px] font-semibold text-text-main">{title}</div>
       <div className="grid gap-2">{children}</div>
     </div>
   );
@@ -174,7 +175,7 @@ function ConditionInput({
       <input
         value={value ?? ''}
         onChange={(event) => onChange(event.target.value)}
-        placeholder="user-provided or pending confirmation"
+        placeholder="Not recorded"
         className="mt-1 w-full rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs text-text-main placeholder:text-text-muted/50 focus:border-primary focus:outline-none"
       />
     </label>
@@ -256,8 +257,8 @@ function TextAreaInput({
 
 function SummaryRow({ label, value }: { label: string; value: React.ReactNode }) {
   return (
-    <div className="rounded-md border border-border bg-surface px-3 py-2">
-      <div className="text-[10px] font-semibold uppercase tracking-wider text-text-muted">{label}</div>
+    <div className="min-w-0 break-words rounded-md border border-border bg-surface px-3 py-2">
+      <div className="text-[10px] font-semibold text-text-muted">{label}</div>
       <div className="mt-1 text-sm font-semibold text-text-main">{value}</div>
     </div>
   );
@@ -289,16 +290,16 @@ function OpenExperimentModal(props: ExperimentModalProps) {
   }
   if (!ownershipReady || !selected || (props.initialExperiment && props.initialExperiment.projectId!==id)
     || (props.serverExperiment && (props.serverExperiment.projectId !== id || props.serverExperiment.organizationId !== scientificOrganizationId()))
-    || (usesServerScientificAuthority() && (!context?.server || context.status !== 'PROJECT_SELECTED'))) return <div role="dialog" aria-modal="true" aria-label="Experiment project required" className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center">
-    <div className="bg-white rounded-lg p-6 max-w-lg"><h2>Project required for this experiment</h2>
-      <p>Select an available authorized project before configuring its experiment. No default project has been substituted.</p>
+    || (usesServerScientificAuthority() && (!context?.server || context.status !== 'PROJECT_SELECTED'))) return <div role="dialog" aria-modal="true" aria-label="Choose a project" className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center">
+    <div className="bg-white rounded-lg p-6 max-w-lg"><h2>Choose a project</h2>
+      <p>Choose an available project to set up an experiment.</p>
       <ProjectContextStatus /><button onClick={props.onClose}>Close</button></div>
   </div>;
   const initialProject = context?.server ? serverProjectProjection(selected as ProjectResponse) : selected as DemoProject;
   return <ExperimentModalContent key={`${recordNamespace()}:${id}:${props.serverExperiment?.experimentId ?? props.initialExperiment?.id ?? 'new'}`} {...props} defaultProjectId={id!} initialProject={initialProject} />;
 }
 
-function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, onClose, onCreated, onUpdated, initialExperiment, serverExperiment, initialProject }: ExperimentModalProps & { initialProject: DemoProject }) {
+function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, initialMode = 'research', onClose, onCreated, onUpdated, initialExperiment, serverExperiment, initialProject }: ExperimentModalProps & { initialProject: DemoProject }) {
   const context = useProjectContext();
   const availableProjects = context?.server ? context.projects.map(serverProjectProjection) : demoProjects;
   const resolveProject = (id: string) => availableProjects.find(project => project.id === id) ?? null;
@@ -333,12 +334,14 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
   const [datasetRetry, setDatasetRetry] = useState(0);
   const sourceSaved = useRef<{dataset:DemoDataset;source:ExperimentFileSource;owner:string} | null>(null);
   const acknowledged = useRef<ExperimentCreated | 'updated' | null>(null);
+  const localCreateAttempt = useRef<{ owner: string; input: DemoExperiment } | null>(null);
+  const [localCreatePending, setLocalCreatePending] = useState(false);
   const parseAttempt = useRef(0);
   const saveInFlight = useRef(false);
   const sourceOperation = useRef<AbortController | null>(null);
   useEffect(() => () => { sourceOperation.current?.abort(); parseAttempt.current += 1; }, []);
   const currentDraft = useRef({ projectId: defaultProjectId, technique, context });
-  const [templateMode, setTemplateMode] = useState<ModeId>('research');
+  const [templateMode, setTemplateMode] = useState<ModeId>(initialMode);
   const [modeSetup, setModeSetup] = useState<Record<ModeId, Record<string, string>>>(() => createModeSetupState());
   const [conditionLock, setConditionLock] = useState<ExperimentConditionLock>(() => createDraftExperimentConditionLock());
   const [form, setForm] = useState({
@@ -377,10 +380,10 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
     });
     setParsedUpload(null);
     setUploadMessage('');
-    setTemplateMode('research');
+    setTemplateMode(initialMode);
     setModeSetup(createModeSetupState());
     setConditionLock(createDraftExperimentConditionLock());
-  }, [defaultProjectId, open]);
+  }, [defaultProjectId, open, initialMode]);
 
   useEffect(() => {
     if (!open) return;
@@ -833,9 +836,8 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
       .join('\n');
   };
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if ((!readyToCreate && !acknowledged.current) || saveInFlight.current) return;
+  const handleSave = async () => {
+    if (activeStep !== 'review' || sourceBoundary || (!readyToCreate && !acknowledged.current) || saveInFlight.current) return;
 
     if (datasetSource === 'upload' && (!parsedUpload || parsedUpload.points.length < 10)) {
       return;
@@ -868,6 +870,15 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
         }
       };
       assertCurrent();
+      if (!context?.server && !editing && localCreateAttempt.current && !acknowledged.current) {
+        const attempt = localCreateAttempt.current;
+        if (attempt.owner !== owner || attempt.input.projectId !== savedProjectId || attempt.input.technique !== technique) {
+          throw new Error('The original local Create belongs to a different context. Reconcile it before another save.');
+        }
+        const restored = saveLocalConditionExperiment(attempt.input, { reconcileCreate: true });
+        assertCurrent();
+        acknowledged.current = experimentCreated({ experimentId: restored.id, projectId: restored.projectId, datasetId: restored.datasetIds[0] ?? null }, 'demo_local');
+      }
       if (!acknowledged.current) {
         if (context?.server && !editing) {
           const pending=pendingExperiment(savedProjectId);
@@ -909,7 +920,7 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
         } else {
           const dataset= savedDataset ?? (datasetId ? getDataset(datasetId) : null);
           if (datasetId && (!dataset || dataset.projectId!==savedProjectId || dataset.technique!==technique)) throw new Error('Demo Dataset is not in this Experiment context');
-          const experiment = saveLocalConditionExperiment({
+          const input: Omit<DemoExperiment, 'id'> & { id?: string } = {
       id:initialExperiment?.id,
       projectId: savedProjectId,
       projectSource,
@@ -932,7 +943,13 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
       notes: editing ? buildNotes() : dataset?.metadata.notes ?? buildNotes(),
       datasetIds: datasetId ? initialExperiment?.datasetIds.includes(datasetId) ? initialExperiment.datasetIds : [datasetId] : [],
       conditionLock,
-          });
+          };
+          if (!editing) {
+            localCreateAttempt.current = { owner, input: { ...input, id: crypto.randomUUID() } };
+            setLocalCreatePending(true);
+          }
+          const experiment = saveLocalConditionExperiment(localCreateAttempt.current?.input ?? input,
+            editing ? undefined : { reconcileCreate: true });
           acknowledged.current=editing ? 'updated' : experimentCreated({experimentId:experiment.id,projectId:experiment.projectId,datasetId},'demo_local');
         }
       }
@@ -969,10 +986,7 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
             }`}
           >
             {source === 'existing' ? 'Existing project' : 'New project'}
-            <div className="mt-1 text-[11px] font-medium opacity-75">
-              {source === 'existing' ? context?.server ? 'Use authorized server project context' : 'Use curated Demo project context'
-                : context?.server ? 'Save an authorized server Project first' : 'Create a local project record'}
-            </div>
+
           </button>
         ))}
       </div>
@@ -1000,16 +1014,16 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
       ) : (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {context?.server && <div className="md:col-span-2">
-            <p className="text-xs">Save the Project to the authorized server catalog first. This saves its name and objective only; sample, material and technique belong to the separately saved Experiment. No Experiment, Dataset or processing Result is created by this action.</p>
+            <p className="text-xs">Create the project before adding an experiment.</p>
             <Button type="button" onClick={createServerProject} disabled={context.isCreatePending}>
-              {context.isCreatePending ? 'Saving Project…' : 'Create server Project and select it'}
+              {context.isCreatePending ? 'Creating project…' : 'Create project'}
             </Button>
             {projectCreateError && <p role="alert">{projectCreateError}</p>}
           </div>}
           <div className="md:col-span-2 flex items-center justify-between rounded-md border border-primary/20 bg-primary/5 px-3 py-2">
-            <p className="text-xs text-text-muted">Start with demo values for quick setup</p>
+            <p className="text-xs text-text-muted">Use sample values</p>
             <Button type="button" variant="outline" size="sm" onClick={useDemoStarter}>
-              Use registry demo starter
+              Use demo example
             </Button>
           </div>
           <TextInput label="Project name" required value={newProject.projectName} onChange={(value) => updateNewProjectField('projectName', value)} placeholder="e.g. Ferrite catalyst screen" />
@@ -1053,7 +1067,7 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
           >
             <div className="flex items-center gap-1.5 text-sm font-bold">
               {templateMode === id && <CheckCircle2 size={14} />}
-              {option.label}
+              {option.label.replace(' Mode', '')}
             </div>
             <p className="mt-2 text-xs leading-relaxed">{option.desc}</p>
           </button>
@@ -1061,11 +1075,11 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
       </div>
 
       <div className="rounded-lg border border-border bg-surface p-4">
-        <div className="text-xs font-bold uppercase tracking-wider text-text-main">
-          {MODE_OPTIONS[templateMode].label} setup
+        <div className="text-xs font-semibold text-text-main">
+          {MODE_OPTIONS[templateMode].label.replace(' Mode', '')} notes
         </div>
         <p className="mt-1 text-xs text-text-muted">
-          These user-provided setup notes are preserved for handoff. Blank fields remain pending confirmation.
+          Optional notes for this experiment.
         </p>
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
           {MODE_FIELDS[templateMode].map((field) => (
@@ -1094,9 +1108,9 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
       <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
         {([
           ['bundled', 'Use bundled demo dataset', 'Ready for processing in the local demo.'],
-          ['upload', 'Upload new dataset', 'Read and validate supplied file bytes; process in workspace.'],
-          ['later', 'Add Dataset later', 'Save the Experiment without scientific data; attach a genuine Dataset later.'],
-          ...(context?.server || initialExperiment?.datasetIds.length ? [['existing', 'Select existing Dataset', 'Attach an existing source in this project.']] : []),
+          ['upload', 'Upload a file', 'CSV, TXT, XY or DAT.'],
+          ['later', 'Add dataset later', 'Create the experiment without data.'],
+          ...(context?.server || initialExperiment?.datasetIds.length ? [['existing', 'Select a dataset', 'Choose from this project.']] : []),
         ] as Array<[DatasetSource, string, string]>).map(([id, title, desc]) => (
           <button
             key={id}
@@ -1114,13 +1128,13 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
         ))}
       </div>
 
-      {datasetSource==='existing' && <label className="block text-xs font-semibold text-text-muted">Existing project Dataset
-        <select aria-label="Existing project Dataset" value={selectedDatasetId} onChange={event=>setSelectedDatasetId(event.target.value)} className="mt-1 w-full rounded border border-border bg-surface p-2">
-          <option value="">Select Dataset</option>
-          {context?.server ? datasetCatalog.filter(item=>item.technique.toLowerCase()===technique.toLowerCase()).map(item=><option key={item.id} value={item.id}>{item.displayFilename} · {item.id}</option>)
+      {datasetSource==='existing' && <label className="block text-xs font-semibold text-text-muted">Project dataset
+        <select aria-label="Project dataset" value={selectedDatasetId} onChange={event=>setSelectedDatasetId(event.target.value)} className="mt-1 w-full rounded border border-border bg-surface p-2">
+          <option value="">Select a dataset</option>
+          {context?.server ? datasetCatalog.filter(item=>item.technique.toLowerCase()===technique.toLowerCase()).map(item=><option key={item.id} value={item.id}>{item.displayFilename}</option>)
             : initialExperiment?.datasetIds.map(id=><option key={id} value={id}>{getDataset(id)?.fileName ?? id}</option>)}
         </select>
-        {datasetError && <span role="alert">{datasetError} <button type="button" onClick={()=>setDatasetRetry(value=>value+1)}>Retry Dataset catalog</button></span>}
+        {datasetError && <span role="alert">{datasetError} <button type="button" onClick={()=>setDatasetRetry(value=>value+1)}>Reload datasets</button></span>}
       </label>}
 
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -1152,91 +1166,53 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
           </select>
         </label>
 
-        <TextInput label="Dataset / file name" required value={form.fileName} onChange={(value) => setForm((current) => ({ ...current, fileName: value }))} />
+        {datasetSource === 'bundled' && <TextInput label="Example file name" required value={form.fileName} onChange={(value) => setForm((current) => ({ ...current, fileName: value }))} />}
+        {datasetSource === 'upload' && parsedUpload && <SummaryRow label="Original filename" value={parsedUpload.fileName} />}
 
-        <label className="text-xs font-semibold text-text-muted">
-          Upload input
+        {datasetSource === 'upload' && <label className="text-xs font-semibold text-text-muted">
+          File
           <input
-            aria-label="Add dataset"
+            aria-label="Choose file"
             type="file"
             accept=".txt,.csv,.xy,.dat"
             onChange={handleUpload}
             className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text-muted file:mr-3 file:rounded-md file:border-0 file:bg-primary/10 file:px-2 file:py-1 file:text-primary"
           />
-        </label>
+        </label>}
       </div>
 
-      <div className="rounded-md border border-primary/20 bg-primary/5 p-3 text-xs text-text-muted">
-        <div className="flex items-center gap-2 font-semibold text-primary">
-          <Upload size={14} /> Dataset source
-        </div>
-        <p className="mt-1">
-          {uploadMessage || (datasetSource === 'bundled'
-            ? context?.server ? 'Bundled spectra are Demo examples. Supply a real file for User measurements.' : `DEMO: a generated ${technique} example spectrum will be used. It is not an acquired measurement.`
-            : datasetSource === 'upload'
-              ? 'Select actual CSV/TXT/XY/DAT bytes. A filename alone does not supply a scientific source.'
-              : datasetSource === 'existing'
-                ? 'This Dataset reference is verified against the authorized project and source bytes before saving. Attachment does not run scientific processing.'
-                : editing && (storedExperiment?.datasetId || initialExperiment?.datasetIds.length)
-                  ? 'The existing Dataset association is retained. Add later does not delete or detach its source.'
-              : 'No scientific source is supplied. No Dataset or observations will be generated.')}
-        </p>
-      </div>
+      <p className="text-xs text-text-muted">
+        {parsePending ? 'Reading file…' : datasetSource === 'bundled' ? 'Demo spectrum, not a measured sample.'
+          : datasetSource === 'upload' ? parsedUpload ? 'File read. Scientific validation has not run.' : 'Choose a file to continue.'
+            : datasetSource === 'existing' ? 'Processing starts separately.'
+              : editing && (storedExperiment?.datasetId || initialExperiment?.datasetIds.length) ? 'The existing dataset will stay attached.' : 'No dataset attached.'}
+      </p>
+      {uploadMessage && !parsedUpload && !parsePending && <p role="alert" className="text-xs text-red-700">{uploadMessage}</p>}
+      {uploadMessage && <details className="text-xs text-text-muted"><summary className="cursor-pointer">File details</summary><p className="mt-2 break-words">{uploadMessage}</p>{parsedUpload && <p className="mt-2 break-all">SHA-256: {parsedUpload.sha256}</p>}</details>}
+
     </div>
   );
 
   const renderConditionsStep = () => (
     <section className="space-y-4">
-      <div className="rounded-lg border border-border bg-surface p-4">
-        <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <LockKeyhole size={16} className="text-primary" />
-              <h3 className="text-sm font-bold text-text-main">Experiment Condition Lock</h3>
-              <span className="rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-primary">
-                {conditionLock.userConfirmed ? 'Condition review confirmed' : 'Draft condition'} · {acknowledged.current ? 'save acknowledged' : 'form changes require save acknowledgement'}
-              </span>
-              {conditionLock.userConfirmed && (
-                <span className="rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-600">
-                  Local confirmation
-                </span>
-              )}
-            </div>
-            <p className="mt-1 max-w-2xl text-xs leading-relaxed text-text-muted">
-              These edits remain in memory until Save Experiment is acknowledged. Confirmation records your review,
-              not scientific validation. Editing invalidates previous confirmation.
-              {context?.server ? ' User Experiments are saved to the authorized project on the server.' : ' Demo Experiments persist only in this browser.'}
-            </p>
-          </div>
-          <Button type="button" variant={conditionLock.userConfirmed ? 'secondary' : 'primary'} size="sm" onClick={handleLockConditions} className="gap-2 shrink-0">
-            <LockKeyhole size={14} /> {conditionLock.userConfirmed ? 'Condition review confirmed' : context?.server ? 'Confirm condition review' : 'Confirm local experiment conditions'}
-          </Button>
-        </div>
-        {conditionLock.userConfirmed && (
-          <div className="mt-3 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2.5">
-            <div className="flex items-center gap-2 text-xs font-bold text-emerald-700">
-              <CheckCircle2 size={14} />
-              Conditions locally confirmed
-            </div>
-            <div className="mt-1 text-xs text-emerald-600">
-              Form review confirmed • Save acknowledges this draft • Scientific validation has not run
-            </div>
-          </div>
-        )}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div><h3 className="text-sm font-semibold">Review conditions</h3><p className="mt-1 text-xs text-text-muted">Condition review does not validate scientific results.</p></div>
+        <Button type="button" variant={conditionLock.userConfirmed ? 'outline' : 'primary'} size="sm" onClick={handleLockConditions}>
+          {conditionLock.userConfirmed ? 'Review confirmed' : 'Confirm review'}
+        </Button>
       </div>
-
-      <div className="rounded-lg border border-primary/20 bg-primary/5 p-3">
-        <div className="text-[10px] font-bold uppercase tracking-wider text-primary">{technique} condition preset</div>
-        <div className="mt-2 grid grid-cols-1 gap-2 text-xs text-text-muted md:grid-cols-3">
+      <p className="text-xs text-amber-800">{selectedPreset.boundary}</p>
+      <details className="rounded-md border border-border p-3 text-xs">
+        <summary className="cursor-pointer">{technique} guidance</summary>
+        <div className="mt-2 grid gap-2 md:grid-cols-3">
           <SummaryRow label="Measurement" value={selectedPreset.measurement.join(', ')} />
           <SummaryRow label="Processing" value={selectedPreset.processing.join(', ')} />
           <SummaryRow label="Validation" value={selectedPreset.validation.join(', ')} />
         </div>
-        <p className="mt-2 text-xs text-text-muted">{selectedPreset.boundary}</p>
-      </div>
+      </details>
 
       <div className="grid gap-4 md:grid-cols-2">
-        <ConditionGroup title="Measurement (required for this run)">
+        <ConditionGroup title="Measurement">
           <ConditionInput label="Instrument" value={conditionLock.measurementConditions?.instrument} onChange={(value) => updateConditionGroup('measurementConditions', 'instrument', value)} />
           <ConditionInput label="Radiation / source" value={conditionLock.measurementConditions?.radiationOrSource} onChange={(value) => updateConditionGroup('measurementConditions', 'radiationOrSource', value)} />
           <ConditionInput label={technique === 'FTIR' ? 'Wavenumber range' : technique === 'Raman' ? 'Raman shift range' : technique === 'XPS' ? 'Core levels / scan range' : 'Scan range'} value={conditionLock.measurementConditions?.scanRange} onChange={(value) => updateConditionGroup('measurementConditions', 'scanRange', value)} />
@@ -1246,7 +1222,7 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
           <ConditionInput label={technique === 'FTIR' ? 'ATR / transmission mode' : 'Acquisition mode'} value={conditionLock.measurementConditions?.acquisitionMode} onChange={(value) => updateConditionGroup('measurementConditions', 'acquisitionMode', value)} />
         </ConditionGroup>
 
-        <ConditionGroup title="Processing (required for this run)">
+        <ConditionGroup title="Processing">
           <ConditionInput label="Baseline correction" value={conditionLock.processingConditions?.baselineCorrection} onChange={(value) => updateConditionGroup('processingConditions', 'baselineCorrection', value)} />
           <ConditionInput label="Smoothing" value={conditionLock.processingConditions?.smoothing} onChange={(value) => updateConditionGroup('processingConditions', 'smoothing', value)} />
           <ConditionInput label="Normalization" value={conditionLock.processingConditions?.normalization} onChange={(value) => updateConditionGroup('processingConditions', 'normalization', value)} />
@@ -1261,7 +1237,7 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
           <ConditionCheckbox label="Refinement required" checked={Boolean(conditionLock.validationConditions?.refinementRequired)} onChange={(checked) => updateValidationCondition('refinementRequired', checked)} />
           <ConditionCheckbox label="Publication-level claim allowed after validation" checked={Boolean(conditionLock.validationConditions?.publicationClaimAllowed)} onChange={(checked) => updateValidationCondition('publicationClaimAllowed', checked)} />
           <div className="pt-1">
-            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-text-muted">Cross-technique validation required</div>
+            <div className="mb-1 text-[10px] font-semibold text-text-muted">Cross-technique validation</div>
             <div className="flex flex-wrap gap-2">
               {conditionTechniques.map((item) => (
                 <label key={item} className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-[11px] font-semibold text-text-muted">
@@ -1279,7 +1255,7 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
         </ConditionGroup>
 
         <details className="rounded-md border border-border bg-background/70 p-3">
-          <summary className="cursor-pointer text-[10px] font-bold uppercase tracking-wide text-text-main">Optional sample preparation details</summary>
+          <summary className="cursor-pointer text-[10px] font-semibold text-text-main">Optional sample preparation details</summary>
           <div className="mt-3 grid gap-2">
             <ConditionInput label="Synthesis method" value={conditionLock.synthesisConditions?.method} onChange={(value) => updateConditionGroup('synthesisConditions', 'method', value)} />
             <ConditionInput label="Precursor ratio" value={conditionLock.synthesisConditions?.precursorRatio} onChange={(value) => updateConditionGroup('synthesisConditions', 'precursorRatio', value)} />
@@ -1296,7 +1272,7 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
       </div>
 
       <div className="rounded-md border border-amber-500/20 bg-amber-500/5 p-3 text-xs text-text-muted">
-        <div className="font-semibold text-amber-700">Condition-aware claim boundary</div>
+        <div className="font-semibold text-amber-700">Validation limits</div>
         <ul className="mt-2 space-y-1">
           {getConditionBoundaryNotes(conditionLock, activeTechniqueScope).slice(0, 4).map((note) => (
             <li key={note}>- {note}</li>
@@ -1306,73 +1282,54 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
     </section>
   );
 
-  const renderReviewStep = () => {
-    // Determine scientific context display
-    const scientificContext = projectSource === 'new'
-      ? newProject.projectObjective || 'Project objective pending'
-      : selectedProject.summary || (context?.server ? 'No scientific context recorded' : 'Demo context');
-
-    return (
-      <div className="space-y-4">
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <SummaryRow label="Project" value={effectiveProjectName} />
-          <SummaryRow label="Project type" value={projectSource === 'new' ? context?.server ? 'Unsaved Project draft — save to server first' : 'New local project draft' : context?.server ? 'Authorized server project' : 'Existing Demo project'} />
-          <SummaryRow label="Mode" value={MODE_OPTIONS[templateMode].label} />
-          <SummaryRow label="Technique" value={technique} />
-          <SummaryRow label="Dataset source" value={`${datasetSource} / ${datasetRole}`} />
-          <SummaryRow label="Condition state" value={conditionLock.userConfirmed ? 'Review confirmed in draft; save pending' : 'Draft · review not confirmed'} />
-          <SummaryRow label="Scientific context" value={scientificContext} />
-          <SummaryRow label="Intended later output" value={MODE_OPTIONS[templateMode].expectedOutput} />
-        </div>
-
-        {conditionLock.userConfirmed && (
-          <div className="rounded-lg border border-border bg-surface p-3">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-text-muted">Claim boundary</div>
-            <div className="mt-2 space-y-1 text-xs text-text-muted">
-              <div><span className="font-semibold">Claim boundary:</span> validation-limited</div>
-              <div><span className="font-semibold">Blocked claims:</span> publication-level phase claim unless validation requirements are satisfied</div>
-            </div>
-            <ul className="mt-2 space-y-1 text-xs text-text-muted">
-              {getConditionBoundaryNotes(conditionLock, activeTechniqueScope).slice(0, 3).map((note) => (
-                <li key={note}>- {note}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        {missingItems.length > 0 || sourceBoundary ? (
-          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3">
-            <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-amber-600/30 bg-amber-600/10 px-3 py-1 text-xs font-bold uppercase tracking-wide text-amber-800">
-              Create blocked
-            </div>
-            <ul className="space-y-1 text-xs text-amber-800">
-              {missingItems.map((item) => <li key={item}>- {item}</li>)}
-              {sourceBoundary && <li>{sourceBoundary}</li>}
-            </ul>
-          </div>
-        ) : (
-          <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3">
-            <div className="mb-2 text-sm font-bold text-emerald-700">Ready to save Experiment context</div>
-            <p className="text-xs text-emerald-600">
-              Metadata and conditions can be saved. Dataset attachment, processing and scientific validation are separate actions.
-            </p>
-          </div>
-        )}
+  const renderReviewStep = () => (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <SummaryRow label="Project" value={effectiveProjectName} />
+        <SummaryRow label="Mode" value={MODE_OPTIONS[templateMode].label.replace(' Mode', '')} />
+        <SummaryRow label="Sample" value={effectiveSampleName} />
+        <SummaryRow label="Technique" value={technique} />
+        <SummaryRow label="Dataset" value={datasetSource === 'later' ? editing && initialExperiment?.fileName || 'Not attached'
+          : datasetSource === 'existing' ? datasetCatalog.find(item => item.id === selectedDatasetId)?.displayFilename || getDataset(selectedDatasetId)?.fileName || 'Selected dataset'
+            : parsedUpload?.fileName || form.fileName} />
+        <SummaryRow label="Conditions" value={conditionLock.userConfirmed ? 'Reviewed, not saved' : 'Not reviewed'} />
       </div>
-    );
-  };
+      <p className="text-xs text-amber-800">Scientific validation has not run.</p>
+      {conditionLock.userConfirmed && <div className="rounded-md border border-amber-500/30 p-3 text-xs text-amber-800">
+        <p className="font-semibold">Validation needed before publication claims</p>
+        <ul className="mt-2 space-y-1">{getConditionBoundaryNotes(conditionLock, activeTechniqueScope).slice(0, 3).map(note => <li key={note}>{note}</li>)}</ul>
+      </div>}
+      <details className="rounded-md border border-border p-3 text-xs text-text-muted">
+        <summary className="cursor-pointer">Experiment details</summary>
+        <div className="mt-3 grid gap-3 md:grid-cols-2">
+          <SummaryRow label="Project type" value={projectSource === 'new' ? 'New project' : context?.server ? 'Saved project' : 'Demo project'} />
+          <SummaryRow label="Dataset role" value={datasetRole} />
+          <SummaryRow label="Objective" value={projectSource === 'new' ? newProject.projectObjective || 'Not recorded' : selectedProject.summary || 'Not recorded'} />
+          <SummaryRow label="Intended output" value={MODE_OPTIONS[templateMode].expectedOutput} />
+        </div>
+      </details>
+      {(missingItems.length > 0 || sourceBoundary) && <div role="alert" className="rounded-md border border-amber-500/30 p-3 text-xs text-amber-800">
+        <p className="font-semibold">Complete before saving</p>
+        <ul className="mt-2 space-y-1">{missingItems.map(item => <li key={item}>{item}</li>)}{sourceBoundary && <li>{context?.server && projectSource === 'new' ? 'Create or select a project first.' : 'Choose a supported dataset.'}</li>}</ul>
+      </div>}
+    </div>
+  );
 
   return (
     <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/50 px-4 backdrop-blur-sm">
-      <form onSubmit={handleSubmit} className="flex max-h-[88vh] w-full max-w-5xl flex-col rounded-xl border border-border bg-background shadow-2xl">
+      <form onSubmit={(event) => event.preventDefault()} role="dialog" aria-modal="true" aria-label={editing ? 'Edit experiment' : 'New experiment'} className="flex max-h-[88vh] w-full max-w-5xl flex-col rounded-xl border border-border bg-background shadow-2xl">
         <div className="flex items-start justify-between border-b border-border p-5">
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-primary">DIFARYX experiment setup</p>
-            <h2 className="mt-1 text-lg font-bold text-text-main">{editing ? 'Edit Experiment' : 'New Experiment'}</h2>
-            <p className="mt-1 text-xs text-text-muted">Project - Mode - Data - Conditions - Review & Save</p>
+            <h2 className="text-lg font-semibold text-text-main">{editing ? 'Edit experiment' : 'New experiment'}</h2>
+            {activeStep !== 'review' && <dl aria-label="Experiment context" className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-xs">
+              <div><dt className="text-text-muted">Project</dt><dd className="break-words">{effectiveProjectName}</dd></div>
+              <div><dt className="text-text-muted">Mode</dt><dd>{MODE_OPTIONS[templateMode].label.replace(' Mode', '')}</dd></div>
+            </dl>}
+
           </div>
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
             className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-border text-text-muted hover:bg-surface-hover hover:text-text-main"
             aria-label="Close new experiment form"
@@ -1381,6 +1338,7 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
           </button>
         </div>
 
+        <fieldset disabled={saving || localCreatePending || Boolean(acknowledged.current)} className="contents">
         <div className="border-b border-border px-5 py-3">
           <div className="grid grid-cols-5 gap-2">
             {STEPS.map((step, index) => {
@@ -1410,13 +1368,23 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-5">
-          {sourceBoundary && <p role="status" className="mb-3 text-xs text-amber-800">{sourceBoundary}</p>}
-          {context?.server ? <p className="mb-3 text-xs text-text-muted">{experimentSaveNotice(storedExperiment,Boolean(pendingSource.current),Boolean(acknowledged.current))}</p> : storageState.status === 'unavailable'
-            ? <p role="alert" className="mb-3 text-xs text-red-700">Saved local conditions are unavailable: {storageState.error}. Existing records have not been replaced.</p>
-            : <p className="mb-3 text-xs text-text-muted">{storageState.experiments.some(experiment => experiment.conditionLock)
-              ? editing ? 'Existing Demo Experiment restored from this browser. Changes are saved only on acknowledgement.' : 'Persisted local condition records exist for this project. This new draft does not overwrite them.'
-              : 'No saved local condition record is available for this project. This draft is not persisted.'}</p>}
-          {saveError && <p role="alert" className="mb-3 text-xs text-red-700">{saveError}</p>}
+          {sourceBoundary && activeStep !== 'review' && <p role="alert" className="mb-3 text-xs text-amber-800">{context?.server && projectSource === 'new' ? 'Create or select a project first.' : 'Choose a supported dataset to continue.'}</p>}
+          {storageState.status === 'unavailable' && <p role="alert" className="mb-3 text-xs text-red-700">Saved experiments couldn't be loaded. Close this form and try again.</p>}
+          {saveError && <p role="alert" className="mb-3 text-sm text-red-700">{acknowledged.current ? "Saved, but the view couldn't update. Retry to continue." : "We couldn't confirm the save. Retry to check the existing experiment."}</p>}
+          {!saveError && context?.server && pendingSource.current && !acknowledged.current && <p role="status" className="mb-3 text-sm text-amber-800">A previous save is unconfirmed. Retry to check it before starting another.</p>}
+          {localCreatePending && !acknowledged.current && <p className="mb-3 text-xs text-text-muted">Before closing, check saved experiments. This save may already exist.</p>}
+          <details className="mb-3 text-xs text-text-muted">
+            <summary className="cursor-pointer">Save details</summary>
+            <div className="mt-2 space-y-2 break-words">
+              {saveError && <p>{saveError}</p>}
+              {sourceBoundary && <p>{sourceBoundary}</p>}
+              {context?.server ? <p>{experimentSaveNotice(storedExperiment, Boolean(pendingSource.current), Boolean(acknowledged.current))}</p>
+                : <p>Demo experiments are saved in this browser.</p>}
+              {storageState.status === 'unavailable' && <p>{storageState.error}</p>}
+              {(storedExperiment?.experimentId || initialExperiment?.id) && <p>Experiment ID: {storedExperiment?.experimentId || initialExperiment?.id}</p>}
+              {selectedDatasetId && <p>Dataset ID: {selectedDatasetId}</p>}
+            </div>
+          </details>
           {activeStep === 'project' && renderProjectStep()}
           {activeStep === 'mode' && renderModeStep()}
           {activeStep === 'data' && renderDataStep()}
@@ -1424,33 +1392,18 @@ function ExperimentModalContent({ open, defaultProjectId = DEFAULT_PROJECT_ID, o
           {activeStep === 'review' && renderReviewStep()}
         </div>
 
+        </fieldset>
         <div className="flex items-center justify-between gap-3 border-t border-border p-5">
-          <div className="max-w-md text-xs text-text-muted">
-            {saving ? 'Saving Experiment; waiting for persistence acknowledgement…' : sourceBoundary ? sourceBoundary : readyToCreate ? (
-              'Ready to save Experiment context. Processing is a separate action.'
-            ) : activeStep === 'project' ? (
-              context?.server ? 'Define conditions for an authorized server project.' : 'Define project context or select an existing demo project.'
-            ) : activeStep === 'mode' ? (
-              'Choose how DIFARYX should structure interpretation and output.'
-            ) : activeStep === 'data' ? (
-              'Select bundled data, upload a file, or attach support later.'
-            ) : activeStep === 'conditions' ? (
-              'Lock conditions before creating the experiment run.'
-            ) : activeStep === 'review' ? (
-              'Review project, mode, data, condition lock, and claim boundary before creating the run.'
-            ) : (
-              missingItems[0] ?? 'Complete each setup step before creating the run.'
-            )}
-          </div>
+          <p role="status" className="text-xs text-text-muted">{saving ? 'Saving…' : acknowledged.current ? 'Saved' : localCreatePending || saveError || pendingSource.current ? 'Save unconfirmed' : 'Unsaved changes'}</p>
           <div className="flex items-center gap-2">
-            <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
-            <Button type="button" variant="outline" onClick={goToPreviousStep} disabled={stepIndex === 0}>Back</Button>
+            <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+            <Button type="button" variant="outline" onClick={goToPreviousStep} disabled={stepIndex === 0 || saving || localCreatePending || Boolean(acknowledged.current)}>Back</Button>
             {activeStep === 'review' ? (
-              <Button type="submit" className="gap-2" disabled={(!readyToCreate && !acknowledged.current) || saving}>
-                <FilePlus2 size={16} /> {acknowledged.current ? 'Retry completion' : editing ? 'Save Experiment revision' : 'Create Experiment'}
+              <Button key="save" type="button" onClick={handleSave} className="gap-2" disabled={Boolean(sourceBoundary) || (!readyToCreate && !acknowledged.current) || saving}>
+                <FilePlus2 size={16} /> {acknowledged.current || localCreatePending ? 'Retry' : editing ? 'Save changes' : 'Create experiment'}
               </Button>
             ) : (
-              <Button type="button" className="gap-2" onClick={goToNextStep}>
+              <Button key="next" type="button" className="gap-2" onClick={goToNextStep} disabled={saving}>
                 Next <ChevronRight size={14} />
               </Button>
             )}

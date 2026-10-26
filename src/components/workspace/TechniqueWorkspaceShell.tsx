@@ -5017,7 +5017,7 @@ function EvidencePanel({
           Preloaded sample context from the demo project. This description is not output from the current processing run.
         </p>}
         <p className="mt-1 text-[11px] leading-relaxed text-text-muted">
-          {formatChemicalFormula(serverProjectTitle ? `Selected project: ${serverProjectTitle}. Processing does not establish scientific validation.` : isUploadedContext
+          {serverProjectTitle ? `Selected project: ${serverProjectTitle}. Processing does not establish scientific validation.` : formatChemicalFormula(isUploadedContext
             ? 'Uploaded source context is separate from saved scientific results. Project attachment remains separate.'
             : focusedEvidence?.role || config.purpose)}
         </p>
@@ -5042,7 +5042,7 @@ function EvidencePanel({
         <div className="space-y-1 text-[11px] text-text-muted">
           <Metric label="Source availability" value={serverProjectTitle && datasetStatus === 'Standalone' ? 'No dataset selected' : datasetStatus} />
           <Metric label="Scientific validation" value={evidencePresentation.validationLabel} />
-          {(isUploadedContext || serverProjectTitle) && <Metric label="Project" value={serverProjectTitle ?? 'Not attached'} />}
+          {(isUploadedContext || serverProjectTitle) && <Metric label="Project" value={serverProjectTitle ?? 'Not attached'} literal />}
           <Metric label={evidencePresentation.origin === 'preloaded' ? 'Preloaded markers' : 'Displayed markers'} value={graphData?.peaks?.length ? `${graphData.peaks.length} markers` : 'None supplied'} />
           {isUploadedContext && quickSession?.technique === 'xrd' && !quickSession.qualityChecks.length && (
             <Metric label="Quality metrics" value="Not evaluated" />
@@ -6642,9 +6642,9 @@ function TracePanel({
   return (
     <div className="space-y-2">
       <Panel title="Source dataset" icon={<Database size={13} />}>
-        <Metric label="Dataset" value={datasetLabel} />
-        <Metric label="Registry ID" value={traceId} />
-        <Metric label="Project" value={project?.title || 'No project linked'} />
+        <Metric label="Dataset" value={datasetLabel} literal />
+        <Metric label="Registry ID" value={traceId} literal />
+        <Metric label="Project" value={project?.title || 'No project linked'} literal />
       </Panel>
       <Panel title="Processing pipeline trace" icon={<GitBranch size={13} />}>
         <div className="space-y-1.5">
@@ -6695,12 +6695,12 @@ function Panel({ title, icon, children }: { title: string; icon: React.ReactNode
   );
 }
 
-function Metric({ label, value }: { label: string; value: React.ReactNode }) {
+function Metric({ label, value, literal = false }: { label: string; value: React.ReactNode; literal?: boolean }) {
   return (
     <div className="flex items-start justify-between gap-2 text-[10px]">
       <span className="shrink-0 font-bold uppercase tracking-wide text-text-muted">{label}</span>
       <span className={`${typeof value === 'string' && value.length > 32 ? 'text-left' : 'text-right'} font-semibold text-text-main`}>
-        {typeof value === 'string' ? formatChemicalFormula(value) : value}
+        {typeof value === 'string' && !literal ? formatChemicalFormula(value) : value}
       </span>
     </div>
   );

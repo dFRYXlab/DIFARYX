@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../ui/Button';
 import { DEFAULT_PROJECT_ID } from '../../data/demoProjects';
-import { isKnownProjectId } from '../../data/demoProjectRegistry';
+import { isKnownProjectId, normalizeRegistryProjectId } from '../../data/demoProjectRegistry';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   clearWorkspaceMode,
@@ -44,12 +44,12 @@ export function isMeasurementTechniqueRoute(pathname: string): boolean {
 
 export function resolveNavigationProjectId(requestedProjectId: string | null): string | null {
   if (!requestedProjectId) return DEFAULT_PROJECT_ID;
-  return isKnownProjectId(requestedProjectId) ? requestedProjectId : null;
+  return isKnownProjectId(requestedProjectId) ? normalizeRegistryProjectId(requestedProjectId) : null;
 }
 
 const TECHNIQUE_SIDEBAR_COMPACT_BREAKPOINT = 1380;
 
-export function DashboardLayout({ children }: { children: React.ReactNode }) {
+export function DashboardLayout({ children, search, hideSearch = false }: { children: React.ReactNode; search?: { value: string; onChange: (value: string) => void; label: string; placeholder: string }; hideSearch?: boolean }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { isAuthenticated, status: authStatus, user, signOut, error: authError } = useAuth();
@@ -149,7 +149,8 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
   const demoModeOnlySuffix = effectiveWorkspaceMode === 'demo_explicit' ? '?mode=demo' : '';
   const projectContext = useProjectContext();
   const selectedProjectQuery = projectContext?.server && projectContext.selectedProjectId ? `?project=${encodeURIComponent(projectContext.selectedProjectId)}` : '';
-  const requestedProjectId = new URLSearchParams(location.search).get('project');
+  const projectRouteId = !useUserWorkspaceNav ? location.pathname.match(/^\/project\/([^/]+)/)?.[1] : undefined;
+  const requestedProjectId = new URLSearchParams(location.search).get('project') ?? (projectRouteId ? decodeURIComponent(projectRouteId) : null);
   const activeProjectId = resolveNavigationProjectId(requestedProjectId);
   const demoProjectQuery = activeProjectId
     ? `?project=${encodeURIComponent(activeProjectId)}${demoModeSuffix}`
@@ -163,8 +164,8 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
       path: `/workspace?${uploadedEvidenceSearch}`,
       match: ['/workspace', '/analysis'],
     },
-    { label: 'Agent Workspace', icon: Bot, path: `/demo/agent?${uploadedEvidenceSearch}`, match: ['/demo/agent', '/agent'] },
-    { label: 'Notebook Lab', icon: BookOpen, path: `/notebook?${uploadedEvidenceSearch}&template=research`, match: ['/notebook'] },
+    { label: 'Agent workspace', icon: Bot, path: `/demo/agent?${uploadedEvidenceSearch}`, match: ['/demo/agent', '/agent'] },
+    { label: 'Notebook lab', icon: BookOpen, path: `/notebook?${uploadedEvidenceSearch}&template=research`, match: ['/notebook'] },
     { label: 'Reports', icon: FileText, path: `/report?${uploadedEvidenceSearch}&template=xrd-summary`, match: ['/reports', '/report'] },
     { label: 'History', icon: History, path: `/history?${uploadedEvidenceSearch}`, match: ['/history'] },
     { label: 'Settings', icon: Settings, path: '/settings', match: ['/settings'] },
@@ -176,8 +177,8 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
       path: useUserWorkspaceNav ? `/workspace${selectedProjectQuery}` : `/workspace${demoProjectQuery}`,
       match: ['/workspace', '/analysis'],
     },
-    { label: 'Agent Workspace', icon: Bot, path: useUserWorkspaceNav ? '/agent' : `/demo/agent${demoProjectQuery}`, match: ['/demo/agent', '/agent'] },
-    { label: 'Notebook Lab', icon: BookOpen, path: useUserWorkspaceNav ? '/notebook' : `/notebook${demoProjectQuery}`, match: ['/notebook'] },
+    { label: 'Agent workspace', icon: Bot, path: useUserWorkspaceNav ? '/agent' : `/demo/agent${demoProjectQuery}`, match: ['/demo/agent', '/agent'] },
+    { label: 'Notebook lab', icon: BookOpen, path: useUserWorkspaceNav ? '/notebook' : `/notebook${demoProjectQuery}`, match: ['/notebook'] },
     { label: 'Reports', icon: FileText, path: useUserWorkspaceNav ? '/reports' : `/reports${demoProjectQuery}`, match: ['/reports'] },
     { label: 'History', icon: History, path: useUserWorkspaceNav ? '/history' : `/history${demoModeOnlySuffix}`, match: ['/history'] },
     { label: 'Settings', icon: Settings, path: '/settings', match: ['/settings'] },
@@ -197,13 +198,14 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
     <div className="space-y-1">
       {items.map((item, i) => {
         const active = isActiveItem(item);
+        if (!useUserWorkspaceNav && requestedProjectId && !activeProjectId && ['/workspace', '/demo/agent', '/notebook', '/reports'].some(prefix => item.path.startsWith(prefix))) return <button key={`${item.label}-${i}`} type="button" disabled aria-label={`${item.label} unavailable for this project`} className="flex h-[38px] w-full items-center gap-2.5 rounded px-2.5 text-left text-[13px] text-text-muted opacity-50"><item.icon size={18}/><span className={isSidebarCollapsed ? 'sr-only' : ''}>{item.label}</span></button>;
         return (
           <Link
             key={`${item.label}-${i}`}
             to={item.path}
-            title={isSidebarCollapsed ? item.label : undefined}
+            aria-label={item.label}
             className={cn(
-              "flex h-[38px] items-center rounded-[5px] text-[13px] font-semibold transition-colors",
+              "group flex h-[38px] items-center rounded-[5px] text-[13px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary",
               isSidebarCollapsed ? "justify-center px-0" : "justify-start gap-2.5 px-2.5",
               active
                 ? "bg-[#2f66e9] text-white"
@@ -212,6 +214,10 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
           >
             <item.icon size={isSidebarCollapsed ? 20 : 18} />
             <span className={cn(isSidebarCollapsed ? "sr-only" : "inline")}>{item.label}</span>
+            <div aria-hidden="true" className={cn(
+              "pointer-events-none fixed left-14 z-50 hidden max-w-[220px] rounded-md bg-[#1f2330] px-2.5 py-2 text-xs font-medium text-white shadow-md",
+              isSidebarCollapsed ? "group-hover:block group-focus-visible:block" : "max-[1100px]:group-hover:block max-[1100px]:group-focus-visible:block"
+            )}>{item.label}</div>
           </Link>
         );
       })}
@@ -290,23 +296,26 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
         {/* Topbar */}
         <header className="z-40 flex h-12 shrink-0 items-center justify-between border-b border-[#dbe3ef] bg-white px-3 md:px-4">
           <div className="hidden min-w-0 flex-[0_1_420px] sm:block">
-            <div className="relative">
+            {!hideSearch && (search || !projectRouteId) && <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[#667085]" size={15} />
               <input
                 type="text" 
-                placeholder="Search projects, patterns, or tags..." 
+                placeholder={search?.placeholder ?? 'Search projects, patterns, or tags...'}
+                aria-label={search?.label ?? 'Search'}
+                value={search?.value}
+                onChange={search ? event => search.onChange(event.target.value) : undefined}
                 className="h-8 w-full rounded-[5px] border border-[#d6e0ed] bg-[#f2f6fb] pl-8 pr-3 text-[12px] font-medium text-[#101828] outline-none transition-colors placeholder:text-[#98a2b3] focus:border-primary focus:ring-2 focus:ring-primary/10"
               />
-            </div>
+            </div>}
           </div>
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50/90 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
               <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
-              Public Beta
+              Public beta
             </span>
             {effectiveWorkspaceMode === 'user' && authStatus === 'authenticated' && import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server' && (
               <span className="hidden sm:inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-800">
-                Authenticated Workspace
+                Authenticated workspace
               </span>
             )}
           </div>

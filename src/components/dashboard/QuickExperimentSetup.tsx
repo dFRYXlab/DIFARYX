@@ -16,29 +16,33 @@ interface QuickExperimentSetupProps {
 
 const EXPERIMENT_TYPES = {
   research: {
-    label: 'Research Experiment',
+    label: 'Research experiment',
     icon: FileText,
-    description: 'For characterization studies, synthesis trials, and scientific investigation.',
+    description: 'Investigate a scientific question.',
   },
   rd: {
-    label: 'R&D Trial',
+    label: 'R&D trial',
     icon: Zap,
-    description: 'For formulation tests, process optimization, and development iterations.',
+    description: 'Compare formulations or improve a process.',
   },
   analytical: {
-    label: 'Analytical Run',
+    label: 'Analytical run',
     icon: FileText,
-    description: 'For QA/QC analysis, method validation, and routine testing.',
+    description: 'Run routine tests or QA/QC checks.',
   },
 };
 
-export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperimentSetupProps) {
+export function QuickExperimentSetup(props: QuickExperimentSetupProps) {
+  if (!props.open) return null;
+  return <QuickExperimentSetupContent {...props} />;
+}
+
+function QuickExperimentSetupContent({ onClose, onContinue }: QuickExperimentSetupProps) {
   const [selectedType, setSelectedType] = useState<ExperimentType>('research');
   const [selectedAttachment, setSelectedAttachment] = useState<ExperimentAttachment>('standalone');
 
-  if (!open) return null;
-
   const handleContinue = () => {
+    if (selectedAttachment === 'standalone') return;
     onContinue({
       type: selectedType,
       attachment: selectedAttachment,
@@ -51,19 +55,20 @@ export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperim
     onClose();
   };
 
-  const typeLabel = EXPERIMENT_TYPES[selectedType].label;
-  const continueButtonLabel = `Continue to ${typeLabel} Setup`;
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={handleClose}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Quick experiment"
         className="relative w-full max-w-lg rounded-lg border border-border bg-surface shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <h2 className="text-base font-semibold text-text-main">Quick Experiment</h2>
+          <h2 className="text-base font-semibold text-text-main">Quick experiment</h2>
           <button
             type="button"
+            aria-label="Close quick experiment"
             onClick={handleClose}
             className="rounded-md p-1 text-text-muted hover:bg-surface-hover hover:text-text-main transition-colors"
           >
@@ -75,7 +80,7 @@ export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperim
           {/* Experiment Type */}
           <div>
             <label className="block text-sm font-semibold text-text-main mb-2">
-              Experiment Type
+              Experiment type
             </label>
             <div className="grid grid-cols-1 gap-2">
               {(Object.entries(EXPERIMENT_TYPES) as [ExperimentType, typeof EXPERIMENT_TYPES.research][]).map(([type, config]) => {
@@ -86,6 +91,7 @@ export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperim
                   <button
                     key={type}
                     type="button"
+                    aria-pressed={isSelected}
                     onClick={() => setSelectedType(type)}
                     className={`w-full text-left rounded-md border p-3 transition-colors ${
                       isSelected
@@ -119,32 +125,25 @@ export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperim
           {/* Attachment Option */}
           <div>
             <label className="block text-sm font-semibold text-text-main mb-2">
-              Project Association
+              Project
             </label>
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setSelectedAttachment('standalone')}
-                className={`rounded-md border p-3 transition-colors ${
-                  selectedAttachment === 'standalone'
-                    ? 'border-primary bg-primary/10'
-                    : 'border-border bg-background hover:border-primary/50 hover:bg-surface-hover'
-                }`}
+                disabled
+                aria-describedby="standalone-experiment-boundary"
+                className="rounded-md border border-border bg-background p-3 text-text-muted opacity-60"
               >
                 <div className="flex flex-col items-center text-center gap-2">
-                  <div className={`rounded-md p-2 transition-colors ${
-                    selectedAttachment === 'standalone' ? 'bg-primary/20 text-primary' : 'bg-surface text-text-muted'
-                  }`}>
+                  <div className="rounded-md bg-surface p-2 text-text-muted">
                     <Zap size={18} />
                   </div>
                   <div>
-                    <h3 className={`text-sm font-semibold transition-colors ${
-                      selectedAttachment === 'standalone' ? 'text-primary' : 'text-text-main'
-                    }`}>
+                    <h3 className="text-sm font-semibold text-text-muted">
                       Standalone
                     </h3>
                     <p className="mt-0.5 text-xs text-text-muted">
-                      Independent entry
+                      Unavailable
                     </p>
                   </div>
                 </div>
@@ -152,6 +151,7 @@ export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperim
 
               <button
                 type="button"
+                aria-pressed={selectedAttachment === 'attach'}
                 onClick={() => setSelectedAttachment('attach')}
                 className={`rounded-md border p-3 transition-colors ${
                   selectedAttachment === 'attach'
@@ -169,11 +169,8 @@ export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperim
                     <h3 className={`text-sm font-semibold transition-colors ${
                       selectedAttachment === 'attach' ? 'text-primary' : 'text-text-main'
                     }`}>
-                      Attach to Project
+                      Attach to project
                     </h3>
-                    <p className="mt-0.5 text-xs text-text-muted">
-                      Link to notebook
-                    </p>
                   </div>
                 </div>
               </button>
@@ -182,19 +179,19 @@ export function QuickExperimentSetup({ open, onClose, onContinue }: QuickExperim
 
           {/* Helper Text */}
           <div className="rounded-md border border-border bg-background p-3">
-            <p className="text-xs text-text-muted leading-relaxed">
-              This entry can remain standalone or be attached to a notebook project later.
+            <p id="standalone-experiment-boundary" className="text-xs text-text-muted leading-relaxed">
+              Experiments need a project. Standalone is unavailable.
             </p>
           </div>
         </div>
 
         {/* Footer */}
         <div className="border-t border-border px-4 py-3 flex justify-end gap-2">
-          <Button variant="secondary" onClick={handleClose}>
+          <Button variant="outline" onClick={handleClose}>
             Cancel
           </Button>
-          <Button variant="primary" onClick={handleContinue}>
-            {continueButtonLabel}
+          <Button variant="primary" onClick={handleContinue} disabled={selectedAttachment === 'standalone'}>
+            Continue
           </Button>
         </div>
       </div>

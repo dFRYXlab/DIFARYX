@@ -44,7 +44,7 @@ describe('local conditions use existing storage with truthful acknowledgement',(
   });
   it('does not acknowledge a silently dropped storage write',()=>{
     vi.spyOn(localStorage,'setItem').mockImplementation(()=>{});
-    expect(()=>saveLocalConditionExperiment(record())).toThrow('not saved');
+    expect(()=>saveLocalConditionExperiment(record())).toThrow('acknowledgement is unavailable');
   });
   it('does not reuse an older confirmation when the latest record is an edited draft',()=>{
     saveLocalConditionExperiment(record());
@@ -60,5 +60,52 @@ describe('local conditions use existing storage with truthful acknowledgement',(
     vi.stubEnv('VITE_WORKSPACE_DATA_MODE','demo');expect(getExperimentConditionLock('project-a',a.id)).toBeNull();
     vi.stubEnv('VITE_WORKSPACE_DATA_MODE','server');setRecordScope({userId:'a',organizationId:'org-a'});
     expect(getExperimentConditionLock('project-a',a.id)).toEqual(a.conditionLock);
+  });
+});
+
+describe('F01 original local Create reconciliation', () => {
+  it('recovers a committed Create after readback failure without a second write or duplicate identity', () => {
+    const input = { ...record(), id: 'original-create' };
+    const key = scopedRecordKey(LOCAL_EXPERIMENTS_KEY);
+    const read = localStorage.getItem.bind(localStorage);
+    const write = localStorage.setItem.bind(localStorage);
+    let failReadback = false;
+    const writes = vi.spyOn(localStorage, 'setItem').mockImplementation((name, value) => {
+      write(name, value);
+      if (name === key) failReadback = true;
+    });
+    vi.spyOn(localStorage, 'getItem').mockImplementation(name => {
+      if (name === key && failReadback) { failReadback = false; throw new Error('Readback interrupted'); }
+      return read(name);
+    });
+    expect(() => saveLocalConditionExperiment(input, { reconcileCreate: true })).toThrow('may already be saved');
+    expect(JSON.parse(read(key)!)).toEqual([input]);
+    expect(saveLocalConditionExperiment(input, { reconcileCreate: true })).toEqual(input);
+    expect(saveLocalConditionExperiment(input, { reconcileCreate: true })).toEqual(input);
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(readLocalConditionRecords().experiments).toEqual([input]);
+  });
+  it('retries a pre-write failure using the same original identity', () => {
+    const input = { ...record(), id: 'same-attempt' };
+    const write = localStorage.setItem.bind(localStorage);
+    vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw new Error('Full'); }).mockImplementation(write);
+    expect(() => saveLocalConditionExperiment(input, { reconcileCreate: true })).toThrow('Full');
+    expect(readLocalConditionRecords().experiments).toEqual([]);
+    expect(saveLocalConditionExperiment(input, { reconcileCreate: true }).id).toBe(input.id);
+    expect(readLocalConditionRecords().experiments).toEqual([input]);
+  });
+  it.each([{ projectId: 'foreign-project' }, { title: 'Changed after uncertain save' }])('never overwrites an existing Create with mismatched content: %o', change => {
+    const input = { ...record(), id: 'existing-create' };
+    saveLocalConditionExperiment(input, { reconcileCreate: true });
+    const writes = vi.spyOn(localStorage, 'setItem');
+    expect(() => saveLocalConditionExperiment({ ...input, ...change }, { reconcileCreate: true })).toThrow('different persisted content');
+    expect(writes).not.toHaveBeenCalled();
+    expect(readLocalConditionRecords().experiments).toEqual([input]);
+  });
+  it('requires an original identity and fails closed if the reconciliation catalog cannot be read', () => {
+    expect(() => saveLocalConditionExperiment(record(), { reconcileCreate: true })).toThrow('original Experiment identity');
+    localStorage.setItem(scopedRecordKey(LOCAL_EXPERIMENTS_KEY), 'corrupt');
+    expect(() => saveLocalConditionExperiment({ ...record(), id: 'original' }, { reconcileCreate: true })).toThrow();
+    expect(localStorage.getItem(scopedRecordKey(LOCAL_EXPERIMENTS_KEY))).toBe('corrupt');
   });
 });
