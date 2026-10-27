@@ -135,7 +135,7 @@ import { XpsElementAnalysisPanel, XPS_REGIONAL_FITTING_UNAVAILABLE } from './xps
 import { listReferenceElements, getElementRegionWindow } from '../../data/xpsReferenceData';
 import type { XpsElementEvidence } from '../../agent/mcp/types';
 import type { XrdDetectedPeak } from '../../agents/xrdAgent/types';
-import { runXrdPhaseIdentificationAgent, type XrdProcessingParams } from '../../agents/xrdAgent/runner';
+import { getXrdProcessingEligibilityError, runXrdPhaseIdentificationAgent, type XrdProcessingParams } from '../../agents/xrdAgent/runner';
 import { annotateXrdCandidateMatches } from '../../agents/xrdAgent/peakAnnotations';
 import { type CanonicalDetectedFeature, type CommitTechniqueProcessingRunInput } from '../../data/canonicalProcessingCommit';
 import { getXrdProcessingParams, getXrdParameterSnapshot, xrdToFlatParameters, flatToXrdParameters, buildWorkspaceXrdProcessingParams } from '../../utils/xrdParameterAdapter';
@@ -1955,6 +1955,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
   useEffect(() => {
     if (isReproduceSession) {
       const timer = setTimeout(() => {
+        if (technique === 'xrd' && getXrdProcessingBlockReason()) return;
         reprocess();
         setSessionState((prev) => addLog(prev, '[reproduce] Auto-reprocessing historical session pattern.'));
       }, 500);
@@ -2031,6 +2032,33 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
   );
 
   // Scientific execution and commits belong exclusively to explicit Apply/Reprocess actions.
+  const xrdProcessingRequest = {
+    sourceKey: `${sessionStorageKey}:${activeHydrationRunId ?? activeDemoDatasetId}`,
+    parameters: xrdParameters,
+    input: {
+      datasetId: activeHydrationRunId ?? activeDemoDatasetId ?? '',
+      sampleName: resolvedWorkspaceDataset?.sampleName ?? activeUploadedRun?.sampleIdentity ?? '',
+      dataPoints: rawXrdPoints,
+    },
+    sourceAvailable: hasActiveTechniqueData && !workspaceSourceUnavailable,
+    parametersSynchronized: xrdParametersSynchronized,
+  };
+  const xrdProcessingRequestRef = useRef(xrdProcessingRequest);
+  xrdProcessingRequestRef.current = xrdProcessingRequest;
+  const getXrdProcessingBlockReason = () => {
+    const current = xrdProcessingRequestRef.current;
+    // A delayed callback must never execute its old source or parameter closure.
+    if (current.sourceKey !== xrdProcessingRequest.sourceKey || current.parameters !== xrdProcessingRequest.parameters
+      || current.input.dataPoints !== xrdProcessingRequest.input.dataPoints) {
+      return 'The selected dataset or parameters changed. Review them before processing.';
+    }
+    if (!current.sourceAvailable || !current.input.datasetId) return 'Choose an available XRD dataset before processing.';
+    if (!current.parametersSynchronized) return 'Wait for the selected dataset’s parameters to load before processing.';
+    return getXrdProcessingEligibilityError(current.input, buildWorkspaceXrdProcessingParams(current.parameters));
+  };
+  const xrdPreflightReason = useMemo(() => technique === 'xrd' ? getXrdProcessingBlockReason() : null,
+    [technique, rawXrdPoints, xrdParameters, xrdParametersSynchronized, hasActiveTechniqueData,
+      workspaceSourceUnavailable, sessionStorageKey, activeHydrationRunId, activeDemoDatasetId]);
 
   const mappedPeakMarkers = useMemo(() => {
     if (technique === 'xrd' && !isUploadedContext && resolvedWorkspaceDataset && !resolvedWorkspaceDataset.processingState.imported && !currentXrdPipeline && !savedDemoXrdRun) {
@@ -2548,6 +2576,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
   };
 
   const applyParameters = (overrideAffectedSteps?: string[]) => {
+    if (technique === 'xrd' && (xrdExecutionRef.current || getXrdProcessingBlockReason())) return;
     const stepsToMark = overrideAffectedSteps ?? sessionState.lastAffectedStepIds;
 
     if (stepsToMark.length === 0) {
@@ -2703,6 +2732,8 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
   };
 
   const reprocess = async () => {
+    // Revalidate at execution time, before pending-state changes, execution or commits.
+    if (technique === 'xrd' && getXrdProcessingBlockReason()) return;
     if (technique === 'xps' && (xpsRegionViewActive || String(sessionState.parameters.regionSelection ?? 'Survey') !== 'Survey')) {
       setXpsRegionalError(XPS_REGIONAL_FITTING_UNAVAILABLE);
       return; // No numerical surrogate execution, pending-state change or scientific commit.
@@ -4144,7 +4175,8 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
           <button
             type="button"
             onClick={reprocess}
-            disabled={technique === 'xrd' ? !hasActiveTechniqueData || Boolean(xrdExecutingSource) : technique === 'xps' && (!hasActiveTechniqueData || vibrationalProcessingBusy)}
+            disabled={technique === 'xrd' ? Boolean(xrdPreflightReason) || Boolean(xrdExecutingSource) : technique === 'xps' && (!hasActiveTechniqueData || vibrationalProcessingBusy)}
+            aria-describedby={xrdPreflightReason ? 'xrd-processing-preflight' : undefined}
             className={`tip inline-flex h-7 w-7 items-center justify-center rounded-[5px] border border-border bg-white text-text-muted transition-colors hover:border-primary/40 hover:bg-blue-soft hover:text-primary ${technique === 'xps' && !hasActiveTechniqueData ? 'opacity-50 cursor-not-allowed' : ''}`}
             data-tip={xpsRegionViewActive ? 'Fit region (unavailable)' : technique === 'xps' && String(sessionState.parameters.regionSelection ?? 'Survey') === 'Survey' ? 'Screen Survey Peaks' : config.reprocessLabel}
             aria-label={xpsRegionViewActive ? 'Fit region' : technique === 'xps' && String(sessionState.parameters.regionSelection ?? 'Survey') === 'Survey' ? 'Screen Survey Peaks' : config.reprocessLabel}
@@ -4272,6 +4304,9 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
           style={technique === 'xps' || technique === 'xrd' ? { containerType: 'inline-size' } : undefined}
           className={`workspace-center-panel min-w-0 flex-1 ${technique === 'xps' ? 'overflow-y-auto' : 'overflow-hidden'} bg-background p-2 transition-[width] duration-150 flex flex-col gap-2`}
         >
+          {xrdPreflightReason && <p id="xrd-processing-preflight" role="status" aria-label="XRD processing availability" className="shrink-0 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+            {xrdPreflightReason}
+          </p>}
           {(workspaceSettingsError || paneLayoutError) && <div role="alert" className="shrink-0 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">{workspaceSettingsError || paneLayoutError}</div>}
           {workspaceSaveNotice && !workspaceSettingsError && <div role="status" className="shrink-0 rounded border border-border px-3 py-2 text-xs">{workspaceSaveNotice}</div>}
           {graphExportNotice && <div role={graphExportNotice.error ? 'alert' : 'status'} className="shrink-0 rounded border border-border px-3 py-2 text-xs">{graphExportNotice.message}</div>}

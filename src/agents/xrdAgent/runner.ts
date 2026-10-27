@@ -158,22 +158,48 @@ export interface XrdParameterImpact {
   summary: string;
 }
 
-export function preprocess_xrd(dataPoints: XrdPoint[], params?: XrdProcessingParams): XrdPreprocessedPoint[] {
-  const error = getXrdProcessingParameterError(params);
-  if (error) throw new Error(error);
-  const sorted = sortPoints(dataPoints).filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y)
+function selectedXrdProcessingPoints(dataPoints: XrdPoint[], params?: XrdProcessingParams): XrdPoint[] {
+  return sortPoints(dataPoints).filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y)
     && point.x >= (params?.twoThetaMin ?? -Infinity) && point.x <= (params?.twoThetaMax ?? Infinity));
+}
+
+/** The same source constraints used by preprocessing; no numerical work or writes. */
+function getXrdPreprocessingSourceError(sorted: XrdPoint[], params?: XrdProcessingParams): string | null {
   if (params?.smoothingMethod === 'savitzky_golay' && sorted.length > 2) {
     const step = (sorted[sorted.length - 1].x - sorted[0].x) / (sorted.length - 1);
     const tolerance = Math.max(1e-8, Math.abs(step) * 1e-4);
     if (step <= 0 || sorted.some((point, index) => index > 0 && Math.abs(point.x - sorted[index - 1].x - step) > tolerance)) {
-      throw new Error('Savitzky-Golay requires evenly spaced, distinct 2θ points. Choose None or Moving Average to inspect this source without resampling.');
+      return 'Savitzky-Golay requires evenly spaced, distinct 2θ points. Choose None or Moving Average to inspect this source without resampling.';
     }
   }
-  if (sorted.length === 0) throw new Error('The selected 2θ range contains no data. Choose a range within the measured pattern.');
+  if (sorted.length === 0) return 'The selected 2θ range contains no data. Choose a range within the measured pattern.';
   if (params?.smoothingMethod === 'savitzky_golay' && 2 * (params.smoothingRadius ?? 2) + 1 > sorted.length) {
-    throw new Error('The smoothing window exceeds the number of points in the selected range. Choose a smaller window.');
+    return 'The smoothing window exceeds the number of points in the selected range. Choose a smaller window.';
   }
+  return null;
+}
+
+function selectedXrdInput(input: XrdAgentInput, params?: XrdProcessingParams): XrdAgentInput {
+  return params?.twoThetaMin !== undefined || params?.twoThetaMax !== undefined
+    ? { ...input, dataPoints: input.dataPoints.filter(point => point.x >= (params.twoThetaMin ?? -Infinity) && point.x <= (params.twoThetaMax ?? Infinity)) }
+    : input;
+}
+
+/** Predict only existing admission failures, using the runtime rules in runtime order. */
+export function getXrdProcessingEligibilityError(input: XrdAgentInput, params?: XrdProcessingParams): string | null {
+  const parameterError = getXrdProcessingParameterError(params);
+  if (parameterError) return parameterError;
+  const validation = validate_xrd_input(selectedXrdInput(input, params));
+  if (!validation.ok) return validation.errors.join(' ');
+  return getXrdPreprocessingSourceError(selectedXrdProcessingPoints(input.dataPoints, params), params);
+}
+
+export function preprocess_xrd(dataPoints: XrdPoint[], params?: XrdProcessingParams): XrdPreprocessedPoint[] {
+  const error = getXrdProcessingParameterError(params);
+  if (error) throw new Error(error);
+  const sorted = selectedXrdProcessingPoints(dataPoints, params);
+  const sourceError = getXrdPreprocessingSourceError(sorted, params);
+  if (sourceError) throw new Error(sourceError);
   
   // Use provided smoothing radius or default to 2
   const smoothingRadius = params?.smoothingRadius ?? 2;
@@ -666,10 +692,7 @@ export function runXrdPhaseIdentificationAgent(input: XrdAgentInput, params?: Xr
   const executionLog: XrdExecutionLogEntry[] = [];
   const processingError = getXrdProcessingParameterError(params);
   if (processingError) throw new Error(processingError);
-  const selectedInput = params?.twoThetaMin !== undefined || params?.twoThetaMax !== undefined
-    ? { ...input, dataPoints: input.dataPoints.filter(point => point.x >= (params.twoThetaMin ?? -Infinity) && point.x <= (params.twoThetaMax ?? Infinity)) }
-    : input;
-  const validation = validate_xrd_input(selectedInput);
+  const validation = validate_xrd_input(selectedXrdInput(input, params));
   executionLog.push(makeLog(
     'validate_xrd_input',
     validation.ok ? (validation.warnings.length > 0 ? 'warning' : 'complete') : 'error',

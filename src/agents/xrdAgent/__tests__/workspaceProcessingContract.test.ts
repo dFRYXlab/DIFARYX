@@ -3,10 +3,73 @@ import { DEFAULT_XRD_PARAMETERS } from '../../../config/xrdDefaults';
 import { buildWorkspaceXrdProcessingParams, flatToXrdParameters } from '../../../utils/xrdParameterAdapter';
 import { detect_xrd_peaks, preprocess_xrd, runXrdPhaseIdentificationAgent } from '../runner';
 import { XRD_PHASE_DATABASE } from '../../../data/xrdPhaseDatabase';
+import { createHash } from 'node:crypto';
+import { getDataset } from '../../../data/demoProjects';
+import { getXrdProcessingEligibilityError, type XrdProcessingParams } from '../runner';
 
 const signal = (centers: number[], sigma = 0.2) => Array.from({ length: 1401 }, (_, i) => {
   const x = 10 + i * 0.05;
   return { x, y: centers.reduce((sum, center) => sum + 100 * Math.exp(-0.5 * ((x - center) / sigma) ** 2), 0) };
+});
+
+describe('V01 source-aware processing eligibility shares runtime rules', () => {
+  const dataset = getDataset('cufe2o4-sba15-xrd-demo')!;
+  const input = () => ({ datasetId: dataset.id, sampleName: dataset.sampleName, dataPoints: structuredClone(dataset.dataPoints) });
+  const params = () => buildWorkspaceXrdProcessingParams(workspace());
+  it('rejects the actual ALS default without modifying source or parameters', () => {
+    const source = input(); const before = structuredClone(source);
+    const selected = buildWorkspaceXrdProcessingParams(DEFAULT_XRD_PARAMETERS); const selectedBefore = structuredClone(selected);
+    expect(getXrdProcessingEligibilityError(source, selected)).toContain('Asymmetric LS is unavailable');
+    expect(() => runXrdPhaseIdentificationAgent(source, selected)).toThrow(getXrdProcessingEligibilityError(source, selected)!);
+    expect(source).toEqual(before); expect(selected).toEqual(selectedBefore);
+  });
+  it.each([
+    [{ smoothingMethod: 'savitzky_golay' }, 'evenly spaced'],
+    [{ smoothingMethod: 'savitzky_golay', smoothingRadius: 1, smoothingPolynomialOrder: 3 }, 'order'],
+    [{ smoothingMethod: 'savitzky_golay', smoothingRadius: 26 }, '1 to 51'],
+    [{ twoThetaMin: 10, twoThetaMax: 11 }, 'At least 80'],
+    [{ twoThetaMin: 90, twoThetaMax: 100 }, 'At least 80'],
+    [{ twoThetaMin: NaN }, 'finite'],
+  ] as [Partial<XrdProcessingParams>, string][])('predicts existing runtime rejection for %j', (override, message) => {
+    const source = input(); const before = structuredClone(source); const selected = { ...params(), ...override };
+    const reason = getXrdProcessingEligibilityError(source, selected);
+    expect(reason).toContain(message);
+    try {
+      const result = runXrdPhaseIdentificationAgent(source, selected);
+      expect(result.validation.ok).toBe(false);
+      expect(result.validation.errors.join(' ')).toBe(reason);
+      expect(result.preprocessedData).toEqual([]);
+    } catch (error) { expect((error as Error).message).toBe(reason); }
+    expect(source).toEqual(before);
+  });
+  // Exact output hashes captured by the reviewed P03-T1 probe at dd05942.
+  it.each([
+    ['none', 'none', '1fbf50a700936e93eaf6def1b849c59222bfbeed2514c3be2f4b738ebae15b87'],
+    ['none', 'moving_average', 'a3d3196a9cd89a008d3d5d518838890e92fb715f7e2d707769b42545bd0c6398'],
+    ['polynomial', 'none', 'f300ee975a1554cddad5b8c43d49547e0a5606ea562026c4928a1495a67ff3b0'],
+    ['polynomial', 'moving_average', '2beff245ca052801d79e37d1ea387fc3d68946f75e6f10a8ce563084baee6019'],
+    ['rolling_ball', 'none', 'caebe0ec18e4a65a92d8ca7a156f6f049f55ced9df54715355a2fc94e1c20192'],
+    ['rolling_ball', 'moving_average', '3b56f1161dee06a932afb0f76ee0a11c4f5cd4ec7009a5fc3a4af99a7ee3723d'],
+  ] as const)('admits %s / %s with unchanged numerical output', (baselineMethod, smoothingMethod, hash) => {
+    const source = input(); const before = structuredClone(source); const selected = { ...params(), baselineMethod, smoothingMethod };
+    expect(getXrdProcessingEligibilityError(source, selected)).toBeNull();
+    const result = runXrdPhaseIdentificationAgent(source, selected);
+    expect(result.validation.ok).toBe(true);
+    expect(createHash('sha256').update(JSON.stringify(result.preprocessedData)).digest('hex')).toBe(hash);
+    expect(source).toEqual(before);
+  });
+  it('admits the existing uniform-grid SG control, but rechecks changed coordinates', () => {
+    const source = { ...input(), dataPoints: signal([30]) };
+    const selected = { ...params(), smoothingMethod: 'savitzky_golay' as const, smoothingRadius: 3, smoothingPolynomialOrder: 2 };
+    expect(getXrdProcessingEligibilityError(source, selected)).toBeNull();
+    source.dataPoints[100].x += 0.01;
+    expect(getXrdProcessingEligibilityError(source, selected)).toContain('evenly spaced');
+  });
+  it('preserves the lower-level window guard and missing dataset identity rule', () => {
+    const selected = { ...params(), smoothingMethod: 'savitzky_golay' as const };
+    expect(() => preprocess_xrd(input().dataPoints.slice(0, 2), selected)).toThrow('window exceeds');
+    expect(getXrdProcessingEligibilityError({ ...input(), datasetId: '' }, params())).toContain('Dataset id');
+  });
 });
 const workspace = () => {
   const parameters = structuredClone(DEFAULT_XRD_PARAMETERS);
