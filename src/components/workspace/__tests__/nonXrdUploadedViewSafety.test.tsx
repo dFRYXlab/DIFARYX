@@ -66,10 +66,10 @@ function findButton(node: any, text: string): any {
     || [node.props.children].flat(Infinity).some(child => typeof child === 'string' && child.trim() === text))) return node.props.onClick;
   for (const child of [node.props?.children].flat(Infinity)) { const found = findButton(child, text); if (found) return found; }
 }
-function findRole(node: any, role: string): any {
+function findRole(node: any, role: string, label?: string): any {
   if (!node || typeof node !== 'object') return undefined;
-  if (node.props?.role === role) return node.props;
-  for (const child of [node.props?.children].flat(Infinity)) { const found = findRole(child, role); if (found) return found; }
+  if (node.props?.role === role && (!label || node.props['aria-label'] === label)) return node.props;
+  for (const child of [node.props?.children].flat(Infinity)) { const found = findRole(child, role, label); if (found) return found; }
 }
 function findDataProps(node: any): any {
   if (!node || typeof node !== 'object') return undefined;
@@ -457,7 +457,8 @@ it('W1 saved XRD graph survives pending parameters, failed execution and source 
   expect(findDataProps(tree)?.primarySeriesLabel).toBe('Saved processed data');
   expect(JSON.stringify(tree)).toContain('Parameters recorded for displayed data');
   findButton(tree, 'Parameters')(); tree = render('xrd');
-  findPropsWith(tree, 'onIndustryFilterChange').onXrdParametersChange((previous: any) => ({ ...previous, baseline: { ...previous.baseline, method: 'none' } }));
+  findPropsWith(tree, 'onIndustryFilterChange').onXrdParametersChange((previous: any) => ({ ...previous,
+    baseline: { ...previous.baseline, method: 'none' }, smoothing: { ...previous.smoothing, method: 'none' } }));
   tree = render('xrd'); tree = render('xrd');
   expect(findDataProps(tree)?.externalData).toEqual(saved.outputData); expect(preprocessing).not.toHaveBeenCalled();
   await findButton(tree, 'Reprocess Peaks')(); tree = render('xrd');
@@ -553,8 +554,9 @@ it('W2-A an explicit XRD execution is running until save acknowledgement and can
   expect(JSON.stringify(tree)).toContain('Completed');
 });
 
-it('W2-A unsupported ALS fails explicitly and preserves the last acknowledged XRD result', async () => {
+it('W2-A preflight blocks ALS before execution and preserves the last acknowledged XRD result', async () => {
   const {source, tree:selected}=w2XrdSelection(); const sourceBefore=structuredClone(source);
+  const runner=vi.spyOn(xrdRunner,'runXrdPhaseIdentificationAgent');
   const commit=vi.spyOn(commits,'commitTechniqueResultDurably');
   const migration=vi.spyOn(uploaded,'migrateLegacyCompactedRunsToIdb');
   const writer=vi.spyOn(uploaded,'updateUploadedRunProcessingResults');
@@ -565,8 +567,12 @@ it('W2-A unsupported ALS fails explicitly and preserves the last acknowledged XR
   const scientificRecords=[...records.entries()].filter(([key])=>!key.includes('parameter') && !key.includes('technique-session'));
   findPropsWith(tree,'onIndustryFilterChange').onXrdParametersChange((previous:any)=>({...previous,baseline:{...previous.baseline,method:'asymmetric_ls'}}));
   tree=render('xrd','project'); tree=render('xrd','project');
+  const write=vi.spyOn(storage,'setItem');
+  const runCount=demoDatasets.getProcessingRuns(source.id).length;
   await findButton(tree,'Reprocess Peaks')(); tree=render('xrd','project');
-  expect(JSON.stringify(tree)).toContain('Asymmetric LS is unavailable'); expect(JSON.stringify(tree)).toContain('Failed');
+  expect(JSON.stringify(findRole(tree,'status','XRD processing availability'))).toContain('Asymmetric LS is unavailable');
+  expect(runner).toHaveBeenCalledTimes(1); expect(write).not.toHaveBeenCalled();
+  expect(demoDatasets.getProcessingRuns(source.id)).toHaveLength(runCount);
   expect(findDataProps(tree).externalData).toEqual(graph);
   expect(JSON.stringify(tree)).toContain(acknowledged.processingRun.id);
   expect(commit).toHaveBeenCalledTimes(1); expect(migration).not.toHaveBeenCalled(); expect(writer).not.toHaveBeenCalled();
@@ -762,8 +768,8 @@ it('W2-B unavailable half-height crossings suppress FWHM without overwriting a r
   findButton(tree,'Peaks')(); tree=render('xrd','project');
   const table=findFeatureProps(tree); expect(table.features[0].fwhm).toBeUndefined();
   table.onSelectFeature(table.features[0]); tree=render('xrd','project');
-  expect(JSON.stringify(findRole(tree,'status'))).toContain('0.400');
-  expect(JSON.stringify(findRole(tree,'status'))).toContain('FWHM unavailable');
+  expect(JSON.stringify(findRole(tree,'status','Selected XRD feature'))).toContain('0.400');
+  expect(JSON.stringify(findRole(tree,'status','Selected XRD feature'))).toContain('FWHM unavailable');
   expect(saved).toEqual(before); expect(runner).not.toHaveBeenCalled(); expect(commit).not.toHaveBeenCalled();
 });
 
