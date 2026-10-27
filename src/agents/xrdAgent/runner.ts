@@ -158,13 +158,13 @@ export interface XrdParameterImpact {
   summary: string;
 }
 
-function selectedXrdProcessingPoints(dataPoints: XrdPoint[], params?: XrdProcessingParams): XrdPoint[] {
+export function selectedXrdProcessingPoints(dataPoints: XrdPoint[], params?: XrdProcessingParams): XrdPoint[] {
   return sortPoints(dataPoints).filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y)
     && point.x >= (params?.twoThetaMin ?? -Infinity) && point.x <= (params?.twoThetaMax ?? Infinity));
 }
 
 /** The same source constraints used by preprocessing; no numerical work or writes. */
-function getXrdPreprocessingSourceError(sorted: XrdPoint[], params?: XrdProcessingParams): string | null {
+export function getXrdPreprocessingSourceError(sorted: XrdPoint[], params?: XrdProcessingParams): string | null {
   if (params?.smoothingMethod === 'savitzky_golay' && sorted.length > 2) {
     const step = (sorted[sorted.length - 1].x - sorted[0].x) / (sorted.length - 1);
     const tolerance = Math.max(1e-8, Math.abs(step) * 1e-4);
@@ -179,7 +179,7 @@ function getXrdPreprocessingSourceError(sorted: XrdPoint[], params?: XrdProcessi
   return null;
 }
 
-function selectedXrdInput(input: XrdAgentInput, params?: XrdProcessingParams): XrdAgentInput {
+export function selectedXrdInput(input: XrdAgentInput, params?: XrdProcessingParams): XrdAgentInput {
   return params?.twoThetaMin !== undefined || params?.twoThetaMax !== undefined
     ? { ...input, dataPoints: input.dataPoints.filter(point => point.x >= (params.twoThetaMin ?? -Infinity) && point.x <= (params.twoThetaMax ?? Infinity)) }
     : input;
@@ -201,13 +201,26 @@ export function preprocess_xrd(dataPoints: XrdPoint[], params?: XrdProcessingPar
   const sourceError = getXrdPreprocessingSourceError(sorted, params);
   if (sourceError) throw new Error(sourceError);
   
+  const smoothed = smoothXrdProcessingPoints(sorted, params);
+  const { baseline, corrected } = correctXrdProcessingBaseline(smoothed, params);
+  return normalizeXrdProcessingPoints(sorted, smoothed, baseline, corrected);
+}
+
+/** Pure numerical kernels; callers retain source admission and runtime parameter guards. */
+export function smoothXrdProcessingPoints(sorted: XrdPoint[], params?: XrdProcessingParams): XrdPoint[] {
+  const error = getXrdStageParameterError('smooth', params ?? {}) ?? getXrdPreprocessingSourceError(sorted, params);
+  if (error) throw new Error(error);
   // Use provided smoothing radius or default to 2
   const smoothingRadius = params?.smoothingRadius ?? 2;
-  const smoothed = params?.smoothingMethod === 'none' ? sorted.map(point => ({ ...point }))
+  return params?.smoothingMethod === 'none' ? sorted.map(point => ({ ...point }))
     : params?.smoothingMethod === 'savitzky_golay'
       ? applySmoothing(sorted, 'Savitzky-Golay', 2 * smoothingRadius + 1, params.smoothingPolynomialOrder ?? 3)
       : movingAverage(sorted, smoothingRadius);
-  
+}
+
+export function correctXrdProcessingBaseline(smoothed: XrdPoint[], params?: XrdProcessingParams): { baseline: XrdPoint[]; corrected: number[] } {
+  const error = getXrdStageParameterError('baseline', params ?? {});
+  if (error) throw new Error(error);
   // Use provided baseline parameters or defaults
   const baselineRadius = params?.baselineRadius ?? 42;
   const baselineFraction = params?.baselineFraction ?? 0.16;
@@ -218,6 +231,11 @@ export function preprocess_xrd(dataPoints: XrdPoint[], params?: XrdProcessingPar
       : rollingPercentileBaseline(smoothed, baselineRadius, baselineFraction);
   
   const corrected = smoothed.map((point, index) => Math.max(0, point.y - baseline[index].y));
+  return { baseline, corrected };
+}
+
+/** Keep full precision until this existing output-packing/rounding boundary. */
+export function normalizeXrdProcessingPoints(sorted: XrdPoint[], smoothed: XrdPoint[], baseline: XrdPoint[], corrected: number[]): XrdPreprocessedPoint[] {
   const maxCorrected = Math.max(...corrected, 1);
 
   return sorted.map((point, index) => ({
@@ -271,6 +289,19 @@ export function getXrdProcessingParameterError(params?: XrdProcessingParams): st
     return 'Candidate coverage and score thresholds must be between 0 and 1.';
   }
   return null;
+}
+
+/** Project consumed fields into the unchanged full validator; no second rule implementation. */
+export function getXrdStageParameterError(stage: 'range' | 'smooth' | 'baseline' | 'normalization' | 'peaks', params: XrdProcessingParams): string | null {
+  const keys: Record<typeof stage, (keyof XrdProcessingParams)[]> = {
+    range: ['twoThetaMin', 'twoThetaMax'],
+    smooth: ['smoothingMethod', 'smoothingRadius', 'smoothingPolynomialOrder'],
+    baseline: ['baselineMethod', 'baselineRadius', 'baselineFraction'],
+    normalization: [],
+    peaks: ['minHeight', 'minProminence', 'maxPeakCount', 'minDistance', 'wavelengthAngstrom'],
+  };
+  const consumed = Object.fromEntries(keys[stage].filter(key => key in params).map(key => [key, params[key]]));
+  return getXrdProcessingParameterError(consumed);
 }
 
 function interpolateHalfHeight(left: XrdPreprocessedPoint, right: XrdPreprocessedPoint, target: number) {
@@ -343,7 +374,11 @@ function mergeNearbyPeaks(peaks: XrdDetectedPeak[], minSeparation: number) {
 }
 
 export function detect_xrd_peaks(preprocessedData: XrdPreprocessedPoint[], params?: XrdProcessingParams): XrdDetectedPeak[] {
-  if (preprocessedData.length < 5) return [];
+  return detectXrdProcessingPeaks(preprocessedData, params).peaks;
+}
+
+export function detectXrdProcessingPeaks(preprocessedData: XrdPreprocessedPoint[], params?: XrdProcessingParams) {
+  if (preprocessedData.length < 5) return { peaks: [] as XrdDetectedPeak[], effectiveParameters: null };
 
   const normalizedValues = preprocessedData.map((point) => point.normalizedIntensity);
   const noise = estimateNoise(normalizedValues);
@@ -383,8 +418,13 @@ export function detect_xrd_peaks(preprocessedData: XrdPreprocessedPoint[], param
   }
 
   const merged = mergeNearbyPeaks(candidates, minSeparation);
-  return params?.maxPeakCount === undefined ? merged : merged
+  const peaks = params?.maxPeakCount === undefined ? merged : merged
     .sort((a, b) => b.intensity - a.intensity).slice(0, params.maxPeakCount).sort((a, b) => a.position - b.position);
+  return { peaks, effectiveParameters: {
+    minHeight, minProminence, minDistance: minSeparation, maxPeakCount: params?.maxPeakCount ?? null,
+    wavelengthAngstrom: wavelength ?? 1.5406, estimatedNoise: noise,
+    prominenceRadiusPoints: 18, broadFeatureWidthDeg: 1.25,
+  } };
 }
 
 function matchReferencePeaks(phase: XrdPhaseReference, observedPeaks: XrdDetectedPeak[], tolerance = MATCH_TOLERANCE): XrdPhaseSearchResult {
