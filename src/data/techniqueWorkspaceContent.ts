@@ -61,8 +61,8 @@ export const TECHNIQUE_WORKSPACE_CONFIG: Record<TechniqueWorkspaceId, TechniqueW
     ],
     pipeline: [
       { id: 'calibration', label: 'Source and range', summary: 'Wavelength is recorded; browser processing does not perform instrument or zero-shift calibration.' },
+      { id: 'smooth', label: 'Smoothing', summary: 'Smoothing runs before baseline correction and peak detection.' },
       { id: 'baseline', label: 'Baseline', summary: 'Baseline correction is recorded for phase-evidence review.' },
-      { id: 'smooth', label: 'Smoothing', summary: 'Smoothing is applied before peak detection.' },
       { id: 'peaks', label: 'Peak detection', summary: 'Detected features are measured on the processed trace; this is not crystallographic indexing.' },
       { id: 'fit', label: 'Profile fitting', summary: 'Profile fitting is not executed by browser Reprocess Peaks.' },
       { id: 'match', label: 'Reference and matching', summary: 'A completed candidate search is not an accepted phase match or scientific validation.' },
