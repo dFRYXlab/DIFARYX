@@ -67,9 +67,9 @@ function find(node: any, predicate: (node: any) => boolean): any {
 const graph = (tree: any) => find(tree, node => Array.isArray(node.props?.externalData))?.props;
 const selector = (tree: any) => find(tree, node => node.props?.['aria-label'] === 'XRD source or saved result')?.props;
 const button = (tree: any, label: string) => find(tree, node => node.type === 'button' && (node.props['aria-label'] === label || node.props.children === label))?.props;
-function render() {
+function render(technique: 'xrd' | 'xps' = 'xrd') {
   hooks.index = 0; hooks.refIndex = 0; hooks.effectIndex = 0; hooks.effects = [];
-  const tree = TechniqueWorkspaceShell({ technique: 'xrd' });
+  const tree = TechniqueWorkspaceShell({ technique });
   hooks.effects.forEach(effect => effect()); return tree;
 }
 const source = () => datasets.getDatasetsByTechnique('cufe2o4-sba15', 'XRD')[0];
@@ -110,6 +110,13 @@ const controlIds = (node: any): string[] => {
   return [...(node.props?.id?.startsWith('param-panel-') ? [node.props.id] : []), ...[node.props?.children].flat(Infinity).flatMap(controlIds)];
 };
 describe('U1/U2 existing Workspace contextual controls', () => {
+  it('preserves directly visible non-XRD Evidence without adding a disclosure control', () => {
+    let tree = render('xps'); tree = render('xps');
+    const evidence = find(tree, node => node.type?.name === 'EvidencePanel');
+    expect(evidence).toBeDefined();
+    expect(find(tree, node => node.type === 'div' && [node.props?.children].flat().includes(evidence))).toBeDefined();
+    expect(find(tree, node => node.type === 'details' && [node.props?.children].flat().includes(evidence))).toBeUndefined();
+  });
   it('opens raw with source editing in the inspector, not in the Dataset rail or graph', () => {
     const unchanged = digest(source()); const noWrites = noScience();
     let tree = render(); tree = render();

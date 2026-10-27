@@ -1066,6 +1066,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
   const projectContext = useProjectContext();
   const isQuickMode = mode === 'quick';
   const config = useMemo(() => getTechniqueWorkspaceConfig(technique), [technique]);
+  const EvidenceDisclosure = technique === 'xrd' ? 'details' : 'div';
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -4935,7 +4936,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
 
                     <details className="my-3"><summary className="cursor-pointer text-xs font-semibold">Parameter history</summary><ParameterHistoryPanel projectId={projectId ?? null} technique="xrd"/></details>
                   </>}
-                  <details open={technique !== 'xrd'}>
+                  <EvidenceDisclosure>
                     {technique === 'xrd' && <summary className="cursor-pointer text-xs font-semibold">Evidence and backend details</summary>}
                   <EvidencePanel
                     config={config}
@@ -4956,7 +4957,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
                     datasetContext={xrdDatasetContext}
                     serverProjectTitle={usesServerScientificAuthority() ? projectContext?.selectedProject?.title : undefined}
                   />
-                  </details>
+                  </EvidenceDisclosure>
                   <details className="group mt-3 rounded border border-border bg-background">
                     <summary className="flex h-8 cursor-pointer list-none items-center justify-between px-2.5 text-[10px] font-bold text-text-main [&::-webkit-details-marker]:hidden">
                       Processing trace <ChevronDown size={13} className="text-text-muted transition-transform group-open:rotate-180" />
