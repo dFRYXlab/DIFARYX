@@ -4,6 +4,15 @@ import { displayProcessingDescription, workspaceEvidencePresentation } from '../
 const base = { hasComputedResult: false, hasSavedResult: false, isUploaded: false,
   hasPreloadedContext: true, featureCount: 0, markerCount: 0 };
 describe('Workspace evidence origin and validation', () => {
+  it('raw-source inspection does not promote supplied annotations or cached features into a Result', () => {
+    expect(workspaceEvidencePresentation({ ...base, sourceOnly: true, isUploaded: true, markerCount: 5, featureCount: 5 })).toMatchObject({
+      origin: 'source', featureLabel: 'No result selected', rowsTitle: 'Source metadata', markerLabel: 'None displayed',
+      emptyMessage: 'No processing result selected.', validationLabel: 'Not run',
+    });
+    expect(workspaceEvidencePresentation({ ...base, sourceOnly: true, hasSavedResult: true, featureCount: 0 })).toMatchObject({
+      origin: 'saved', featureLabel: '0 saved features', emptyMessage: 'The saved result contains no features.',
+    });
+  });
   it('does not present the legacy automatic Validated suffix as scientific execution', () => {
     expect(displayProcessingDescription('3 features detected · Validated')).toBe('3 features detected · Scientific validation not recorded');
     expect(displayProcessingDescription('No processing performed')).toBe('No processing performed');
