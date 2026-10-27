@@ -502,6 +502,7 @@ it('W2-A supported pending parameters execute the actual XRD runner and preserve
   expect(findDataProps(tree).externalData).toEqual(result.preprocessedData.map((p:any)=>({x:p.x,y:p.normalizedIntensity})));
   expect(findDataProps(tree).primarySeriesLabel).toBe('Processed data');
   expect(commit.mock.calls[0][0].parameters.runnerParameters).toEqual(applied);
+  findButton(tree,'Evidence')(); tree=render('xrd','project');
   expect(JSON.stringify(tree)).toContain('Displayed processing run:');
   const acknowledged = await commit.mock.results[0].value;
   expect(JSON.stringify(tree)).toContain(acknowledged.processingRun.id);
@@ -638,6 +639,7 @@ it('W2-A preloaded XRD annotations carry no computed or validated indexing claim
   expect(findDataProps(tree).primarySeriesLabel).toBe('Raw source data');
   expect(findDataProps(tree).peakMarkers).toHaveLength(0);
   expect(findDataProps(tree).externalData).toEqual(source.dataPoints);
+  findButton(tree,'Match')(); tree=render('xrd','project');
   expect(JSON.stringify(tree)).toContain('Source metadata only; not computed features or validated indexing');
   expect(source).toEqual(before); expect(demoDatasets.getProcessingRuns()).toEqual(runsBefore);
   expect(runner).not.toHaveBeenCalled(); expect(commit).not.toHaveBeenCalled();
@@ -689,6 +691,7 @@ it('Pattern and Match reuse the same XRD signal and reference selection without 
   const writer=vi.spyOn(demoDatasets,'saveProcessingRun'); const before=JSON.stringify({source,saved});
   let tree=render('xrd','project'); tree=render('xrd','project');
   findDataProps(tree).onPeakSelect(35.56); tree=render('xrd','project');
+  findButton(tree,'Match')(); tree=render('xrd','project');
   findComponentProps(tree,XrdReferenceSelector).onChange('cufe2o4'); tree=render('xrd','project');
   const observed=findDataProps(tree).externalData; expect(findDataProps(tree).peakMarkers.filter((m:any)=>m.referenceId)).toHaveLength(13);
   findButton(tree,'Match')(); tree=render('xrd','project');
@@ -700,7 +703,9 @@ it('Pattern and Match reuse the same XRD signal and reference selection without 
   findComponentProps(tree,XrdReferenceSelector).onChange('missing-reference'); tree=render('xrd','project');
   expect(findDataProps(tree).peakMarkers.some((m:any)=>m.referenceId)).toBe(false);
   hooks.query.set('project','cofe2o4'); hooks.query.delete('dataset'); hooks.query.delete('run'); tree=render('xrd','project'); tree=render('xrd','project');
-  expect(findDataProps(tree).selectedPeakPosition).toBeNull(); expect(findComponentProps(tree,XrdReferenceSelector).value).toBe('');
+  expect(findDataProps(tree).selectedPeakPosition).toBeNull();
+  findButton(tree,'Match')(); tree=render('xrd','project');
+  expect(findComponentProps(tree,XrdReferenceSelector).value).toBe('');
   expect(JSON.stringify({source,saved})).toBe(before); expect(runner).not.toHaveBeenCalled(); expect(commit).not.toHaveBeenCalled(); expect(writer).not.toHaveBeenCalled();
 });
 

@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import { xrdStagePresentation } from '../../utils/workspaceStageInteraction';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronDown, Circle, Database, FileText, Layers, Play, Sparkles } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { TechniqueWorkspaceConfig } from '../../data/techniqueWorkspaceContent';
@@ -36,6 +37,7 @@ export interface TechniqueEvidenceRailProps {
   onStepClick?: (stepId: string) => void;
   selectedStepId?: string | null;
   datasetEditor?: React.ReactNode;
+  onInspectSource?: () => void;
   collapsed?: boolean;
   onExpand?: () => void;
   onCollapse?: () => void;
@@ -90,7 +92,8 @@ function DatasetTab({
   dataset,
   datasetEditor,
   contextRows,
-}: Pick<TechniqueEvidenceRailProps, 'config' | 'dataset' | 'datasetEditor' | 'contextRows'>) {
+  onInspectSource,
+}: Pick<TechniqueEvidenceRailProps, 'config' | 'dataset' | 'datasetEditor' | 'contextRows' | 'onInspectSource'>) {
   return (
     <div className="space-y-3">
       <div className="rounded border border-border bg-background p-2">
@@ -107,16 +110,16 @@ function DatasetTab({
         </div>
       </div>
 
-      <dl className="rounded border border-border bg-background px-2">
+      {config.id === 'xrd' ? <button type="button" onClick={onInspectSource} className="w-full rounded border border-border px-3 py-2 text-left text-xs font-semibold text-primary hover:bg-surface-hover focus-visible:outline focus-visible:outline-primary">Source details and context</button> : <dl className="rounded border border-border bg-background px-2">
         <MetadataRow label="Project" value={dataset.projectAttachment} />
         <MetadataRow label="Technique" value={config.label} />
         <MetadataRow label="Source" value={formatSourceLabel(dataset.source)} />
         {dataset.processingState ? (
           <MetadataRow label="Processing" value={dataset.processingState} />
         ) : null}
-      </dl>
+      </dl>}
 
-      {datasetEditor ? (
+      {config.id !== 'xrd' && (datasetEditor ? (
         <div className="pt-2">
           {datasetEditor}
         </div>
@@ -129,7 +132,7 @@ function DatasetTab({
             ))}
           </dl>
         </div>
-      ) : null}
+      ) : null)}
     </div>
   );
 }
@@ -168,36 +171,37 @@ function ProcessingPipelineTab({
     <div className="space-y-2">
       <div className="flex items-center justify-between">
         <p className="text-[10px] font-bold uppercase tracking-wider text-primary">Processing pipeline</p>
-        <button
+        {config.id !== 'xrd' && <button
           type="button"
           role="switch"
           aria-checked={autoMode}
-          aria-label={config.id === 'xrd' ? 'Parameter mode flag; processing remains explicit' : undefined}
           onClick={onToggleAutoMode}
           className={`inline-flex h-5 items-center rounded-full px-1 text-[9px] font-bold transition-colors ${
             autoMode ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'
           }`}
         >
           {autoMode ? 'Auto' : 'Manual'}
-        </button>
+        </button>}
       </div>
 
-      {config.id === 'xrd' && <p className="text-[11px] text-text-muted">Auto/Manual is a settings flag. Select parameters, then use Reprocess Peaks to execute. Stage badges do not establish scientific validation.</p>}
 
       <div className="rounded border border-border bg-background overflow-hidden">
         {config.pipeline.map((step, index) => {
           const state = pipelineStates[step.id] ?? 'pending';
           const isSelected = selectedStepId === step.id;
+          const presentation = config.id === 'xrd' ? xrdStagePresentation(step.id, state) : null;
           return (
             <div
               key={step.id}
+              title={step.summary}
               onClick={() => onStepClick?.(step.id)}
               role={config.id === 'xrd' ? 'button' : undefined}
               tabIndex={config.id === 'xrd' ? 0 : undefined}
+              aria-pressed={config.id === 'xrd' ? isSelected : undefined}
               onKeyDown={config.id === 'xrd' ? event => {
                 if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onStepClick?.(step.id); }
               } : undefined}
-              className={`flex items-center gap-2 border-b border-border/60 px-2 py-2 last:border-b-0 cursor-pointer transition-all duration-200 ${
+              className={`flex items-center gap-2 border-b border-border/60 px-2 py-2 last:border-b-0 cursor-pointer focus-visible:outline focus-visible:outline-primary transition-all duration-200 ${
                 isSelected
                   ? 'bg-primary/10 border-l-4 border-l-primary pl-1.5 font-bold'
                   : 'hover:bg-surface-hover/75'
@@ -208,21 +212,21 @@ function ProcessingPipelineTab({
               }`}>
                 {index + 1}
               </span>
-              <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-text-main">{step.label}</span>
-              <span className={`shrink-0 text-[9px] font-bold uppercase ${pipelineStateClass(state)}`}>
-                {formatStateLabel(state)}
+              <span className={`min-w-0 flex-1 text-[11px] font-semibold text-text-main ${config.id === 'xrd' ? 'break-words' : 'truncate'}`}>{step.label}</span>
+              <span className={`shrink-0 text-[10px] font-medium ${presentation ? presentation.tone === 'processed' ? 'text-emerald-700' : presentation.tone === 'configured' ? 'text-blue-700' : 'text-text-muted' : pipelineStateClass(state)}`}>
+                {presentation?.label ?? formatStateLabel(state)}
               </span>
-              {pipelineStateIcon(state)}
+              {!presentation && pipelineStateIcon(state)}
             </div>
           );
         })}
       </div>
 
-      <details className="group pt-1" open>
+      <details className="group pt-1" open={config.id !== 'xrd'}>
         <summary className="flex h-8 cursor-pointer list-none items-center justify-between rounded border border-border bg-background px-2.5 text-[11px] font-semibold text-text-main transition-colors hover:bg-surface-hover [&::-webkit-details-marker]:hidden">
           <span className="inline-flex items-center gap-1.5">
             <Sparkles size={13} className="text-primary" />
-            Send this evidence to
+            {config.id === 'xrd' ? 'Continue workflow' : 'Send this evidence to'}
           </span>
           <ChevronDown size={13} className="text-text-muted transition-transform group-open:rotate-180" />
         </summary>
@@ -265,8 +269,21 @@ function ProcessingPipelineTab({
 }
 
 export function TechniqueEvidenceRail(props: TechniqueEvidenceRailProps) {
-  const [activeTab, setActiveTab] = useState<'dataset' | 'pipeline'>('dataset');
+  const [activeTab, setActiveTab] = useState<'dataset' | 'pipeline'>(props.config.id === 'xrd' ? 'pipeline' : 'dataset');
   const [compactDrawerOpen, setCompactDrawerOpen] = useState(false);
+  const drawerButton = useRef<HTMLButtonElement>(null);
+  const closeDrawer = () => { setCompactDrawerOpen(false); drawerButton.current?.focus(); };
+  useEffect(() => {
+    if (!compactDrawerOpen) return;
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); closeDrawer(); } };
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  }, [compactDrawerOpen]);
+  const inspect = (action: () => void) => {
+    action(); setCompactDrawerOpen(false);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('[aria-label="Workspace inspector"]')?.focus());
+  };
+
 
   if (props.collapsed) {
     return (
@@ -286,10 +303,11 @@ export function TechniqueEvidenceRail(props: TechniqueEvidenceRailProps) {
 
   return (
     <aside className={compactDrawerOpen
-      ? 'workspace-left-rail fixed inset-y-0 left-0 z-50 flex w-[300px] flex-col overflow-hidden border-r border-border bg-surface shadow-lg'
-      : 'workspace-left-rail flex w-[224px] shrink-0 flex-col overflow-hidden border-r border-border bg-surface max-[1099px]:w-11'}>
+      ? `workspace-left-rail ${props.config.id === 'xrd' ? '[&_.uppercase]:normal-case [&_.tracking-wide]:tracking-normal' : ''} fixed inset-y-0 left-0 z-50 flex w-[300px] flex-col overflow-hidden border-r border-border bg-surface shadow-lg`
+      : `workspace-left-rail ${props.config.id === 'xrd' ? '[&_.uppercase]:normal-case [&_.tracking-wide]:tracking-normal' : ''} flex w-[224px] shrink-0 flex-col overflow-hidden border-r border-border bg-surface max-[1099px]:w-11`}>
       <button
         type="button"
+        ref={drawerButton}
         onClick={() => setCompactDrawerOpen(true)}
         className="tip hidden h-8 w-8 self-center rounded-[5px] border border-border bg-white text-text-muted transition-colors hover:bg-blue-soft hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary max-[1099px]:inline-flex max-[1099px]:items-center max-[1099px]:justify-center max-[1099px]:mt-3"
         aria-label="Open dataset and pipeline drawer"
@@ -319,8 +337,8 @@ export function TechniqueEvidenceRail(props: TechniqueEvidenceRailProps) {
         <button
           type="button"
           onClick={() => {
-            setCompactDrawerOpen(false);
-            props.onCollapse?.();
+            if (compactDrawerOpen) closeDrawer();
+            else props.onCollapse?.();
           }}
           className="tip inline-flex h-8 items-center justify-center rounded-[5px] text-text-muted transition-colors hover:bg-blue-soft hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           aria-label="Collapse dataset and pipeline panel"
@@ -331,7 +349,8 @@ export function TechniqueEvidenceRail(props: TechniqueEvidenceRailProps) {
       </div>
 
       <div className={`panelScroll min-h-0 flex-1 overflow-y-auto px-3 py-3 ${compactDrawerOpen ? '' : 'max-[1099px]:hidden'}`}>
-        {activeTab === 'dataset' ? <DatasetTab {...props} /> : <ProcessingPipelineTab {...props} />}
+        {props.config.id === 'xrd' && activeTab === 'pipeline' && <div className="mb-3 space-y-1"><p className="break-words text-[11px] text-text-muted">{props.dataset.projectAttachment}</p><p className="break-words text-xs font-semibold text-text-main">{props.dataset.fileName}</p></div>}
+        {activeTab === 'dataset' ? <DatasetTab {...props} onInspectSource={props.onInspectSource ? () => inspect(props.onInspectSource!) : undefined}/> : <ProcessingPipelineTab {...props} onStepClick={props.config.id === 'xrd' ? id => inspect(() => props.onStepClick?.(id)) : props.onStepClick}/>}
       </div>
     </aside>
   );
