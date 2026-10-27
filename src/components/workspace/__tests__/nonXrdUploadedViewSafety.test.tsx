@@ -447,8 +447,8 @@ it('W1 saved XRD graph survives pending parameters, failed execution and source 
     timestamp: '2026-10-13T12:00:00Z', parameters: { baselineMethod: 'none', wavelength: 1.5406 },
     outputData: [{ x: 30, y: 100 }, { x: 31, y: 20 }], detectedFeatures: [{ position: 30, intensity: 100, fwhm: 0.471, label: 'peak 1' }], evidence: [], log: [] };
   const before = structuredClone(saved);
-  vi.spyOn(demoDatasets, 'getLatestProcessingRun').mockReturnValue(saved);
-  hooks.query = new URLSearchParams({ project: source.projectId, mode: 'demo' });
+  vi.spyOn(demoDatasets, 'getProcessingRuns').mockReturnValue([saved]);
+  hooks.query = new URLSearchParams({ project: source.projectId, mode: 'demo', run: saved.id });
   const preprocessing = vi.spyOn(xrdRunner, 'preprocess_xrd');
   const runner = vi.spyOn(xrdRunner, 'runXrdPhaseIdentificationAgent').mockImplementation(() => { throw new Error('W1 controlled processing failure'); });
   const commit = vi.spyOn(commits, 'commitTechniqueResultDurably');
@@ -631,12 +631,16 @@ it('W2-A a parameter edit while awaiting XRD acknowledgement stays pending for t
 
 it('W2-A preloaded XRD annotations carry no computed or validated indexing claim', () => {
   const source=getDatasetsByTechnique('cufe2o4-sba15','XRD')[0];
+  const before=structuredClone(source); const runsBefore=demoDatasets.getProcessingRuns();
+  const runner=vi.spyOn(xrdRunner,'runXrdPhaseIdentificationAgent'); const commit=vi.spyOn(commits,'commitTechniqueResultDurably');
   hooks.query=new URLSearchParams({project:source.projectId,dataset:source.id,mode:'demo'});
   let tree=render('xrd','project'); tree=render('xrd','project');
   expect(findDataProps(tree).primarySeriesLabel).toBe('Raw source data');
-  expect(findDataProps(tree).peakMarkers).toHaveLength(5);
-  expect(JSON.stringify(tree)).toContain('Demo annotation: (311)');
-  expect(JSON.stringify(tree)).toContain('not detected peaks, imported reference reflections or validated indexing');
+  expect(findDataProps(tree).peakMarkers).toHaveLength(0);
+  expect(findDataProps(tree).externalData).toEqual(source.dataPoints);
+  expect(JSON.stringify(tree)).toContain('Source metadata only; not computed features or validated indexing');
+  expect(source).toEqual(before); expect(demoDatasets.getProcessingRuns()).toEqual(runsBefore);
+  expect(runner).not.toHaveBeenCalled(); expect(commit).not.toHaveBeenCalled();
   const state=hooks.states.find(v=>v?.parameters && 'pipelineStates' in v);
   expect(Object.values(state.pipelineStates).slice(0,3)).not.toContain('done');
 });
@@ -656,8 +660,8 @@ it('W2-B addendum uses the exact acquisition array and saved output without proc
   const source = getDatasetsByTechnique('cufe2o4-sba15', 'XRD')[0];
   const saved: any = { id:'saved-inspection-only',projectId:source.projectId,datasetId:source.id,technique:'XRD',
     parameters:{wavelength:1.5406},outputData:[{x:30,y:100}],detectedFeatures:[],evidence:[],log:[] };
-  vi.spyOn(demoDatasets,'getLatestProcessingRun').mockReturnValue(saved);
-  hooks.query=new URLSearchParams({project:source.projectId,dataset:source.id,mode:'demo'});
+  vi.spyOn(demoDatasets,'getProcessingRuns').mockReturnValue([saved]);
+  hooks.query=new URLSearchParams({project:source.projectId,dataset:source.id,mode:'demo',run:saved.id});
   const runner=vi.spyOn(xrdRunner,'runXrdPhaseIdentificationAgent');
   const commit=vi.spyOn(commits,'commitTechniqueResultDurably');
   const writer=vi.spyOn(demoDatasets,'saveProcessingRun');
@@ -679,8 +683,8 @@ it('Pattern and Match reuse the same XRD signal and reference selection without 
   const source=getDatasetsByTechnique('cufe2o4-sba15','XRD')[0];
   const saved:any={id:'inspection-only-run',datasetId:source.id,projectId:source.projectId,technique:'XRD',parameters:{wavelength:1.5406},
     outputData:[{x:30.05,y:59.1},{x:35.56,y:100}],detectedFeatures:[{position:35.56,intensity:100,fwhm:1.338,label:'Recorded peak'}],evidence:[],log:[]};
-  vi.spyOn(demoDatasets,'getLatestProcessingRun').mockReturnValue(saved);
-  hooks.query=new URLSearchParams({project:source.projectId,dataset:source.id,mode:'demo'});
+  vi.spyOn(demoDatasets,'getProcessingRuns').mockReturnValue([saved]);
+  hooks.query=new URLSearchParams({project:source.projectId,dataset:source.id,mode:'demo',run:saved.id});
   const runner=vi.spyOn(xrdRunner,'runXrdPhaseIdentificationAgent'); const commit=vi.spyOn(commits,'commitTechniqueResultDurably');
   const writer=vi.spyOn(demoDatasets,'saveProcessingRun'); const before=JSON.stringify({source,saved});
   let tree=render('xrd','project'); tree=render('xrd','project');
@@ -695,7 +699,7 @@ it('Pattern and Match reuse the same XRD signal and reference selection without 
   findButton(tree,'Pattern')(); tree=render('xrd','project'); expect(findComponentProps(tree,XrdReferenceSelector).value).toBe('cufe2o4');
   findComponentProps(tree,XrdReferenceSelector).onChange('missing-reference'); tree=render('xrd','project');
   expect(findDataProps(tree).peakMarkers.some((m:any)=>m.referenceId)).toBe(false);
-  hooks.query.set('project','cofe2o4'); hooks.query.delete('dataset'); tree=render('xrd','project'); tree=render('xrd','project');
+  hooks.query.set('project','cofe2o4'); hooks.query.delete('dataset'); hooks.query.delete('run'); tree=render('xrd','project'); tree=render('xrd','project');
   expect(findDataProps(tree).selectedPeakPosition).toBeNull(); expect(findComponentProps(tree,XrdReferenceSelector).value).toBe('');
   expect(JSON.stringify({source,saved})).toBe(before); expect(runner).not.toHaveBeenCalled(); expect(commit).not.toHaveBeenCalled(); expect(writer).not.toHaveBeenCalled();
 });
@@ -735,12 +739,15 @@ it('W2-B graph and table inspection share a run-scoped XRD feature without any s
 
 it('W2-B preloaded XRD annotations cannot participate in computed-feature selection', () => {
   const source=getDatasetsByTechnique('cufe2o4-sba15','XRD')[0];
+  const before=structuredClone(source); const runner=vi.spyOn(xrdRunner,'runXrdPhaseIdentificationAgent');
+  const commit=vi.spyOn(commits,'commitTechniqueResultDurably');
   hooks.query=new URLSearchParams({project:source.projectId,dataset:source.id,mode:'demo'});
   let tree=render('xrd','project'); tree=render('xrd','project');
   expect(findDataProps(tree).onPeakSelect).toBeUndefined();
-  expect(JSON.stringify(tree)).toContain('supplied annotation markers');
+  expect(findDataProps(tree).peakMarkers).toEqual([]); expect(findDataProps(tree).externalData).toEqual(source.dataPoints);
   findButton(tree,'Peaks')(); tree=render('xrd','project');
-  expect(findFeatureProps(tree).onSelectFeature).toBeUndefined();
+  expect(findFeatureProps(tree)).toBeUndefined(); expect(JSON.stringify(tree)).toContain('No processing result selected.');
+  expect(source).toEqual(before); expect(runner).not.toHaveBeenCalled(); expect(commit).not.toHaveBeenCalled();
 });
 
 it('W2-B an unavailable reference search is not acknowledged as an executed match', async () => {
@@ -760,9 +767,9 @@ it('W2-B unavailable half-height crossings suppress FWHM without overwriting a r
     parameters:{wavelength:1.5406},outputData:[{x:29.8,y:60},{x:29.9,y:80},{x:30,y:100},{x:30.1,y:80},{x:30.2,y:60}],
     detectedFeatures:[{position:30,intensity:100,fwhm:0.4,label:'Recorded boundary-limited feature'}],evidence:[],log:[]};
   const before=structuredClone(saved);
-  vi.spyOn(demoDatasets,'getLatestProcessingRun').mockReturnValue(saved);
+  vi.spyOn(demoDatasets,'getProcessingRuns').mockReturnValue([saved]);
   const runner=vi.spyOn(xrdRunner,'runXrdPhaseIdentificationAgent'); const commit=vi.spyOn(commits,'commitTechniqueResultDurably');
-  hooks.query=new URLSearchParams({project:source.projectId,dataset:source.id,mode:'demo'});
+  hooks.query=new URLSearchParams({project:source.projectId,dataset:source.id,mode:'demo',run:saved.id});
   let tree=render('xrd','project'); tree=render('xrd','project');
   expect(findDataProps(tree).peakMarkers[0].fwhm).toBeUndefined();
   findButton(tree,'Peaks')(); tree=render('xrd','project');
