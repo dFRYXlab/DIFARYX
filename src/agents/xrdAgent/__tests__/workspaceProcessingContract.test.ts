@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_XRD_PARAMETERS } from '../../../config/xrdDefaults';
 import { buildWorkspaceXrdProcessingParams, flatToXrdParameters } from '../../../utils/xrdParameterAdapter';
-import { detect_xrd_peaks, preprocess_xrd, runXrdPhaseIdentificationAgent } from '../runner';
+import { correctXrdProcessingBaseline, detect_xrd_peaks, normalizeXrdProcessingPoints, preprocess_xrd, runXrdPhaseIdentificationAgent, selectedXrdProcessingPoints, smoothXrdProcessingPoints } from '../runner';
 import { XRD_PHASE_DATABASE } from '../../../data/xrdPhaseDatabase';
 import { createHash } from 'node:crypto';
 import { getDataset } from '../../../data/demoProjects';
@@ -230,5 +230,32 @@ describe('XRD workspace execution and scientific limits', () => {
     { matchTolerance: 0 }, { minMatchedPeaks: 2.5 }, { minCoverageRatio: 1.1 }, { minCandidateScore: Number.NaN },
   ])('rejects invalid execution parameters: %j', override => {
     expect(() => preprocess_xrd(signal([25]), { ...buildWorkspaceXrdProcessingParams(workspace()), ...override })).toThrow();
+  });
+});
+
+
+// U3a full-run hashes frozen at bfad480 before extraction; original P03-T2 goldens above remain unchanged.
+describe('U3a exact shared-kernel composition and complete numerical oracle', () => {
+  it.each([
+    ['none', 'none', '04ca0e11a0b3ee9651674cf9e269eaf9eb4dbffe58d26e0727dcad51be1d7098'],
+    ['none', 'moving_average', 'deda409becad3921ba4e24f2b18df27d2a4f4e230c6b54f71377924e0ddb1a31'],
+    ['polynomial', 'none', 'e12fe58fe79295d97cfaf84a896e6c030ae1eb98ebd2d73b43742f9345ccfed9'],
+    ['polynomial', 'moving_average', '5d942394d225697704a839c7cf4ff3ed6caebe68123ab8f195313f7c1a97a988'],
+    ['rolling_ball', 'none', '38b3a1cd1ed99767c98bd2330c843c6bb9a5301c84848e17f76804308add3f52'],
+    ['rolling_ball', 'moving_average', '310ab57ce4775c52332bbad6b1de63199b6dd1be6a154525c123cd5369d5b04e'],
+  ] as const)('preserves every full-result field for %s / %s', (baselineMethod, smoothingMethod, expected) => {
+    const dataset = getDataset('cufe2o4-sba15-xrd-demo')!;
+    const input = { datasetId: dataset.id, sampleName: dataset.sampleName, sourceLabel: dataset.fileName, dataPoints: structuredClone(dataset.dataPoints) };
+    const params = { ...buildWorkspaceXrdProcessingParams(workspace()), baselineMethod, smoothingMethod };
+    const original = structuredClone({ input, params });
+    const selected = selectedXrdProcessingPoints(input.dataPoints, params);
+    const smooth = smoothXrdProcessingPoints(selected, params);
+    const { baseline, corrected } = correctXrdProcessingBaseline(smooth, params);
+    const composed = normalizeXrdProcessingPoints(selected, smooth, baseline, corrected);
+    const full = runXrdPhaseIdentificationAgent(input, params);
+    expect(composed).toEqual(full.preprocessedData);
+    expect(detect_xrd_peaks(composed, params)).toEqual(full.detectedPeaks);
+    expect(createHash('sha256').update(JSON.stringify(full)).digest('hex')).toBe(expected);
+    expect({ input, params }).toEqual(original);
   });
 });
