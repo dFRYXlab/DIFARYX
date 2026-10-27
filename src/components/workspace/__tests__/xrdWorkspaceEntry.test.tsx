@@ -158,7 +158,9 @@ describe('WO-A raw source and explicit XRD Result selection', () => {
     tree = render(); tree = render(); execute.mockImplementation(() => { throw new Error('Isolated runtime failure'); });
     await button(tree, 'Reprocess Peaks').onClick(); tree = render(); tree = render();
     expect(execute).toHaveBeenCalledTimes(1); expect(commit).not.toHaveBeenCalled();
-    expect(graph(tree).externalData).toEqual(saved.outputData); expect(JSON.stringify(tree)).toContain('recorded-version');
+    expect(graph(tree).externalData).toEqual(saved.outputData);
+    button(tree, 'Evidence').onClick(); tree = render();
+    expect(JSON.stringify(tree)).toContain('recorded-version');
     expect(digest(datasets.getProcessingRuns())).toBe(before);
   });
   it('shows canonical uploaded raw points rather than stored features and preserves source bytes/names', async () => {
