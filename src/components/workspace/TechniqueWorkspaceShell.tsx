@@ -4349,6 +4349,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
               {xrdSavedRuns.map(run => <option key={run.id} value={run.id}>Saved result: {run.timestamp || run.id}</option>)}
             </select>
             <span className="min-w-0 truncate text-text-muted" title={datasetLabel}>{datasetLabel}</span>
+            <span aria-label="XRD scientific validation" className="text-[11px] text-text-muted">Scientific validation: {evidencePresentation.validationLabel}</span>
           </label>}
           {technique === 'xrd' && (xrdLocalCatalog.error || currentServerXrdCatalog?.error) && <p role="alert" className="shrink-0 px-2 text-xs text-amber-950">{xrdLocalCatalog.error || currentServerXrdCatalog?.error}</p>}
           {xrdSelectedRunUnavailable && <p role="alert" className="shrink-0 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">The selected result is unavailable for this dataset and project. No replacement result is displayed.</p>}

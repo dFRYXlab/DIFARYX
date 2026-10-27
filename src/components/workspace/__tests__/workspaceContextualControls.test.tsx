@@ -133,6 +133,7 @@ describe('U1/U2 existing Workspace contextual controls', () => {
       expect(controlIds(xrdControls(tree))).toEqual(expected.map(id => 'param-panel-' + id));
       expect(graph(tree).externalData).toEqual(initial.externalData);
       expect(graph(tree).peakMarkers).toEqual([]); expect(rail(tree).autoMode).toBe(auto);
+      expect(find(tree, node => node.props?.['aria-label'] === 'XRD scientific validation').props.children).toContain('Not run');
       expect(find(tree, node => node.type === XrdReferenceSelector) !== undefined).toBe(stage === 'match');
       expect(find(tree, node => node.type === 'button' && node.props.children === 'Run Step')).toBeUndefined();
       noWrites();
