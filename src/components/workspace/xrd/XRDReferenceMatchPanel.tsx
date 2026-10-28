@@ -1,3 +1,4 @@
+import { PeriodicTablePicker } from '../PeriodicTablePicker';
 /**
  * XRD Reference Match Panel (Phase R1C extraction)
  *
@@ -10,6 +11,11 @@ import React from 'react';
 import { FileText } from 'lucide-react';
 
 interface XRDReferenceMatchPanelProps {
+  referenceSetId?: string;
+  knownElements?: string;
+  declaredPhases?: string;
+  onKnownElementsChange?: (value: string) => void;
+  onDeclaredPhasesChange?: (value: string) => void;
   // Reference match parameters
   enabled: boolean;
   matchMode: string;
@@ -55,9 +61,9 @@ function Panel({ title, icon, children }: { title: string; icon: React.ReactNode
     <div className="rounded-sm border border-border bg-surface">
       <div className="flex items-center gap-1.5 border-b border-border px-2 py-1.5">
         <span className="text-text-muted">{icon}</span>
-        <h3 className="text-xs font-bold uppercase tracking-wide text-text-muted">{title}</h3>
+        <h3 className="text-sm font-semibold   text-text-muted">{title}</h3>
       </div>
-      <div className="space-y-2 px-2 py-2 text-[11px] leading-relaxed">{children}</div>
+      <div className="space-y-2 px-2 py-2 text-xs leading-relaxed">{children}</div>
     </div>
   );
 }
@@ -70,7 +76,7 @@ function XRDStatusText({ tone, children }: { tone: 'neutral' | 'info' | 'warning
   }[tone];
 
   return (
-    <p className={`rounded border px-2 py-1.5 text-[10px] leading-relaxed ${bgClass}`}>
+    <p className={`rounded border px-2 py-1.5 text-xs leading-relaxed ${bgClass}`}>
       {children}
     </p>
   );
@@ -78,7 +84,7 @@ function XRDStatusText({ tone, children }: { tone: 'neutral' | 'info' | 'warning
 
 function XRDToggleField({ label, checked, onChange }: { label: string; checked: boolean; onChange: (value: boolean) => void }) {
   return (
-    <label className="flex cursor-pointer items-center justify-between gap-2 text-[10px]">
+    <label className="flex cursor-pointer items-center justify-between gap-2 text-xs">
       <span className="font-semibold text-text-muted">{label}</span>
       <input
         type="checkbox"
@@ -102,12 +108,12 @@ function XRDSelectField({
   onChange: (value: string) => void;
 }) {
   return (
-    <label className="flex flex-col gap-1 text-[10px]">
+    <label className="flex flex-col gap-1 text-xs">
       <span className="font-semibold text-text-muted">{label}</span>
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="rounded border border-border bg-surface px-1.5 py-1 text-[10px] text-text-main focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+        className="rounded border border-border bg-surface h-8 px-2 text-sm text-text-main focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
       >
         {options.map((option) => (
           <option key={option.value} value={option.value}>
@@ -131,14 +137,14 @@ function XRDTextField({
   onChange: (value: string) => void;
 }) {
   return (
-    <label className="flex flex-col gap-1 text-[10px]">
+    <label className="flex flex-col gap-1 text-xs">
       <span className="font-semibold text-text-muted">{label}</span>
       <input
         type="text"
         value={value}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
-        className="rounded border border-border bg-surface px-1.5 py-1 text-[10px] text-text-main placeholder:text-text-muted/50 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+        className="rounded border border-border bg-surface h-8 px-2 text-sm text-text-main placeholder:text-text-muted/50 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
       />
     </label>
   );
@@ -162,7 +168,7 @@ function XRDNumberField({
   onChange: (value: number) => void;
 }) {
   return (
-    <label className="flex flex-col gap-1 text-[10px]">
+    <label className="flex flex-col gap-1 text-xs">
       <span className="flex items-center justify-between gap-2 font-semibold text-text-muted">
         {label}
         {unit && <span className="font-normal">{unit}</span>}
@@ -174,7 +180,7 @@ function XRDNumberField({
         max={max}
         step={step}
         onChange={(e) => onChange(parseFloat(e.target.value))}
-        className="rounded border border-border bg-surface px-1.5 py-1 text-[10px] text-text-main focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+        className="rounded border border-border bg-surface h-8 px-2 text-sm text-text-main focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
       />
     </label>
   );
@@ -182,7 +188,7 @@ function XRDNumberField({
 
 function Metric({ label, value }: { label: string; value: string | number }) {
   return (
-    <div className="flex items-baseline justify-between gap-2 text-[10px]">
+    <div className="flex items-baseline justify-between gap-2 text-xs">
       <span className="font-semibold text-text-muted">{label}</span>
       <span className="font-mono text-text-main">{value}</span>
     </div>
@@ -190,6 +196,7 @@ function Metric({ label, value }: { label: string; value: string | number }) {
 }
 
 export function XRDReferenceMatchPanel({
+  referenceSetId, knownElements = '', declaredPhases = '', onKnownElementsChange, onDeclaredPhasesChange,
   enabled,
   matchMode,
   referenceSource,
@@ -225,82 +232,35 @@ export function XRDReferenceMatchPanel({
   onRequireSampleContextForTargetedMatchChange,
 }: XRDReferenceMatchPanelProps) {
   return (
-    <Panel title="Reference candidate match" icon={<FileText size={13} />}>
-      <div className="space-y-1.5">
-        <XRDStatusText tone="info">XRD reference matching is candidate evidence only.</XRDStatusText>
-        <p className="text-[10px] text-text-muted">Known elements and declared phases are context hypotheses. Browser matching uses explicit candidate IDs, not the project name or those context fields. Reference source and named-set metadata do not verify catalogue provenance.</p>
-      </div>
-      <div className="mt-2 grid grid-cols-2 gap-2">
-        <div className="col-span-2">
-          <XRDToggleField
-            label="Reference match"
-            checked={enabled}
-            onChange={onEnabledChange}
-          />
+    <Panel title="Matching configuration" icon={<FileText size={14} />}>
+      <p className="text-xs text-text-muted">Candidate screening only; no phase identity or purity validation.</p>
+      <XRDToggleField label="Enable reference matching" checked={enabled} onChange={onEnabledChange}/>
+      <fieldset className="space-y-3"><legend className="mb-2 text-sm font-semibold">Declared sample context</legend>
+        {onKnownElementsChange && <PeriodicTablePicker label="Declared elements" value={knownElements} onChange={onKnownElementsChange} placeholder="Choose elements"/>}
+        {onDeclaredPhasesChange && <XRDTextField label="Declared phases" value={declaredPhases} onChange={onDeclaredPhasesChange} placeholder="User hypothesis, e.g. CuFe2O4"/>}
+        <p className="text-xs text-text-muted">Declarations inform context/readiness; they do not filter browser candidates. Candidate phase IDs do.</p>
+      </fieldset>
+      <fieldset className="mt-3 grid grid-cols-2 gap-3"><legend className="mb-2 text-sm font-semibold">Candidate search</legend>
+        <div className="col-span-2"><XRDSelectField label="Reference source" value={referenceSource} options={referenceSourceOptions} onChange={onReferenceSourceChange}/></div>
+        <div className="col-span-2"><XRDTextField label="Candidate phase IDs" value={(candidatePhaseIds || []).join(', ')} onChange={onCandidatePhaseIdsChange} placeholder="Empty searches all bundled entries"/></div>
+      </fieldset>
+      <details className="mt-2 text-xs"><summary className="cursor-pointer font-medium">Reference set metadata</summary><p className="mt-2 break-words">{referenceSetId || 'Not recorded'}. This label does not select a separate browser catalogue or verify reference provenance.</p></details>
+      <details className="mt-3 border-t border-border pt-3">
+        <summary className="cursor-pointer text-sm font-semibold">Matching criteria and advanced settings</summary>
+        <div className="mt-3 grid grid-cols-2 gap-3">
+          <XRDNumberField label="Position tolerance" value={toleranceTwoTheta} min={0} step={0.01} unit="° 2θ" onChange={onToleranceTwoThetaChange}/>
+          <XRDNumberField label="Minimum matched peaks" value={minMatchedPeaks} min={3} step={1} onChange={onMinMatchedPeaksChange}/>
+          <XRDNumberField label="Minimum coverage" value={minCoverageRatio} min={0} max={1} step={0.05} onChange={onMinCoverageRatioChange}/>
+          <XRDNumberField label="Minimum score" value={minScore} min={0} max={1} step={0.05} onChange={onMinScoreChange}/>
+          <div className="col-span-2"><XRDToggleField label="Relative-intensity comparison (unavailable)" checked={useRelativeIntensity} onChange={onUseRelativeIntensityChange}/>{useRelativeIntensity && <p role="status">Browser processing cannot use intensity-ratio matching. Turn it off to run a supported configuration.</p>}</div>
+          {useRelativeIntensity && <XRDNumberField label="Intensity tolerance" value={intensityToleranceRatio} min={0} step={0.05} onChange={onIntensityToleranceRatioChange}/>}
+          <div className="col-span-2"><XRDSelectField label="Search intent" value={matchMode} options={matchModeOptions} onChange={onMatchModeChange}/></div>
+          <div className="col-span-2"><XRDSelectField label="Application context" value={analysisMode} options={analysisModeOptions} onChange={onAnalysisModeChange}/></div>
+          {onRequireReferenceSetForMatchChange && <div className="col-span-2"><XRDToggleField label="Require reference set" checked={Boolean(requireReferenceSetForMatch)} onChange={onRequireReferenceSetForMatchChange}/></div>}
+          {onRequireSampleContextForTargetedMatchChange && <div className="col-span-2"><XRDToggleField label="Require declared context" checked={Boolean(requireSampleContextForTargetedMatch)} onChange={onRequireSampleContextForTargetedMatchChange}/></div>}
+          <div className="col-span-2"><XRDToggleField label="Unknown-search metadata" checked={allowUnknownSearch} onChange={onAllowUnknownSearchChange}/><p className="mt-2 text-xs text-text-muted">Search intent, application context, readiness checks and unknown-search metadata do not select a different browser algorithm. Candidate phase IDs and the numeric criteria above are passed to the runner. Non-curated sources remain subject to preflight.</p></div>
         </div>
-        <div className="col-span-2">
-          <XRDSelectField
-            label="Match mode"
-            value={matchMode}
-            options={matchModeOptions}
-            onChange={onMatchModeChange}
-          />
-        </div>
-        <div className="col-span-2 grid grid-cols-2 gap-2">
-          <XRDSelectField
-            label="Reference source"
-            value={referenceSource}
-            options={referenceSourceOptions}
-            onChange={onReferenceSourceChange}
-          />
-          <XRDSelectField
-            label="Analysis mode"
-            value={analysisMode}
-            options={analysisModeOptions}
-            onChange={onAnalysisModeChange}
-          />
-        </div>
-        <div className="col-span-2">
-          <XRDTextField
-            label="Candidate phase ids"
-            value={(candidatePhaseIds || []).join(', ')}
-            onChange={onCandidatePhaseIdsChange}
-            placeholder="e.g. cufe2o4, anatase_tio2"
-          />
-        </div>
-        {onRequireReferenceSetForMatchChange && (
-          <div className="col-span-2">
-            <XRDToggleField
-              label="Require reference set for match"
-              checked={Boolean(requireReferenceSetForMatch)}
-              onChange={onRequireReferenceSetForMatchChange}
-            />
-          </div>
-        )}
-        {onRequireSampleContextForTargetedMatchChange && (
-          <div className="col-span-2">
-            <XRDToggleField
-              label="Require sample context for targeted match"
-              checked={Boolean(requireSampleContextForTargetedMatch)}
-              onChange={onRequireSampleContextForTargetedMatchChange}
-            />
-          </div>
-        )}
-      </div>
-      
-      {/* Overview Metrics for Advanced Matching Parameters */}
-      <div className="mt-3 rounded border border-border bg-slate-50/50 p-2">
-        <h4 className="mb-2 text-[10px] font-semibold text-text-muted">Advanced parameters</h4>
-        <div className="space-y-1">
-          <Metric label="2theta tolerance" value={`${toleranceTwoTheta} deg`} />
-          <Metric label="Min matched peaks" value={minMatchedPeaks} />
-          <Metric label="Min coverage ratio" value={minCoverageRatio} />
-          <Metric label="Min score" value={minScore} />
-          <Metric label="Relative intensity" value={useRelativeIntensity ? 'Enabled' : 'Disabled'} />
-          {useRelativeIntensity && <Metric label="Intensity tolerance" value={intensityToleranceRatio} />}
-          <Metric label="Unknown search" value={allowUnknownSearch ? 'Enabled' : 'Disabled'} />
-        </div>
-      </div>
+      </details>
     </Panel>
   );
 }

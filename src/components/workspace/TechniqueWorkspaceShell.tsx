@@ -1,4 +1,4 @@
-import { xrdStagePanelIds } from '../../utils/workspaceStageInteraction';
+import { xrdStagePanelIds, projectXrdStageStates } from '../../utils/workspaceStageInteraction';
 import { getRecordStorage } from '../../utils/recordNamespace';
 import { useProjectContext } from '../../contexts/ProjectContext';
 import { formatFtirIntensity } from '../../utils/ftirSignalRepresentation';
@@ -64,7 +64,7 @@ import {
 } from '../../config/xrdParameterOptions';
 import { ParameterControlField } from './ParameterControlField';
 import { XrdScientificDataInspection } from './XrdScientificDataInspection';
-import { TechniqueEvidenceRail, MetadataRow } from './TechniqueEvidenceRail';
+import { TechniqueEvidenceRail } from './TechniqueEvidenceRail';
 import { PeriodicTablePicker } from './PeriodicTablePicker';
 import {
   getAnalysisSession,
@@ -184,7 +184,7 @@ import { FtirBoundaryPanel } from './ftir/FtirBoundaryPanel';
 import { RamanBoundaryPanel } from './raman/RamanBoundaryPanel';
 import { XRDLocalReferencePanel } from './xrd/XRDLocalReferencePanel';
 import { XRDReferenceMatchPanel } from './xrd/XRDReferenceMatchPanel';
-import { XrdMatchInspection, XrdReferenceSelector, xrdReferenceMarkers } from './xrd/XrdMatchInspection';
+import { XrdMatchInspection, XrdReferenceSelector, recordedXrdMatchParameters, xrdReferenceMarkers } from './xrd/XrdMatchInspection';
 import { XRDProcessingParametersPanel } from './xrd/XRDProcessingParametersPanel';
 import { saveXrdBackendEvidenceResult } from '../../data/xrdBackendEvidence';
 import { type UploadProgress } from '../../services/uploadService';
@@ -535,9 +535,9 @@ export function mapPipelineStatesToProcessingPipeline(
     if (state === 'done') status = 'completed';
     else if (state === 'active') status = 'active';
     else if (state === 'optional') status = 'skipped';
-    
+
     const existingStep = existingProcessingPipeline.find(p => p.id === step.id) || ({} as Partial<ProcessingPipelineStep>);
-    
+
     return {
       id: step.id,
       label: step.label,
@@ -1066,7 +1066,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
   const projectContext = useProjectContext();
   const isQuickMode = mode === 'quick';
   const config = useMemo(() => getTechniqueWorkspaceConfig(technique), [technique]);
-  const EvidenceDisclosure = technique === 'xrd' ? 'details' : 'div';
+  const EvidenceDisclosure = technique === 'xrd' ? React.Fragment : 'div';
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -1266,7 +1266,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
   const [xrdBackendResult, setXrdBackendResult] = useState<XRDNormalizedResult | null>(null);
   const [xrdBackendLoading, setXrdBackendLoading] = useState(false);
   const [xrdBackendError, setXrdBackendError] = useState<string | null>(null);
-  const [xrdProcessingError, setXrdProcessingError] = useState<string | null>(null);
+  const [xrdProcessingFailure, setXrdProcessingFailure] = useState<{ sourceKey: string; message: string } | null>(null);
   const [xrdExecutingSource, setXrdExecutingSource] = useState<string | null>(null);
   const xrdExecutionRef = useRef<string | null>(null);
   const [xrdBackendSaved, setXrdBackendSaved] = useState(false);
@@ -1278,6 +1278,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
     parameters: XrdProcessingParams;
     processingRunId?: string;
     selectionKey: string;
+    sourceProjectId: string;
   } | null>(null);
   const [serverSaveState, setServerSaveState] = useState<'unsaved' | 'saving' | 'saved' | 'failed' | 'completion-unknown' | 'processing-failed'>('unsaved');
   const commitDurably = async (input: CommitTechniqueProcessingRunInput) => {
@@ -1722,6 +1723,10 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
   const xpsRegionViewActive = technique === 'xps' && activeCenterTab === 'element-analysis' && selectedElement !== null;
   const [activeRightTab, setActiveRightTab] = useState<RightTab>(technique === 'xrd' ? 'Parameters' : 'Evidence');
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
+  const inspectorScrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (technique === 'xrd' && inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = 0;
+  }, [technique, activeRightTab, selectedStepId, xrdSelectionKey]);
 
   useEffect(() => {
     setSelectedStepId(null);
@@ -2098,6 +2103,8 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
     sourceAvailable: hasActiveTechniqueData && !workspaceSourceUnavailable && !xrdSelectedRunUnavailable,
     parametersSynchronized: xrdParametersSynchronized,
   };
+  const xrdProcessingError = xrdProcessingFailure?.sourceKey === xrdProcessingRequest.sourceKey ? xrdProcessingFailure.message : null;
+  const setXrdProcessingError = (message: string | null) => setXrdProcessingFailure(message ? { sourceKey: xrdProcessingRequest.sourceKey, message } : null);
   const xrdProcessingRequestRef = useRef(xrdProcessingRequest);
   xrdProcessingRequestRef.current = xrdProcessingRequest;
   const getXrdProcessingBlockReason = () => {
@@ -2232,7 +2239,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
     if (isUploadedContext && activeUploadedRun?.technique === 'XRD') {
       return savedUploadedXrdFeatures(activeUploadedRun);
     }
-    
+
     // PRIORITY 2: Structured detected peaks from backend
     if (xrdBackendResult?.raw?.detected_peaks && xrdBackendResult.raw.detected_peaks.length > 0) {
       return xrdBackendResult.raw.detected_peaks.map((peak, index) => xrdPeakToScientificFeature(peak as any, index));
@@ -2486,6 +2493,17 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
 
   // Regional previews have no evidence-write callback. Opening a view is not a scientific commit.
 
+  const inspectedSourcePoints = workspaceSourceUnavailable ? undefined : isUploadedContext
+    ? uploadHydrationState === 'AVAILABLE' && canonicalOwnerIdRef.current === activeHydrationRunId ? canonicalRawPoints ?? undefined : undefined
+    : resolvedWorkspaceDataset?.dataPoints;
+  const inspectedSourceProjectId = workspaceSourceUnavailable ? null : isUploadedContext
+    ? activeUploadedRun?.projectId ?? null : resolvedWorkspaceDataset?.projectId ?? null;
+  const inspectedSourceProjectTitle = inspectedSourceProjectId
+    ? project?.id === inspectedSourceProjectId ? project.title : projectContext?.projects?.find(item => item.id === inspectedSourceProjectId)?.title ?? inspectedSourceProjectId
+    : null;
+  const localAssociationPath = !workspaceSourceUnavailable && activeHydrationRunId && quickAnalysisSession?.technique === technique && quickAnalysisSession?.uploadedRunId === activeHydrationRunId
+    ? `/analysis/session/${encodeURIComponent(quickAnalysisSession.analysisId)}/attach` : null;
+  const recordedXrdParameters = currentXrdPipeline?.parameters ?? recordedXrdMatchParameters(savedDemoXrdRun);
   const demoLinkSuffix = project && effectiveWorkspaceMode !== 'user' ? '&mode=demo' : '';
   const evidenceRouteSearch = isUploadedContext
     ? buildEvidenceRouteSearch(routeContext)
@@ -2540,10 +2558,29 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
       detail: `Intensity ${technique === 'xps' ? `${formatXpsIntensity(feature.intensity)} · ${graphData?.yLabel ?? 'unit unavailable'}` : formatFtirIntensity(feature.intensity)}${feature.assignment ? `; candidate: ${feature.assignment}` : ''}` }))
     : mappedFeatureRows;
   const xrdExecutionSourceKey = `${sessionStorageKey}:${activeHydrationRunId ?? activeDemoDatasetId}`;
+  // Read projection only: existing source/run guards remain the authority for access.
+  const xrdStageProjection = projectXrdStageStates({
+    source: { projectId: xrdResultProjectId, datasetId: activeHydrationRunId ?? activeDemoDatasetId ?? '',
+      points: rawXrdPoints, available: !workspaceSourceUnavailable && !xrdSelectedRunUnavailable && hasActiveTechniqueData },
+    selectedRunId: currentXrdPipeline?.processingRunId ?? xrdSelectionKey,
+    record: xrdSavedRuns.find(run => run.id === (currentXrdPipeline?.processingRunId ?? xrdSelectionKey)),
+    live: currentXrdPipeline?.processingRunId ? {
+      runId: currentXrdPipeline.processingRunId, projectId: currentXrdPipeline.sourceProjectId,
+      datasetId: currentXrdPipeline.result.input.datasetId, inputPoints: currentXrdPipeline.result.input.dataPoints,
+      parameters: { ...currentXrdPipeline.parameters }, executionLog: currentXrdPipeline.result.executionLog,
+    } : null,
+    draft: { ...buildWorkspaceXrdProcessingParams(xrdParameters) },
+  });
+  // Whole-workflow computation is distinct from stage receipts and saved identity.
+  const currentXrdWorkflowCompleted = Boolean(currentXrdPipeline) && currentXrdPipeline?.sourceProjectId === xrdResultProjectId
+    && currentXrdPipeline.result.validation.ok && !workspaceSourceUnavailable
+    && currentXrdPipeline.result.input.dataPoints.length === rawXrdPoints.length
+    && currentXrdPipeline.result.input.dataPoints.every((point, index) => point.x === rawXrdPoints[index].x && point.y === rawXrdPoints[index].y);
   const processingStateLabel = technique === 'xrd' && xrdExecutingSource
     ? xrdExecutingSource === xrdExecutionSourceKey ? 'In progress' : 'Previous Dataset execution in progress'
     : technique === 'xrd' && xrdProcessingError ? 'Failed — displayed result unchanged'
-    : xrdRawView && usesServerScientificAuthority() ? 'No result selected'
+    : technique === 'xrd' ? xrdStageProjection.view === 'unavailable' ? 'Unavailable'
+      : currentXrdWorkflowCompleted ? 'Completed full workflow' : xrdStageProjection.view === 'raw' ? 'Raw source' : xrdStageProjection.persistence
     : (technique === 'ftir' || technique === 'raman' || technique === 'xps') && vibrationalProcessingError ? 'Failed — no new result'
     : (technique === 'ftir' || technique === 'raman' || technique === 'xps') && vibrationalProcessingBusy ? 'In progress'
     : usesServerScientificAuthority() ? serverScientificState : sessionState.pendingRecalculation
@@ -2975,7 +3012,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
         const updateSuccess = commitResult.uploadedRunUpdated;
 
         if (updateSuccess) {
-          setXrdPipelineResult({ datasetId: uploadedRun.id, peaks: annotatedPeaks, result, parameters: processingParams, processingRunId: commitResult.processingRun?.id, selectionKey: xrdSelectionKey });
+          setXrdPipelineResult({ datasetId: uploadedRun.id, peaks: annotatedPeaks, result, parameters: processingParams, processingRunId: commitResult.processingRun?.id, selectionKey: xrdSelectionKey, sourceProjectId: xrdResultProjectId });
           triggerReRead();
           setSessionState((prev) =>
             addLog(
@@ -3165,7 +3202,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
                 : '[params] Used default XRD parameters',
             ],
           });
-          setXrdPipelineResult({ datasetId: demoDatasetId, peaks: annotatedPeaks, result, parameters: processingParams, processingRunId: committed.processingRun?.id, selectionKey: xrdSelectionKey });
+          setXrdPipelineResult({ datasetId: demoDatasetId, peaks: annotatedPeaks, result, parameters: processingParams, processingRunId: committed.processingRun?.id, selectionKey: xrdSelectionKey, sourceProjectId: xrdResultProjectId });
           triggerReRead();
 
           setSessionState((prev) =>
@@ -3989,7 +4026,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
       persistWorkspaceSettings(sessionStorageKey, next);
       setSessionState(next);
       setWorkspaceSettingsError(null);
-      setWorkspaceSaveNotice(update.logMessage);
+      setWorkspaceSaveNotice(technique === 'xrd' ? 'Session settings saved on this browser. Scientific results are unchanged.' : update.logMessage);
     } catch {
       setWorkspaceSaveNotice(null);
       setWorkspaceSettingsError('Session settings could not be saved on this browser. Check browser storage before leaving. Scientific results have not been changed.');
@@ -4176,7 +4213,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
   };
 
   return (
-    <div className={`flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background ${technique === 'xps' ? 'xps-workspace' : technique === 'xrd' ? '[&_.uppercase]:normal-case [&_.tracking-wide]:tracking-normal [&_.tracking-wider]:tracking-normal' : ''}`}>
+    <div className={`flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background ${technique === 'xps' ? 'xps-workspace' : ''}`}>
       <header className={technique === 'xps' ? 'flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-white px-3 py-2' : 'flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border bg-white px-3'}>
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden whitespace-nowrap">
           <Link
@@ -4295,11 +4332,12 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
             nextIntent,
           }}
           pipelineStates={sessionState.pipelineStates}
+          xrdStages={technique === 'xrd' ? xrdStageProjection.stages : undefined}
           autoMode={sessionState.autoMode}
           onToggleAutoMode={toggleAutoMode}
           onSaveSession={saveSession}
           attachProjectPath="/workspace"
-          agentPath={agentPath}
+          agentPath={technique === 'xrd' && workspaceSourceUnavailable ? '' : agentPath}
           notebookPath={notebookPath}
           reportPath={reportPath}
           exportPath={analysisReturnPath}
@@ -4313,7 +4351,15 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
           onStepClick={handleStepClick}
           selectedStepId={technique === 'xrd' ? selectedStepId ?? 'calibration' : selectedStepId}
           contextRows={contextRows}
-          extraMetadata={undefined}
+          extraMetadata={technique === 'xrd' ? [
+            { label: 'Project', value: inspectedSourceProjectId ? <Link className="text-primary underline" to={`/project/${encodeURIComponent(inspectedSourceProjectId)}${usesServerScientificAuthority() ? '' : '?mode=demo'}`}>{inspectedSourceProjectTitle}</Link> : 'No verified project association' },
+            { label: 'Source', value: workspaceSourceUnavailable ? 'Unavailable' : isUploadedContext ? 'Imported source' : resolvedWorkspaceDataset?.processingState.imported ? 'Imported local dataset' : 'Demo example' },
+            { label: 'Points', value: inspectedSourcePoints?.length ?? 'Unavailable' },
+            { label: 'Provenance', value: <details className="text-xs"><summary className="cursor-pointer font-medium">Identity and import details</summary>
+                        <dl className="mt-2 space-y-2"><div><dt>Original axes and units</dt><dd><>{resolvedWorkspaceDataset?.xLabel ?? activeUploadedRun?.xAxisLabel ?? 'Not recorded'}<br/>{resolvedWorkspaceDataset?.yLabel ?? activeUploadedRun?.yAxisLabel ?? 'Not recorded'}</></dd></div><div><dt>Original coordinate range</dt><dd>{inspectedSourcePoints?.length ? `${inspectedSourcePoints.reduce((value, point) => Math.min(value, point.x), Infinity)} to ${inspectedSourcePoints.reduce((value, point) => Math.max(value, point.x), -Infinity)}` : 'Unavailable'}</dd></div><div><dt>Dataset</dt><dd className="break-all">{workspaceSourceUnavailable ? 'Unavailable' : activeHydrationRunId ?? resolvedWorkspaceDataset?.id ?? 'Not selected'}</dd></div><div><dt>Original filename</dt><dd className="break-words">{isUploadedContext ? activeUploadedRun?.fileName ?? 'Unavailable' : resolvedWorkspaceDataset?.fileName ?? 'Unavailable'}</dd></div><div><dt>Recorded import/acquisition date</dt><dd>{activeUploadedRun?.createdAt ?? resolvedWorkspaceDataset?.metadata.date ?? 'Not recorded'}</dd></div><div><dt>Source-byte SHA-256</dt><dd className="break-all">{activeUploadedRun?.datasetSha256 ?? (isUploadedContext ? 'Not recorded' : 'Not retained for this Demo source')}</dd></div><div><dt>Original sample</dt><dd>{activeUploadedRun?.sampleIdentity ?? resolvedWorkspaceDataset?.sampleName ?? 'Not recorded'}</dd></div><div><dt>Operator</dt><dd>{resolvedWorkspaceDataset?.metadata.operator ?? 'Not recorded'}</dd></div><div><dt>Source notes</dt><dd>{resolvedWorkspaceDataset?.metadata.notes ?? 'Not recorded'}</dd></div></dl>
+                      </details> },
+            { label: 'Association', value: <section aria-label="Spectrum project insertion" className="space-y-2"><span title="No canonical insertion or move operation is implemented; Dataset ownership is unchanged.">Project insertion unavailable</span>{localAssociationPath && <><Link className="block font-medium text-primary underline" to={localAssociationPath}>Associate local session</Link><span className="block text-text-muted">Session only; does not insert or move the spectrum.</span></>}</section> },
+          ] : undefined}
           onInspectSource={technique === 'xrd' ? () => handleStepClick('calibration') : undefined}
 
         />
@@ -4343,6 +4389,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
                 next.delete('run'); next.delete('runId'); next.delete('canonicalRun'); next.delete('reproduce');
                 if (event.target.value) next.set(usesServerScientificAuthority() ? 'canonicalRun' : 'run', event.target.value);
                 setXrdPipelineResult(null); setXrdSelectedFeature(null); setXrdReferenceSelection(null);
+                setActiveRightTab(event.target.value ? 'Evidence' : 'Parameters');
                 navigate(`?${next.toString()}`);
               }}>
               <option value="">Raw source</option>
@@ -4350,8 +4397,10 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
               {xrdSavedRuns.map(run => <option key={run.id} value={run.id}>Saved result: {run.timestamp || run.id}</option>)}
             </select>
             <span className="min-w-0 truncate text-text-muted" title={datasetLabel}>{datasetLabel}</span>
+            <span aria-label="XRD workflow persistence" className="text-[11px] text-text-muted">{xrdStageProjection.persistence}</span>
             <span aria-label="XRD scientific validation" className="text-[11px] text-text-muted">Scientific validation: {evidencePresentation.validationLabel}</span>
           </label>}
+          {technique === 'xrd' && (xrdStageProjection.draftChanged || (sessionState.storageKey === sessionStorageKey && sessionState.pendingRecalculation)) && <p role="status" aria-label="XRD draft state" className="shrink-0 px-2 text-xs text-amber-950">Draft: Pending recalculation. {xrdRawView ? 'No processing result selected.' : 'The displayed Result and its recorded parameters are unchanged.'}</p>}
           {technique === 'xrd' && (xrdLocalCatalog.error || currentServerXrdCatalog?.error) && <p role="alert" className="shrink-0 px-2 text-xs text-amber-950">{xrdLocalCatalog.error || currentServerXrdCatalog?.error}</p>}
           {xrdSelectedRunUnavailable && <p role="alert" className="shrink-0 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">The selected result is unavailable for this dataset and project. No replacement result is displayed.</p>}
           {xrdPreflightReason && <p id="xrd-processing-preflight" role="status" aria-label="XRD processing availability" className="shrink-0 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
@@ -4451,7 +4500,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
                       type="button"
                       title={technique === 'xps' && tab.id === 'element-analysis' ? 'Survey-derived regional preview; not validated fitting or chemical-state determination' : tab.label}
                       onClick={() => { setActiveCenterTab(tab.id); if (technique === 'xrd' && tab.id === 'match') handleStepClick('match'); }}
-                      className={`shrink-0 rounded px-1.5 py-1 text-[10px] font-bold uppercase tracking-wide transition-colors ${activeCenterTab === tab.id
+                      className={`shrink-0 rounded px-1.5 py-1 ${technique === 'xrd' ? 'text-xs font-medium' : 'text-[10px] font-bold uppercase tracking-wide'} transition-colors ${activeCenterTab === tab.id
                         ? 'bg-primary text-white'
                         : 'text-text-muted hover:bg-white hover:text-text-main'
                         }`}
@@ -4864,14 +4913,14 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
             <div className="border-b border-border px-3 py-2">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <div>
-                  <p className="text-xs font-semibold text-text-main">{technique === 'xrd' ? 'Inspector' : 'Controls'}</p>
+                  <p className={technique === 'xrd' ? 'text-sm font-semibold text-text-main' : 'text-xs font-semibold text-text-main'}>{technique === 'xrd' ? 'Inspector' : 'Controls'}</p>
                   {technique !== 'xrd' && <p className="text-[9px] text-text-muted">Preferred width {paneLayout.rightPanelWidth}px</p>}
                 </div>
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() => updatePaneLayout({ rightPanelCollapsed: true, graphFocusMode: false })}
-                    className="h-6 rounded border border-border bg-background px-2 text-[9px] font-bold text-text-muted hover:text-primary"
+                    className={technique === 'xrd' ? 'h-8 rounded border border-border bg-background px-2 text-xs font-semibold text-text-muted hover:text-primary' : 'h-6 rounded border border-border bg-background px-2 text-[9px] font-bold text-text-muted hover:text-primary'}
                     title="Collapse panel"
                   >
                     Collapse
@@ -4879,7 +4928,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
                   <button
                     type="button"
                     onClick={() => setPanePreset('focusGraph')}
-                    className="h-6 rounded border border-border bg-background px-2 text-[9px] font-bold text-text-muted hover:text-primary"
+                    className={technique === 'xrd' ? 'h-8 rounded border border-border bg-background px-2 text-xs font-semibold text-text-muted hover:text-primary' : 'h-6 rounded border border-border bg-background px-2 text-[9px] font-bold text-text-muted hover:text-primary'}
                     title="Focus graph"
                   >
                     Focus Graph
@@ -4892,7 +4941,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
                     key={tab}
                     type="button"
                     onClick={() => setActiveRightTab(tab)}
-                    className={`rounded px-1.5 py-1.5 text-[9px] font-bold transition-colors ${activeRightTab === tab
+                    className={`rounded px-1.5 ${technique === 'xrd' ? 'h-8 text-xs font-medium' : 'py-1.5 text-[9px] font-bold'} transition-colors ${activeRightTab === tab
                       ? 'bg-primary text-white'
                       : 'text-text-muted hover:bg-surface-hover hover:text-text-main'
                       }`}
@@ -4903,7 +4952,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
               </div>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            <div ref={inspectorScrollRef} className="min-h-0 flex-1 overflow-y-auto p-3">
               {technique !== 'xrd' && !xrdRawView && <details className="group mb-3 rounded border border-border bg-background" open>
                 <summary className="flex h-8 cursor-pointer list-none items-center justify-between px-2.5 text-[10px] font-bold text-text-main [&::-webkit-details-marker]:hidden">
                   <span className="inline-flex items-center gap-1.5"><FileText size={12} className="text-primary" /> {technique === 'xps' ? 'Survey result' : 'Output'}</span>
@@ -4919,26 +4968,24 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
 
               {activeRightTab === 'Evidence' && (
                 <>
-                  {technique === 'xrd' && <>
-                    <p className="mb-3 text-xs">{xrdRawView ? 'Raw source; no processing result selected.' : evidencePresentation.featureLabel} <span className="text-text-muted">{evidencePresentation.validationLabel}</span></p>
-          {technique === 'xrd' && !workspaceSourceUnavailable && (currentXrdPipeline || savedDemoXrdRun) && <details className="shrink-0 break-words px-2 text-[11px] text-text-muted"><summary className="cursor-pointer font-medium">Applied result · {resolvedWorkspaceDataset?.fileName ?? datasetLabel}</summary><p>
-            Displayed processing run: {currentXrdPipeline ? currentXrdPipeline.processingRunId ?? 'Acknowledged run ID unavailable' : savedDemoXrdRun?.id}.
-            {currentXrdPipeline && <> Algorithm: {currentXrdPipeline.parameters.algorithmVersion}.</>}
-            {!usesServerScientificAuthority() && <> Browser-local Demo record; processing does not establish scientific validation.</>}
-          </p></details>}
-          {!workspaceSourceUnavailable && displayedParameterRows.length > 0 && <details className="shrink-0 px-2 text-[11px] text-text-muted">
-            <summary className="cursor-pointer focus-visible:outline focus-visible:outline-primary">Parameters recorded for displayed data</summary>
-            <p>Parameter edits remain pending until processing succeeds. Recorded parameters do not establish scientific validation. Older saved records may include requested controls without complete execution metadata.</p>
-            <dl className="grid max-h-40 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-3 overflow-auto py-1">
-              {displayedParameterRows.map(row => <React.Fragment key={row.label}><dt>{row.label}</dt><dd className="break-words font-mono text-text-main">{row.value}</dd></React.Fragment>)}
-            </dl>
-          </details>}
+                  {technique === 'xrd' && !workspaceSourceUnavailable && <section aria-label="Selected XRD evidence" className="space-y-3 text-xs">
+                    <h2 className="text-sm font-semibold">{xrdRawView ? 'No Result selected' : 'Recorded evidence'}</h2>
+                    {xrdRawView ? <p className="text-text-muted">Source annotations are not computed evidence.</p> : <>
+                      <dl className="grid grid-cols-2 gap-x-3 gap-y-2"><div><dt className="text-text-muted">Features</dt><dd className="text-base font-semibold tabular-nums">{xrdInspectionFeatures.length}</dd></div><div><dt className="text-text-muted">Processing</dt><dd>{processingStateLabel}</dd></div><div><dt className="text-text-muted">Baseline</dt><dd>{String(recordedXrdParameters?.baselineMethod ?? 'Not recorded')}</dd></div><div><dt className="text-text-muted">Smoothing</dt><dd>{String(recordedXrdParameters?.smoothingMethod ?? 'Not recorded')}</dd></div></dl>
+                      <div role="region" aria-label="Recorded feature values" tabIndex={0} className="max-h-52 overflow-auto border-y border-border focus-visible:outline focus-visible:outline-primary">
+                        <table className="w-full text-left text-xs tabular-nums"><caption className="py-2 text-left font-medium">Recorded peaks</caption><thead className="sticky top-0 bg-surface"><tr><th scope="col" className="py-1 font-medium">2θ (°)</th><th scope="col" className="py-1 text-right font-medium">Intensity (a.u.)</th></tr></thead><tbody>{xrdInspectionFeatures.map(feature => <tr key={feature.id} className={xrdInspectedFeature?.id === feature.id ? 'bg-primary/10' : 'hover:bg-surface-hover'}><td className="border-t border-border/60"><button type="button" disabled={!feature.id} aria-label={`Inspect feature ${feature.id}`} aria-pressed={xrdInspectedFeature?.id === feature.id} onClick={() => selectXrdFeature(feature.id ?? null)} className="min-h-8 w-full text-left font-medium text-primary focus-visible:outline focus-visible:outline-primary">{formatXrdMeasurement(feature.position,3)}</button></td><td className="border-t border-border/60 text-right">{formatXrdMeasurement(feature.intensity,1)}</td></tr>)}</tbody></table>
+                        {xrdInspectionFeatures.length === 0 && <p className="py-2 text-text-muted">No detected features.</p>}
+                      </div>
+                      {xrdInspectedFeature && <dl className="grid grid-cols-2 gap-2"><div><dt className="text-text-muted">Breadth estimate (°)</dt><dd>{xrdWidthLimitations.get(xrdInspectedFeature.id) ? 'Unavailable' : formatXrdMeasurement(xrdInspectedFeature.fwhm,3)}</dd></div><div><dt className="text-text-muted">d (Å)</dt><dd>{formatXrdMeasurement(xrdInspectedFeature.dSpacing,4)}</dd></div></dl>}
+                      {xrdInspectedFeature && xrdWidthLimitations.get(xrdInspectedFeature.id) && <p role="status" className="text-amber-900">{xrdWidthLimitations.get(xrdInspectedFeature.id)}</p>}
 
-                    <details className="my-3"><summary className="cursor-pointer text-xs font-semibold">Parameter history</summary><ParameterHistoryPanel projectId={projectId ?? null} technique="xrd"/></details>
-                  </>}
+                      <dl className="space-y-2 border-t border-border pt-2"><div className="flex justify-between gap-3"><dt>Phase validation</dt><dd>Not established</dd></div><div className="flex justify-between gap-3"><dt>Measurement uncertainty</dt><dd>Unavailable</dd></div><div className="flex justify-between gap-3"><dt>Human review</dt><dd>Not established by processing</dd></div></dl>
+                      <details className="border-t border-border pt-2"><summary className="cursor-pointer font-medium">Parameters recorded for displayed data</summary><dl className="mt-2 space-y-2"><div><dt className="text-text-muted">Displayed processing run:</dt><dd className="break-all">{currentXrdPipeline?.processingRunId ?? savedDemoXrdRun?.id ?? 'Not recorded'}</dd></div><div><dt className="text-text-muted">Algorithm</dt><dd className="break-all">{String(recordedXrdParameters?.algorithmVersion ?? savedDemoXrdRun?.parameters.algorithmVersion ?? 'Not recorded')}</dd></div></dl><p className="my-2 text-text-muted">Half-height breadth only; no fitted or instrument-corrected width. Older records may lack effective settings.</p><dl className="grid max-h-48 grid-cols-2 gap-2 overflow-auto py-2">{displayedParameterRows.map(row => <React.Fragment key={row.label}><dt>{row.label}</dt><dd className="break-words">{row.value}</dd></React.Fragment>)}</dl></details>
+                    </>}
+                    <details className="border-t border-border pt-2"><summary className="cursor-pointer font-medium">Parameter history</summary><ParameterHistoryPanel projectId={projectId ?? null} technique="xrd"/></details>
+                  </section>}
                   <EvidenceDisclosure>
-                    {technique === 'xrd' && <summary className="cursor-pointer text-xs font-semibold">Evidence and backend details</summary>}
-                  <EvidencePanel
+                  {(technique !== 'xrd' || isXrdBackendEnabled || workspaceSourceUnavailable) && <EvidencePanel
                     config={config}
                     focusedEvidence={workspaceSourceUnavailable ? null : focusedEvidence}
                     featureRows={displayedEvidenceRows}
@@ -4956,7 +5003,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
                     xrdBackendSaved={xrdBackendSaved}
                     datasetContext={xrdDatasetContext}
                     serverProjectTitle={usesServerScientificAuthority() ? projectContext?.selectedProject?.title : undefined}
-                  />
+                  />}
                   </EvidenceDisclosure>
                   <details className="group mt-3 rounded border border-border bg-background">
                     <summary className="flex h-8 cursor-pointer list-none items-center justify-between px-2.5 text-[10px] font-bold text-text-main [&::-webkit-details-marker]:hidden">
@@ -4971,6 +5018,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
                         traceId={activeHydrationRunId ?? activeDemoDatasetId ?? 'Not selected'}
                         datasetStatus={datasetStatus}
                         sessionState={sessionState}
+                        xrdProjection={technique === 'xrd' ? xrdStageProjection : undefined}
                       />
                     </div>
                   </details>
@@ -4983,8 +5031,7 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
                   {technique === 'xrd' && <>
                     {(!selectedStepId || selectedStepId === 'calibration' || selectedStepId === 'match') && <h2 className="mb-3 text-sm font-semibold">{config.pipeline.find(step => step.id === (selectedStepId ?? 'calibration'))?.label}</h2>}
                     {(!selectedStepId || selectedStepId === 'calibration') && <section aria-label="Dataset context" className="mb-3 space-y-3 [&_.uppercase]:normal-case [&_.tracking-wide]:tracking-normal">
-            <div>
-              <p className="mb-2 text-xs text-text-muted">{resolvedWorkspaceDataset?.processingState.imported ? 'Imported source' : 'Demo source'}; scientific validation not performed.</p>
+      <div>
               <div className="grid grid-cols-1 gap-1">
                 <XRDTextField
                   label="Sample name"
@@ -4993,26 +5040,10 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
                   placeholder={project?.title || "e.g. CoFe2O4/SBA-15"}
                   variant="compact"
                 />
-                <PeriodicTablePicker
-                  label="Provided Elements"
-                  value={xrdDatasetContext.knownElements.join(', ')}
-                  onChange={(value) => setXrdDatasetContext(current => ({ ...current, knownElements: parseXrdListInput(value) }))}
-                  placeholder="e.g. Co, Fe, O, Si"
-                  variant="compact"
-                />
-                <XRDTextField
-                  label="Declared phases"
-                  value={xrdDatasetContext.declaredPhases.join(', ')}
-                  onChange={(value) => setXrdDatasetContext(current => ({ ...current, declaredPhases: parseXrdListInput(value) }))}
-                  placeholder="e.g. CoFe2O4, SBA-15"
-                  variant="compact"
-                />
+                <p className="text-xs text-text-muted">Declared context; original source unchanged.</p>
               </div>
             </div>
-          {!isUploadedContext && resolvedWorkspaceDataset && technique === 'xrd' && <details className="shrink-0 break-words px-2 text-[11px] text-text-muted"><summary className="cursor-pointer">Source identity and provenance</summary><p>
-            Source: {resolvedWorkspaceDataset.processingState.imported ? 'Imported local dataset' : 'Demo dataset'} · {projectId} / {resolvedWorkspaceDataset.id}. Raw source: {resolvedWorkspaceDataset.dataPoints.length} points; {resolvedWorkspaceDataset.xLabel}; {resolvedWorkspaceDataset.yLabel}.
-            {evidenceSource?.datasetId && evidenceSource.datasetId !== resolvedWorkspaceDataset.id && <> Project context reference: {evidenceSource.datasetId}; separate from this selected dataset.</>}
-          </p><p className="break-words">Original filename: {resolvedWorkspaceDataset.fileName}</p></details>}
+
                       <details><summary className="cursor-pointer text-xs font-semibold">Graph layout</summary><GraphLayoutPanel paneLayout={paneLayout} onPreset={setPanePreset} onRestore={restorePaneLayout} onWidthChange={width => updatePaneLayout({ rightPanelWidth: width, rightPanelCollapsed: false, graphFocusMode: false })}/></details>
                     </section>}
                     {selectedStepId === 'match' && <section aria-label="Reference inspection" className="mb-3 space-y-3">
@@ -5072,6 +5103,8 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
                   <XRDBoundaryPanel
                     allowIdentityClaim={xrdParameters.boundary.allowIdentityClaim}
                     allowPhasePurityClaim={xrdParameters.boundary.allowPhasePurityClaim}
+                    hasResult={!xrdRawView}
+                    sourceUnavailable={workspaceSourceUnavailable}
                     boundaryNotes={xrdBackendResult?.referenceMatchV2 ? getReferenceMatchBoundaryNotes(xrdBackendResult.referenceMatchV2) : REFERENCE_MATCH_V2_BOUNDARY_NOTES}
                   />
                 ) : technique === 'xps' ? (
@@ -5281,12 +5314,12 @@ function XRDReferenceCandidateEvidence({
     return (
       <Panel title="Reference Candidate Evidence" icon={<Search size={13} />}>
         <div className="rounded border border-dashed border-border bg-slate-50/50 p-3 text-center">
-          <p className="text-xs font-bold text-slate-500">Reference Matching Not Yet Executed</p>
-          <p className="mt-1 text-[10px] leading-relaxed text-slate-400">
+          <p className="text-xs font-semibold text-slate-500">Reference Matching Not Yet Executed</p>
+          <p className="mt-1 text-xs leading-relaxed text-slate-400">
             User has not run reference matching. Apply parameters to run a backend reference matching check.
           </p>
         </div>
-        <div className="mt-2 space-y-1 rounded border border-border bg-background p-2 text-[10px]">
+        <div className="mt-2 space-y-1 rounded border border-border bg-background p-2 text-xs">
           <div className="flex justify-between">
             <span className="font-semibold text-text-dim">Material System:</span>
             <span className="font-medium text-text-main">{materialSystem}</span>
@@ -5297,7 +5330,7 @@ function XRDReferenceCandidateEvidence({
           </div>
           <div className="flex justify-between">
             <span className="font-semibold text-text-dim">Reference Status:</span>
-            <span className="font-semibold text-slate-500 uppercase tracking-wider">
+            <span className="font-semibold text-slate-500  ">
               Not Executed
             </span>
           </div>
@@ -5311,12 +5344,12 @@ function XRDReferenceCandidateEvidence({
     return (
       <Panel title="Reference Candidate Evidence" icon={<Search size={13} />}>
         <div className="rounded border border-red-200 bg-red-50/50 p-3 text-center">
-          <p className="text-xs font-bold text-red-700">Reference Matching Unavailable</p>
-          <p className="mt-1 text-[10px] leading-relaxed text-red-800/80">
+          <p className="text-xs font-semibold text-red-700">Reference Matching Unavailable</p>
+          <p className="mt-1 text-xs leading-relaxed text-red-800/80">
             No approved reference patterns were found for the current material system.
           </p>
         </div>
-        <div className="mt-2 space-y-1 rounded border border-border bg-background p-2 text-[10px]">
+        <div className="mt-2 space-y-1 rounded border border-border bg-background p-2 text-xs">
           <div className="flex justify-between">
             <span className="font-semibold text-text-dim">Material System:</span>
             <span className="font-medium text-text-main">{materialSystem}</span>
@@ -5327,7 +5360,7 @@ function XRDReferenceCandidateEvidence({
           </div>
           <div className="flex justify-between">
             <span className="font-semibold text-text-dim">Reference Status:</span>
-            <span className="font-bold text-red-600 uppercase tracking-wider">
+            <span className="font-semibold text-red-600  ">
               Unavailable
             </span>
           </div>
@@ -5341,12 +5374,12 @@ function XRDReferenceCandidateEvidence({
     return (
       <Panel title="Reference Candidate Evidence" icon={<Search size={13} />}>
         <div className="rounded border border-amber-200 bg-amber-50/50 p-3 text-center">
-          <p className="text-xs font-bold text-amber-800">No Match Found</p>
-          <p className="mt-1 text-[10px] leading-relaxed text-amber-900/80">
+          <p className="text-xs font-semibold text-amber-800">No Match Found</p>
+          <p className="mt-1 text-xs leading-relaxed text-amber-900/80">
             Curated reference database scanned, but no candidates met the matching thresholds.
           </p>
         </div>
-        <div className="mt-2 space-y-1 rounded border border-border bg-background p-2 text-[10px]">
+        <div className="mt-2 space-y-1 rounded border border-border bg-background p-2 text-xs">
           <div className="flex justify-between">
             <span className="font-semibold text-text-dim">Material System:</span>
             <span className="font-medium text-text-main">{materialSystem}</span>
@@ -5357,7 +5390,7 @@ function XRDReferenceCandidateEvidence({
           </div>
           <div className="flex justify-between">
             <span className="font-semibold text-text-dim">Reference Status:</span>
-            <span className="font-bold text-amber-600 uppercase tracking-wider">
+            <span className="font-semibold text-amber-600  ">
               No Match
             </span>
           </div>
@@ -5368,7 +5401,7 @@ function XRDReferenceCandidateEvidence({
 
   return (
     <Panel title="Reference Candidate Evidence" icon={<Search size={13} />}>
-      <div className="space-y-2 text-[11px]">
+      <div className="space-y-2 text-xs">
         <div className="space-y-1">
           <Metric label="Status" value={referenceMatch.status || 'Not available'} />
           <Metric label="Claim level" value={referenceMatch.claim_level || 'Not available'} />
@@ -5386,23 +5419,23 @@ function XRDReferenceCandidateEvidence({
 
         {referenceMatch.reason && (referenceMatch.status === 'blocked' || referenceMatch.status === 'unavailable' || referenceMatch.status === 'no_match') && (
           <div className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5">
-            <p className="text-[9px] font-bold uppercase tracking-wide text-amber-900">Status note</p>
-            <p className="mt-1 text-[10px] leading-relaxed text-amber-900">{referenceMatch.reason}</p>
+            <p className="text-xs font-semibold   text-amber-900">Status note</p>
+            <p className="mt-1 text-xs leading-relaxed text-amber-900">{referenceMatch.reason}</p>
           </div>
         )}
 
         {visibleMatchedPeaks.length > 0 && (
           <div className="space-y-1">
-            <p className="text-[9px] font-bold uppercase tracking-wide text-text-muted">Matched peak candidates</p>
+            <p className="text-xs font-semibold   text-text-muted">Matched peak candidates</p>
             <div className="overflow-x-auto rounded border border-border">
-              <table className="min-w-full table-fixed text-[9px]">
+              <table className="min-w-full table-fixed text-xs">
                 <thead className="bg-surface text-text-muted">
                   <tr>
-                    <th className="px-1.5 py-1 text-left font-bold">Measured 2theta</th>
-                    <th className="px-1.5 py-1 text-left font-bold">Reference 2theta</th>
-                    <th className="px-1.5 py-1 text-left font-bold">Delta 2theta</th>
-                    <th className="px-1.5 py-1 text-left font-bold">hkl</th>
-                    <th className="px-1.5 py-1 text-left font-bold">Ref. intensity</th>
+                    <th className="px-1.5 py-1 text-left font-semibold">Measured 2theta</th>
+                    <th className="px-1.5 py-1 text-left font-semibold">Reference 2theta</th>
+                    <th className="px-1.5 py-1 text-left font-semibold">Delta 2theta</th>
+                    <th className="px-1.5 py-1 text-left font-semibold">hkl</th>
+                    <th className="px-1.5 py-1 text-left font-semibold">Ref. intensity</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -5419,7 +5452,7 @@ function XRDReferenceCandidateEvidence({
               </table>
             </div>
             {matchedPeaks.length > visibleMatchedPeaks.length && (
-              <p className="text-[9px] font-semibold text-text-muted">
+              <p className="text-xs font-semibold text-text-muted">
                 Showing first {visibleMatchedPeaks.length} of {matchedPeaks.length} matched peak candidates.
               </p>
             )}
@@ -5427,8 +5460,8 @@ function XRDReferenceCandidateEvidence({
         )}
 
         <div className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5">
-          <p className="text-[9px] font-bold uppercase tracking-wide text-amber-900">Claim boundary</p>
-          <ul className="mt-1 space-y-0.5 text-[10px] leading-relaxed text-amber-900">
+          <p className="text-xs font-semibold   text-amber-900">Claim boundary</p>
+          <ul className="mt-1 space-y-0.5 text-xs leading-relaxed text-amber-900">
             {boundaryNotes.map((note) => (
               <li key={note}>- {note}</li>
             ))}
@@ -5446,19 +5479,19 @@ function ParameterHistoryPanel({ projectId, technique }: { projectId: string | n
   if (history.length === 0) {
     return (
       <Panel title="Parameter history" icon={<RotateCcw size={13} />}>
-        <div className="text-[10px] text-text-muted p-1">No browser parameter edits recorded for this project. Applied scientific settings are recorded separately with the processing run.</div>
+        <div className="text-xs text-text-muted p-1">No browser parameter edits recorded for this project. Applied scientific settings are recorded separately with the processing run.</div>
       </Panel>
     );
   }
 
   return (
     <Panel title="Parameter history" icon={<RotateCcw size={13} />}>
-      <p className="mb-1 text-[10px] text-text-muted">Browser edit history for this project; may include other datasets. This is not proof of scientific execution.</p>
+      <p className="mb-1 text-xs text-text-muted">Browser edit history for this project; may include other datasets. This is not proof of scientific execution.</p>
       <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
         {history.map((entry, idx) => {
           const dateLabel = new Date(entry.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
           return (
-            <div key={idx} className="rounded bg-surface-hover/30 p-1.5 text-[10px] leading-tight border border-border/50">
+            <div key={idx} className="rounded bg-surface-hover/30 p-1.5 text-xs leading-tight border border-border/50">
               <div className="flex justify-between text-text-muted mb-0.5 font-semibold">
                 <span className="truncate max-w-[120px]" title={entry.parameter}>
                   {entry.parameter === 'all_parameters' ? 'All parameters' : entry.parameter}
@@ -5468,7 +5501,7 @@ function ParameterHistoryPanel({ projectId, technique }: { projectId: string | n
               <div className="flex items-center gap-1 text-text-main">
                 <span className="text-red-600 truncate max-w-[80px] inline-block font-mono" title={String(entry.oldValue)}>{String(entry.oldValue)}</span>
                 <span className="text-text-muted font-mono">&rarr;</span>
-                <span className="text-emerald-700 font-bold truncate max-w-[80px] inline-block font-mono" title={String(entry.newValue)}>{String(entry.newValue)}</span>
+                <span className="text-emerald-700 font-semibold truncate max-w-[80px] inline-block font-mono" title={String(entry.newValue)}>{String(entry.newValue)}</span>
               </div>
             </div>
           );
@@ -6076,7 +6109,7 @@ function XRDParametersPanel({
         );
       case 'range_radiation':
         return (
-          <Panel title="Range and radiation" icon={<FlaskConical size={13} />}>
+          <XRDParameterSection title="Range and radiation" icon={<FlaskConical size={13} />}>
             <div className="grid grid-cols-2 gap-2">
               <XRDNumberField
                 label="2θ minimum"
@@ -6106,11 +6139,11 @@ function XRDParametersPanel({
                 onChange={(wavelengthAngstrom) => updateParameterStage('radiation', { wavelengthAngstrom })}
               />
             </div>
-          </Panel>
+          </XRDParameterSection>
         );
       case 'baseline':
         return (
-          <Panel title="Baseline" icon={<GitBranch size={13} />}>
+          <XRDParameterSection title="Baseline" icon={<GitBranch size={13} />}>
             <details className="mb-2 text-xs text-text-muted"><summary className="cursor-pointer">Baseline method details</summary><p>Asymmetric LS is unavailable in the browser and fails explicitly. Lambda and p are configuration only; supported browser baselines use their existing fixed settings.</p></details>
             <div className="grid grid-cols-2 gap-2">
               <div className="col-span-2">
@@ -6139,11 +6172,11 @@ function XRDParametersPanel({
                 onChange={(p) => updateParameterStage('baseline', { p })}
               />
             </div>
-          </Panel>
+          </XRDParameterSection>
         );
       case 'smooth':
         return (
-          <Panel title="Smoothing" icon={<GitBranch size={13} />}>
+          <XRDParameterSection title="Smoothing" icon={<GitBranch size={13} />}>
             <details className="mb-2 text-xs text-text-muted"><summary className="cursor-pointer">Smoothing requirements</summary><p>Moving Average uses a point window. Savitzky–Golay requires evenly spaced, distinct coordinates and an order below the odd window size; irregular sources fail without resampling or substitution.</p></details>
             <div className="grid grid-cols-2 gap-2">
               <div className="col-span-2">
@@ -6172,12 +6205,12 @@ function XRDParametersPanel({
                 onChange={(polynomialOrder) => updateParameterStage('smoothing', { polynomialOrder })}
               />
             </div>
-          </Panel>
+          </XRDParameterSection>
         );
       case 'peaks':
         return (
-          <Panel title="Peak detection" icon={<Search size={13} />}>
-            <p className="mb-2 text-[11px] text-text-muted">Height and prominence ratios use the max-normalized processed trace. Recorded thresholds are applied directly; detection is not profile fitting.</p>
+          <XRDParameterSection title="Peak detection" icon={<Search size={13} />}>
+            <p className="mb-2 text-xs text-text-muted">Height and prominence ratios use the max-normalized processed trace. Recorded thresholds are applied directly; detection is not profile fitting.</p>
             <div className="grid grid-cols-2 gap-2">
               <XRDNumberField
                 label="Min prominence"
@@ -6211,12 +6244,12 @@ function XRDParametersPanel({
                 onChange={(maxPeakCount) => updateParameterStage('peakDetection', { maxPeakCount })}
               />
             </div>
-          </Panel>
+          </XRDParameterSection>
         );
       case 'fit':
         return (
-          <Panel title="Peak fitting configuration" icon={<Sparkles size={13} />}>
-            <p className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10px] text-amber-900">Reprocess Peaks measures detected peak breadth. It does not execute profile fitting or crystallite-size/strain calculations from these controls.</p>
+          <XRDParameterSection title="Peak fitting configuration" icon={<Sparkles size={13} />}>
+            <p className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">Reprocess Peaks measures detected peak breadth. It does not execute profile fitting or crystallite-size/strain calculations from these controls.</p>
             <fieldset disabled={!backendConfigured} className="grid grid-cols-2 gap-2 disabled:opacity-70">
               <div className="col-span-2">
                 <XRDSelectField
@@ -6243,7 +6276,7 @@ function XRDParametersPanel({
               />
 
               <div className="col-span-2 flex items-center justify-between border-t border-border pt-2 mt-1">
-                <span className="text-[10px] font-bold text-text-muted">Refinement constraints</span>
+                <span className="text-xs font-semibold text-text-muted">Refinement constraints</span>
               </div>
               <div className="col-span-2">
                 <XRDToggleField
@@ -6261,7 +6294,7 @@ function XRDParametersPanel({
               </div>
 
               <div className="col-span-2 flex items-center justify-between border-t border-border pt-2 mt-1">
-                <span className="text-[10px] font-bold text-text-muted">Microstructure configuration</span>
+                <span className="text-xs font-semibold text-text-muted">Microstructure configuration</span>
               </div>
               <div className="col-span-2">
                 <XRDToggleField
@@ -6299,11 +6332,16 @@ function XRDParametersPanel({
                 />
               </div>
             </fieldset>
-          </Panel>
+          </XRDParameterSection>
         );
       case 'match_ref':
         return (
           <XRDReferenceMatchPanel
+            referenceSetId={parameters.referenceMatch.referenceSetId}
+            knownElements={datasetContext.knownElements.join(', ')}
+            declaredPhases={datasetContext.declaredPhases.join(', ')}
+            onKnownElementsChange={updateKnownElements}
+            onDeclaredPhasesChange={updateDeclaredPhases}
             enabled={parameters.referenceMatch.enabled}
             matchMode={parameters.referenceMatch.matchMode}
             referenceSource={parameters.referenceMatch.referenceSource}
@@ -6401,7 +6439,7 @@ function XRDParametersPanel({
   };
 
   return (
-    <div className="space-y-2 [&_.uppercase]:normal-case [&_.tracking-wide]:tracking-normal">
+    <div className="space-y-2  ">
       {panelIds.map((panelId) => {
         return (
           <div
@@ -6419,7 +6457,7 @@ function XRDParametersPanel({
 
 function XRDFieldLabel({ label, unit }: { label: string; unit?: string }) {
   return (
-    <span className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wide text-text-muted">
+    <span className="flex items-center justify-between gap-2 text-xs font-semibold   text-text-muted">
       {label}
       {unit && <span className="normal-case tracking-normal">{unit}</span>}
     </span>
@@ -6448,21 +6486,21 @@ function XRDTextField({
           value={value}
           onChange={(event) => onChange(event.target.value)}
           placeholder={placeholder}
-          className="mt-0.5 h-7 w-full rounded border border-border bg-white px-2 text-xs font-semibold text-text-main placeholder:font-medium placeholder:text-text-muted focus:border-primary focus:outline-none"
+          className="mt-0.5 h-8 w-full rounded border border-border bg-white px-2 text-sm font-semibold text-text-main placeholder:font-medium placeholder:text-text-muted focus:border-primary focus:outline-none"
         />
       </label>
     );
   }
 
   return (
-    <label className="block rounded border border-border bg-background px-2 py-1.5">
+    <label className="block">
       <XRDFieldLabel label={label} />
       <input
         type="text"
         value={value}
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder}
-        className="mt-1 h-8 w-full rounded border border-border bg-white px-2 text-xs font-semibold text-text-main placeholder:font-medium placeholder:text-text-muted focus:border-primary focus:outline-none"
+        className="mt-1 h-8 w-full rounded border border-border bg-white px-2 text-sm font-semibold text-text-main placeholder:font-medium placeholder:text-text-muted focus:border-primary focus:outline-none"
       />
     </label>
   );
@@ -6488,7 +6526,7 @@ function XRDNumberField({
   disabled?: boolean;
 }) {
   return (
-    <label className="block rounded border border-border bg-background px-2 py-1.5">
+    <label className="block">
       <XRDFieldLabel label={label} unit={unit} />
       <input
         type="number"
@@ -6499,7 +6537,7 @@ function XRDNumberField({
         disabled={disabled}
         aria-label={label}
         onChange={(event) => onChange(parseXrdNumberInput(event.target.value, value))}
-        className="mt-1 h-8 w-full rounded border border-border bg-white px-2 text-xs font-semibold text-text-main focus:border-primary focus:outline-none"
+        className="mt-1 h-8 w-full rounded border border-border bg-white px-2 text-sm font-semibold text-text-main focus:border-primary focus:outline-none"
       />
     </label>
   );
@@ -6526,7 +6564,7 @@ function XRDSelectField<TValue extends string>({
           value={value}
           aria-label={label}
           onChange={(event) => onChange(event.target.value as TValue)}
-          className="mt-0.5 h-7 w-full rounded border border-border bg-white px-2 text-xs font-semibold text-text-main focus:border-primary focus:outline-none"
+          className="mt-0.5 h-8 w-full rounded border border-border bg-white px-2 text-sm font-semibold text-text-main focus:border-primary focus:outline-none"
         >
           {options.map((option) => (
             <option key={option.value} value={option.value}>
@@ -6539,13 +6577,13 @@ function XRDSelectField<TValue extends string>({
   }
 
   return (
-    <label className="block rounded border border-border bg-background px-2 py-1.5">
+    <label className="block">
       <XRDFieldLabel label={label} />
       <select
         value={value}
         aria-label={label}
         onChange={(event) => onChange(event.target.value as TValue)}
-        className="mt-1 h-8 w-full rounded border border-border bg-white px-2 text-xs font-semibold text-text-main focus:border-primary focus:outline-none"
+        className="mt-1 h-8 w-full rounded border border-border bg-white px-2 text-sm font-semibold text-text-main focus:border-primary focus:outline-none"
       >
         {options.map((option) => (
           <option key={option.value} value={option.value}>
@@ -6559,7 +6597,7 @@ function XRDSelectField<TValue extends string>({
 
 function XRDReadOnlyField({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded border border-border bg-background px-2 py-1.5">
+    <div className="block">
       <XRDFieldLabel label={label} />
       <div className="mt-1 flex h-8 items-center rounded border border-border bg-slate-50 px-2 text-xs font-semibold text-text-main">
         {value}
@@ -6589,7 +6627,7 @@ function XRDToggleField({
           aria-checked="true"
           disabled={disabled}
           onClick={() => onChange(!checked)}
-          className={`mt-1 inline-flex h-7 w-full items-center justify-between rounded border px-2 text-xs font-bold ${disabled
+          className={`mt-1 inline-flex h-8 w-full items-center justify-between rounded border px-2 text-xs font-semibold ${disabled
             ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400'
             : 'border-emerald-200 bg-emerald-50 text-emerald-700'
             }`}
@@ -6606,7 +6644,7 @@ function XRDToggleField({
           aria-checked="false"
           disabled={disabled}
           onClick={() => onChange(!checked)}
-          className={`mt-1 inline-flex h-7 w-full items-center justify-between rounded border px-2 text-xs font-bold ${disabled
+          className={`mt-1 inline-flex h-8 w-full items-center justify-between rounded border px-2 text-xs font-semibold ${disabled
             ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400'
             : 'border-slate-200 bg-slate-50 text-slate-600'
             }`}
@@ -6635,7 +6673,7 @@ function XRDStatusText({
       : 'border-slate-200 bg-slate-50 text-text-muted';
 
   return (
-    <p className={`rounded border px-2 py-1.5 text-[10px] leading-relaxed ${className}`}>
+    <p className={`rounded border px-2 py-1.5 text-xs leading-relaxed ${className}`}>
       {children}
     </p>
   );
@@ -6737,6 +6775,7 @@ function TracePanel({
   traceId,
   datasetStatus,
   sessionState,
+  xrdProjection,
 }: {
   config: TechniqueWorkspaceConfig;
   project: RegistryProject | null;
@@ -6745,6 +6784,7 @@ function TracePanel({
   traceId: string;
   datasetStatus: string;
   sessionState: WorkspaceSessionState;
+  xrdProjection?: ReturnType<typeof projectXrdStageStates>;
 }) {
   return (
     <div className="space-y-2">
@@ -6753,7 +6793,7 @@ function TracePanel({
         <Metric label="Registry ID" value={traceId} literal />
         <Metric label="Project" value={project?.title || 'No project linked'} literal />
       </Panel>
-      <Panel title="Processing pipeline trace" icon={<GitBranch size={13} />}>
+      <Panel title={xrdProjection ? "Recorded workflow evidence" : "Processing pipeline trace"} icon={<GitBranch size={13} />}>
         <div className="space-y-1.5">
           {config.pipeline.map((step, index) => (
             <div key={step.id} className="flex items-start gap-2 text-[10px]">
@@ -6761,14 +6801,16 @@ function TracePanel({
               <div>
                 <p className="font-bold text-text-main">{step.label}</p>
                 <p className="text-text-muted">
-                  {formatStateLabel(sessionState.pipelineStates[step.id] ?? 'pending')} · {step.summary}
+                  {xrdProjection ? xrdProjection.stages[step.id]?.label ?? 'Not recorded' : `${formatStateLabel(sessionState.pipelineStates[step.id] ?? 'pending')} · ${step.summary}`}
+                  {xrdProjection?.stages[step.id]?.configuration === 'changed' ? ' — draft changed' : xrdProjection?.stages[step.id]?.dependency === 'draft_changed' ? ' — upstream draft changed' : ''}
                 </p>
               </div>
             </div>
           ))}
         </div>
       </Panel>
-      <Panel title="Processing log" icon={<FileText size={13} />}>
+      {xrdProjection && <div className="space-y-1 text-xs" aria-label="Selected workflow trace"><p>{xrdProjection.persistence}. Independent stage outputs: not recorded.</p>{xrdProjection.executionLog.map((entry, index) => <p key={index}>{entry.step}: {entry.status} — {entry.summary}</p>)}</div>}
+      <Panel title={xrdProjection ? "Session activity (not execution evidence)" : "Processing log"} icon={<FileText size={13} />}>
         <div className="space-y-1.5">
           {sessionState.processingLog.map((entry) => (
             <div key={entry.id} className="rounded bg-background px-2 py-1.5 text-[10px]">
@@ -6811,4 +6853,8 @@ function Metric({ label, value, literal = false }: { label: string; value: React
       </span>
     </div>
   );
+}
+
+function XRDParameterSection({ title, icon, children }: { title: string; icon: React.ReactNode; children: React.ReactNode }) {
+  return <section className="border-t border-border pt-3 first:border-t-0 first:pt-0"><h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-text-main"><span className="text-primary">{icon}</span>{title}</h3><div className="space-y-3 text-xs leading-relaxed">{children}</div></section>;
 }
