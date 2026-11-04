@@ -18,7 +18,8 @@ or customer data are required. TypeScript and Demo build have independent jobs:
 - `node scripts/ci/run-tests.mjs scientificSafety`
 
 `scripts/ci/test-suites.json` lists the exact 18 accepted DG-01 suites recovered
-from the original IH-01 execution command and 13 existing scientific safety suites.
+from the original IH-01 execution command and 13 existing scientific safety suites,
+plus the explicit snapshot identity regression added during Original-First integration.
 The scientific set covers source/parameter identity, unavailable/claim boundaries,
 XRD result inspection, FTIR/Raman unsupported-method guards, XPS survey/provenance
 and uploaded-view safety. It is scoped coverage, not all scientific acceptance.
@@ -31,6 +32,12 @@ Saved annotations. The historical `nonXrdUploadedViewSafety.test.tsx` remains
 unchanged as review evidence; its implicit latest-Result expectations conflict
 with the accepted Raw/Saved contract. Neither test file nor numerical expectations
 are changed by this CI entrypoint reconciliation.
+
+The explicit snapshot identity regression also covers all four technique session
+labels, unavailable exact IDs, older native uploads and unchanged default callers.
+An explicit session or dataset cannot borrow the latest unrelated upload/session.
+Missing retained scientific data remains unavailable; navigation does not fabricate
+raw arrays or authorize processing.
 
 ## Pre-DG-01 bootstrap
 
