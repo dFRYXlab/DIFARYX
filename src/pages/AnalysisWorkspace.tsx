@@ -8,6 +8,7 @@ import {
   BookOpen,
   Bot,
   CheckCircle2,
+  ChevronDown,
   ClipboardList,
   Clock,
   Database,
@@ -36,6 +37,7 @@ import {
   AnalysisSession,
   AnalysisStatus,
   AnalysisTechnique,
+  ProjectEvidenceEntry,
   PROJECT_OPTIONS,
   PipelineStepStatus,
   ProcessingParameter,
@@ -65,8 +67,8 @@ import {
   type UploadedSignalRun,
   type Technique as UploadedTechnique,
 } from '../data/uploadedSignalRuns';
-import { getRegistryProject, normalizeRegistryProjectId } from '../data/demoProjectRegistry';
-import { cn } from '../components/ui/Button';
+import { demoProjectRegistry, getRegistryProject, normalizeRegistryProjectId } from '../data/demoProjectRegistry';
+import { Button, cn } from '../components/ui/Button';
 import { runWhenIdle } from '../utils/idle';
 import { useProjectContext } from '../contexts/ProjectContext';
 import { ProjectContextStatus } from '../components/workspace/ProjectContextStatus';
@@ -76,6 +78,8 @@ import { buildServerSessionCsv, buildDemoUploadedSessionCsv, downloadScientificC
 import { ingestScientificSource } from '../services/scientificSourceIntake';
 import { AnalysisFileIntake } from '../components/workspace/AnalysisFileIntake';
 import { ServerProjectRecords } from '../components/workspace/ServerProjectRecords';
+import { ProjectNavigation } from '../components/workspace/ProjectNavigation';
+import { getProcessingRuns, type ProcessingRun } from '../data/demoProjects';
 import { recordNamespace } from '../utils/recordNamespace';
 import { useAuth } from '../contexts/AuthContext';
 import { userIdForOrganization } from '../services/api/webSession';
@@ -533,7 +537,7 @@ function FileDropZone({ selectedTechnique, className }: { selectedTechnique?: An
   return <div className={className}><AnalysisFileIntake technique={selectedTechnique ?? undefined} /></div>;
 }
 
-function HistoryActionLink({ to, children, onClick }: { to: string; children: React.ReactNode; onClick?: () => void }) {
+function HistoryActionLink({ to, children, onClick }: { to: string; children: React.ReactNode; onClick?: React.MouseEventHandler<HTMLAnchorElement> }) {
   return (
     <Link
       to={to}
@@ -2098,148 +2102,114 @@ export function AnalysisSessionPage() {
 export function ProjectEvidenceRegistry() {
   const { projectId } = useParams<{ projectId: string }>();
   return import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server'
-    ? <ServerProjectRecords projectId={projectId} evidence /> : <DemoProjectEvidenceRegistry />;
+    ? <ServerProjectRecords projectId={projectId} evidence /> : <DemoProjectEvidenceRegistry key={projectId ?? ''} />;
+}
+
+export function projectEvidenceSourcePath(entry: ProjectEvidenceEntry | undefined, projectId: string | undefined, sessions: AnalysisSession[]): string | null {
+  if (!entry || !projectId || entry.projectId !== projectId) return null;
+  if (entry.sourceAnalysisId === `registry-${projectId}-${entry.technique}`) {
+    return `/workspace/${entry.technique}?project=${encodeURIComponent(projectId)}`;
+  }
+  const session = sessions.find(item => item.analysisId === entry.sourceAnalysisId);
+  return session && normalizeRegistryProjectId(session.projectId) === projectId && session.technique === entry.technique
+    ? `/analysis/session/${encodeURIComponent(session.analysisId)}` : null;
+}
+
+/** Read the explicitly recorded run link. Session status/features alone are not a saved Result. */
+export function projectEvidenceProcessingRun(entry: ProjectEvidenceEntry, sessions: AnalysisSession[], runs: ProcessingRun[]) {
+  const session = sessions.find(item => item.analysisId === entry.sourceAnalysisId);
+  if (!session?.uploadedRunId || normalizeRegistryProjectId(session.projectId) !== entry.projectId || session.technique !== entry.technique) return null;
+  const ids = session.processingLog.filter(line => line.startsWith('[processing-run] ')).map(line => line.slice('[processing-run] '.length));
+  return [...ids].reverse().map(id => runs.find(run => run.id === id && run.datasetId === session.uploadedRunId
+    && run.projectId === entry.projectId && run.technique.toLowerCase() === entry.technique)).find(Boolean) ?? null;
 }
 
 function DemoProjectEvidenceRegistry() {
   const { projectId } = useParams<{ projectId: string }>();
-  const [entries, setEntries] = React.useState(() => getProjectEvidenceEntries(projectId));
+  const [sourceNotice, setSourceNotice] = React.useState('');
+  const [query, setQuery] = React.useState('');
+  const [expandedEvidenceId, setExpandedEvidenceId] = React.useState<string | null>(null);
+  const entries = getProjectEvidenceEntries(projectId);
   const sessions = getAnalysisSessions();
   const normalizedProjectId = normalizeRegistryProjectId(projectId) ?? projectId;
-  const registryProject = normalizedProjectId ? getRegistryProject(normalizedProjectId) : null;
-  const projectName =
-    registryProject?.title ||
-    PROJECT_OPTIONS.find((project) => project.id === normalizedProjectId)?.name ||
-    sessions.find((session) => session.projectId === normalizedProjectId)?.projectName ||
-    'Project not found';
-  const linked = entries[0];
-  const linkedWorkspacePath = linked?.sourceAnalysisId.startsWith('registry-')
-    ? `/workspace/${linked.technique}?project=${linked.projectId}`
-    : linked
-      ? `/analysis/session/${linked.sourceAnalysisId}`
-      : '/analysis';
-
-  React.useEffect(() => {
-    setEntries(getProjectEvidenceEntries(projectId));
-  }, [projectId]);
-
-  return (
-    <DashboardLayout>
-      <div className="h-full overflow-y-auto bg-slate-50">
-        <div className="mx-auto flex max-w-[1400px] flex-col gap-4 p-4">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-text-muted">Project</p>
-              <p className="text-xs text-text-muted">Demo / browser-local evidence. Seeded examples may be shown; these records are not User server authority.</p>
-              <h1 className="mt-1 text-2xl font-bold tracking-tight text-text-main">{projectName}</h1>
-            </div>
-            <Link to="/analysis" className="inline-flex h-9 items-center gap-2 rounded-md border border-border bg-white px-3 text-xs font-bold text-text-main hover:bg-surface-hover">
-              <History size={14} /> All Analysis History
-            </Link>
+  const registryProject = demoProjectRegistry.find(project => project.id === normalizedProjectId);
+  const projectName = registryProject?.title || PROJECT_OPTIONS.find(project => project.id === normalizedProjectId)?.name
+    || sessions.find(session => session.projectId === normalizedProjectId)?.projectName || 'Project not found';
+  let runs: ProcessingRun[] = [];
+  let runCatalogUnavailable = false;
+  try { runs = getProcessingRuns(undefined, { strict: true }); } catch { runCatalogUnavailable = true; }
+  const linkedPath = entries.map(entry => projectEvidenceSourcePath(entry, normalizedProjectId, sessions)).find(Boolean);
+  const visibleEntries = entries.filter(entry => `${entry.fileName} ${techniqueLabel(entry.technique)}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const guardSessionNavigation: React.MouseEventHandler<HTMLAnchorElement> = event => {
+    const match = new URL(event.currentTarget.href).pathname.match(/^\/analysis\/session\/([^/]+)/);
+    if (!match) return;
+    try {
+      const sourceId = decodeURIComponent(match[1]);
+      const entry = entries.find(item => item.sourceAnalysisId === sourceId);
+      if (projectEvidenceSourcePath(entry, normalizedProjectId, getAnalysisSessions())) return;
+    } catch { /* A missing/corrupt catalog cannot authorize navigation. */ }
+    event.preventDefault();
+    setSourceNotice("This analysis isn't available for this project. Choose another analysis or reload the registry.");
+  };
+  const recordStatus = (entry: ProjectEvidenceEntry) => ({
+    saved: 'Source saved', 'needs-review': 'Review needed', completed: 'Session completed',
+    draft: 'Draft source', processing: 'Processing', error: 'Processing failed',
+  }[entry.status]);
+  return <DashboardLayout>
+    <div className="h-full overflow-y-auto bg-white">
+      <div className="mx-auto max-w-7xl space-y-5 px-5 pb-8 pt-5 md:px-8 md:pt-6">
+        <Link to="/dashboard" className="inline-flex items-center gap-1.5 rounded text-xs text-text-muted hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"><ArrowLeft size={13} />Dashboard</Link>
+        <header>
+          <div className="flex items-center gap-4"><span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-soft/70 text-primary"><FolderKanban size={23} strokeWidth={1.5} /></span><h1 className="min-w-0 break-words text-[28px] font-semibold leading-tight tracking-tight">{projectName}</h1></div>
+          <p className="mb-4 mt-3 text-xs leading-relaxed text-amber-800">Demo sources. Saved records and processing do not establish scientific validation or reviewer approval.</p>
+          <ProjectNavigation projectId={normalizedProjectId ?? ''} evidenceProjectId={projectId} supported={Boolean(registryProject)} current="evidence" analysisPath={linkedPath} onNavigate={guardSessionNavigation} />
+        </header>
+        {(sourceNotice || entries.some(entry => !projectEvidenceSourcePath(entry, normalizedProjectId, sessions))) && <p role="alert" className="text-sm text-amber-800">{sourceNotice || "Some analyses aren't available for this project. Choose an available analysis."}</p>}
+        {runCatalogUnavailable && <p role="alert" className="text-sm text-amber-800">Saved processing records are unavailable. Open analysis to inspect the source before using its results.</p>}
+        <section aria-labelledby="evidence-heading" className="overflow-hidden rounded-xl border border-border bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
+            <div className="flex items-baseline gap-3"><h2 id="evidence-heading" className="text-base font-semibold tracking-tight">Evidence registry</h2><span className="text-xs text-text-muted">{visibleEntries.length} {visibleEntries.length === 1 ? 'source' : 'sources'}</span></div>
+            <label className="relative w-full sm:w-64"><span className="sr-only">Find a dataset</span><Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted" /><input type="text" value={query} onChange={event => { setQuery(event.target.value); setExpandedEvidenceId(null); }} placeholder="Find a dataset or technique…" className="h-9 w-full rounded-md border border-border bg-soft pl-8 pr-3 text-xs outline-none focus:border-primary focus:ring-2 focus:ring-primary/20" /></label>
           </div>
-
-          <div className="flex gap-1 overflow-x-auto rounded-lg border border-border bg-white p-1">
-            {['Overview', 'Evidence Registry', 'Analysis', 'Notebook', 'Agent & Gaps', 'Reports'].map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                className={cn(
-                  'shrink-0 rounded-md px-3 py-2 text-xs font-bold',
-                  tab === 'Evidence Registry' ? 'bg-primary text-white' : 'text-text-muted hover:bg-surface-hover hover:text-text-main',
-                )}
-              >
-                {tab}
-              </button>
-            ))}
+          <div role="region" aria-label="Evidence records" tabIndex={0} className="overflow-x-auto focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
+            <table className="w-full min-w-[620px] table-fixed text-left text-[13px]">
+              <thead className="border-b border-border bg-surface text-[11px] text-text-muted"><tr>
+                <th className="w-[11%] px-4 py-2.5 font-medium">Technique</th><th className="w-[40%] px-4 py-2.5 font-medium">Dataset / source</th><th className="w-[25%] px-4 py-2.5 font-medium">Record status</th><th className="px-4 py-2.5 font-medium">Action</th>
+              </tr></thead>
+              <tbody className="divide-y divide-border">{visibleEntries.map(entry => {
+                const destination = projectEvidenceSourcePath(entry, normalizedProjectId, sessions);
+                const run = projectEvidenceProcessingRun(entry, sessions, runs);
+                const bundled = entry.sourceAnalysisId === `registry-${entry.projectId}-${entry.technique}`;
+                const expanded = expandedEvidenceId === entry.evidenceId;
+                const detailsId = `source-details-${encodeURIComponent(entry.evidenceId)}`;
+                return <React.Fragment key={entry.evidenceId}><tr className={cn('transition-colors hover:bg-blue-soft/40 focus-within:bg-blue-soft/40', expanded && 'bg-blue-soft/40')}>
+                  <td className="px-4 py-2.5 align-top"><span className="inline-flex min-w-10 justify-center rounded border border-primary/15 bg-blue-soft/60 px-1.5 py-1 text-[11px] font-semibold text-primary">{techniqueLabel(entry.technique)}</span></td>
+                  <td className="px-4 py-2.5"><p className="break-words font-semibold text-text-main">{entry.fileName}</p>
+                    <button type="button" aria-expanded={expanded} aria-controls={detailsId} onClick={() => setExpandedEvidenceId(expanded ? null : entry.evidenceId)} className="mt-0.5 inline-flex min-h-7 items-center gap-1 rounded text-[11px] text-text-muted hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"><ChevronDown size={12} className={expanded ? 'rotate-180' : ''} />Details</button>
+                  </td>
+                  <td className="px-4 py-2.5 text-xs"><p className={cn('flex items-start gap-1.5 font-medium', !destination || entry.status === 'needs-review' || entry.status === 'error' ? 'text-amber-800' : 'text-text-main')}><span aria-hidden="true" className={cn('mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full', !destination || entry.status === 'needs-review' || entry.status === 'error' ? 'bg-amber-500' : 'bg-slate-400')} />{destination ? recordStatus(entry) : 'Source unavailable'}</p>
+                    {destination && <p className="mt-1 pl-3 text-[11px] text-text-muted">{bundled ? 'Demo example' : runCatalogUnavailable ? 'Result unavailable' : run ? 'Saved processing run' : 'Result not verified'}</p>}
+                  </td>
+                  <td className="px-4 py-2.5 text-xs">{destination ? <Link to={destination} onClick={guardSessionNavigation} className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-primary/25 bg-white px-2.5 font-semibold text-primary transition-colors hover:border-primary hover:bg-blue-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">Open analysis <ArrowRight size={12} /></Link>
+                    : <Button type="button" size="sm" variant="outline" disabled aria-label="Open analysis (unavailable)" className="text-xs text-text-muted">Unavailable</Button>}</td>
+                </tr>
+                {expanded && <tr className="bg-blue-soft/20"><td colSpan={4} className="px-4 py-4">
+                  <div id={detailsId} role="region" aria-label={`Details for ${entry.fileName}`} className="rounded-md border border-border bg-white p-4">
+                    <dl className="grid gap-x-6 gap-y-3 break-words text-xs sm:grid-cols-3 [&_dt]:mb-1 [&_dt]:text-[11px] [&_dt]:text-text-muted">
+                      <div><dt>Source</dt><dd>{entry.source}</dd></div><div><dt>Added</dt><dd>{entry.attachedAt}</dd></div><div><dt>Owner</dt><dd>{entry.owner}</dd></div>
+                      <div><dt>Analysis ID</dt><dd className="break-all">{entry.sourceAnalysisId}</dd></div><div className="sm:col-span-2"><dt>Interpretation</dt><dd>{entry.interpretationSummary}</dd></div>
+                      {run && <><div><dt>Processing run</dt><dd className="break-all">{run.id}</dd></div><div><dt>Recorded parameters</dt><dd className="break-words">{JSON.stringify(run.parameters)}</dd></div><div><dt>Algorithm version</dt><dd>{run.processingAlgorithmVersion || 'Not recorded'}</dd></div></>}
+                    </dl>
+                    {destination && !bundled && <Link to={`${destination}/export`} onClick={guardSessionNavigation} className="mt-3 inline-flex min-h-8 items-center rounded-md border border-border px-3 text-xs font-medium text-primary hover:bg-blue-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">Export options</Link>}
+                  </div>
+                </td></tr>}
+                </React.Fragment>;
+              })}</tbody>
+            </table>
+            {visibleEntries.length === 0 && <div className="p-5 text-sm text-text-muted">{query ? <>No data sources match this search. <button type="button" onClick={() => setQuery('')} className="text-primary underline">Clear search</button></> : 'No data sources are listed for this project.'}</div>}
           </div>
-
-          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
-            <Card className="rounded-lg bg-white">
-              <div className="border-b border-border px-4 py-3">
-                <h2 className="text-lg font-bold text-text-main">Evidence Registry</h2>
-                <p className="mt-1 text-xs text-text-muted">Attached analysis sessions appear here without leaving All Analysis History.</p>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[860px] text-left text-xs">
-                  <thead className="border-b border-border bg-slate-50 text-[10px] uppercase tracking-wider text-text-muted">
-                    <tr>
-                      <th className="px-4 py-2 font-bold">Technique</th>
-                      <th className="px-4 py-2 font-bold">Title / Dataset</th>
-                      <th className="px-4 py-2 font-bold">Source</th>
-                      <th className="px-4 py-2 font-bold">Attached On</th>
-                      <th className="px-4 py-2 font-bold">Owner</th>
-                      <th className="px-4 py-2 font-bold">Status</th>
-                      <th className="px-4 py-2 font-bold">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border">
-                    {entries.map((entry) => (
-                      <tr key={entry.evidenceId} className="hover:bg-slate-50">
-                        <td className="px-4 py-3">
-                          <span className={cn('rounded border px-2 py-0.5 text-[10px] font-bold uppercase', techniqueClass(entry.technique))}>
-                            {techniqueLabel(entry.technique)}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">
-                          <p className="font-bold text-text-main">{entry.fileName}</p>
-                          <p className="mt-1 text-[11px] text-text-muted">{entry.interpretationSummary}</p>
-                        </td>
-                        <td className="px-4 py-3 text-text-muted">{entry.source}</td>
-                        <td className="px-4 py-3 text-text-muted">{entry.attachedAt}</td>
-                        <td className="px-4 py-3 text-text-main">{entry.owner}</td>
-                        <td className="px-4 py-3">
-                          <span className={cn('rounded border px-2 py-0.5 text-[10px] font-bold uppercase', statusClass(entry.status))}>
-                            {getStatusLabel(entry.status)}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex flex-wrap gap-1.5">
-                            <HistoryActionLink
-                              to={entry.sourceAnalysisId.startsWith('registry-')
-                                ? `/workspace/${entry.technique}?project=${entry.projectId}`
-                                : `/analysis/session/${entry.sourceAnalysisId}`}
-                            >
-                              Open in Analysis Workspace
-                            </HistoryActionLink>
-                            <HistoryActionLink
-                              to={entry.sourceAnalysisId.startsWith('registry-')
-                                ? `/workspace/${entry.technique}?project=${entry.projectId}`
-                                : `/analysis/session/${entry.sourceAnalysisId}?tab=features`}
-                            >
-                              View Evidence
-                            </HistoryActionLink>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </Card>
-
-            <Card className="rounded-lg bg-white p-4">
-              <h2 className="text-sm font-bold text-text-main">Linked Session</h2>
-              <p className="mt-1 text-xl font-bold text-primary">{linked?.sourceAnalysisId || 'No linked session'}</p>
-              <p className="mt-2 text-xs leading-relaxed text-text-muted">
-                This panel keeps the Analysis Workspace session reachable from project context.
-              </p>
-              <div className="mt-4 grid gap-2">
-                {[
-                  ['Open in Analysis Workspace', linkedWorkspacePath],
-                  ['View Evidence', linked?.sourceAnalysisId.startsWith('registry-') ? linkedWorkspacePath : linked ? `/analysis/session/${linked.sourceAnalysisId}?tab=features` : '/analysis'],
-                  ['Send to Agent', `/demo/agent?project=${normalizedProjectId}`],
-                  ['Notebook', `/notebook?project=${normalizedProjectId}`],
-                  ['Export', linked?.sourceAnalysisId.startsWith('registry-') ? `/reports?project=${normalizedProjectId}` : linked ? `/analysis/session/${linked.sourceAnalysisId}/export` : '/analysis'],
-                ].map(([label, path]) => (
-                  <Link key={label} to={path} className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-white px-3 text-xs font-bold text-text-main hover:bg-surface-hover">
-                    {label}
-                  </Link>
-                ))}
-              </div>
-            </Card>
-          </div>
-        </div>
+        </section>
       </div>
-    </DashboardLayout>
-  );
+    </div>
+  </DashboardLayout>;
 }

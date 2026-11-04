@@ -1,0 +1,46 @@
+{
+  "baseline": "a2529647331c791fa3cb43347648f64390d16d1a",
+  "acceptedDg01": "20985e9828f7d8b0bfab1f977dc5b51550143c25",
+  "dg01": [
+    "src/pages/__tests__/projectOverviewJourney.test.tsx",
+    "src/components/workspace/__tests__/demoWorkspaceLauncher.test.tsx",
+    "src/pages/__tests__/fusionSourceWorkflow.test.tsx",
+    "src/pages/__tests__/projectEvidenceNavigation.test.tsx",
+    "src/pages/__tests__/dashboardProjectContext.test.tsx",
+    "src/components/layout/__tests__/dashboardNavigationPresentation.test.tsx",
+    "src/components/workspace/__tests__/techniqueIdentityPresentation.test.tsx",
+    "src/components/workspace/__tests__/experimentModalPresentationR1.test.tsx",
+    "src/components/workspace/__tests__/experimentModalSourceR1.test.ts",
+    "src/components/workspace/__tests__/experimentDiscovery.test.tsx",
+    "src/data/__tests__/experimentConditionIntegrityR1.test.ts",
+    "src/services/__tests__/experimentAuthority.test.ts",
+    "src/services/__tests__/authModeIsolation.test.ts",
+    "src/components/workspace/__tests__/serverProjectRecordsR3.test.tsx",
+    "src/components/workspace/__tests__/xpsRecordContinuity.test.ts",
+    "src/pages/__tests__/analysisActionsR6.test.tsx",
+    "src/services/__tests__/projectCreationR3.test.ts",
+    "src/data/__tests__/analysisSessionR6.test.ts"
+  ],
+  "bootstrapMissing": [
+    "src/pages/__tests__/projectOverviewJourney.test.tsx",
+    "src/components/workspace/__tests__/demoWorkspaceLauncher.test.tsx",
+    "src/pages/__tests__/projectEvidenceNavigation.test.tsx",
+    "src/components/layout/__tests__/dashboardNavigationPresentation.test.tsx",
+    "src/components/workspace/__tests__/techniqueIdentityPresentation.test.tsx"
+  ],
+  "scientificSafety": [
+    "src/utils/__tests__/workspaceSourceContract.test.ts",
+    "src/utils/__tests__/vibrationalProcessing.test.ts",
+    "src/components/workspace/__tests__/xrdProcessingInputIdentity.test.ts",
+    "src/components/workspace/__tests__/xrdSavedRunPresentation.test.ts",
+    "src/data/__tests__/projectTechniqueDatasetIdentity.test.ts",
+    "src/components/workspace/__tests__/scientificSourceMetadata.test.tsx",
+    "src/components/workspace/__tests__/xpsSurveyScreening.test.ts",
+    "src/components/workspace/__tests__/xpsDatasetIdentityContainment.test.ts",
+    "src/components/workspace/__tests__/xpsProcessingVersionProvenance.test.ts",
+    "src/components/workspace/__tests__/nonXrdUploadedViewSafety.test.tsx",
+    "src/evidence/__tests__/xpsAuthorityProvenance.test.ts",
+    "src/services/__tests__/scientificAuthorityGate.test.ts",
+    "src/data/__tests__/canonicalParameterContract.test.ts"
+  ]
+}

@@ -9,16 +9,13 @@ import {
 import { Button, cn } from '../components/ui/Button';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ExperimentModal } from '../components/workspace/ExperimentModal';
-import { experimentFeedback } from '../services/api/experiments';
 import { CreateMenu } from '../components/dashboard/CreateMenu';
 import { ProjectNotebookWizard } from '../components/dashboard/ProjectNotebookWizard';
 import { QuickExperimentSetup } from '../components/dashboard/QuickExperimentSetup';
 import { useAuth } from '../contexts/AuthContext';
 import { DEFAULT_PROJECT_ID } from '../data/demoProjects';
-import { formatChemicalFormula } from '../utils';
 import {
   demoProjectRegistry,
-  jobTypeLabel,
   type RegistryProject,
 } from '../data/demoProjectRegistry';
 import {
@@ -86,45 +83,9 @@ function getProjectNextAction(project: RegistryProject): string {
   );
 }
 
-function ProjectMetadataLine({
-  project,
-  sessionCount,
-}: {
-  project: RegistryProject;
-  sessionCount: number;
-}) {
-  const techString = project.techniques.map((t) => t.id.toUpperCase()).join(' · ');
-  const jobLabel = project.jobType ? jobTypeLabel(project.jobType) : null;
-
-  return (
-    <div className="flex items-center gap-1.5 text-[10.5px] mt-0.5 truncate select-none">
-      {sessionCount > 0 && (
-        <>
-          <span className="text-slate-500 font-normal">
-            {sessionCount} {sessionCount === 1 ? 'sample' : 'samples'}
-          </span>
-          <span className="text-slate-300" aria-hidden="true">
-            ·
-          </span>
-        </>
-      )}
-      <span className="text-[9.5px] font-semibold tracking-[0.06em] text-slate-600 uppercase shrink-0">
-        {techString}
-      </span>
-      {jobLabel && (
-        <>
-          <span className="text-slate-300" aria-hidden="true">
-            ·
-          </span>
-          <span className="text-slate-400 font-normal truncate">
-            {jobLabel}
-          </span>
-        </>
-      )}
-    </div>
-  );
+function ProjectMetadataLine({ sessionCount }: { sessionCount: number }) {
+  return sessionCount > 0 ? <p className="mt-0.5 text-xs text-slate-500">{sessionCount} {sessionCount === 1 ? 'sample' : 'samples'}</p> : null;
 }
-
 /* ─── Sample Helpers ─── */
 function getSampleStatus(session: AnalysisSession) {
   switch (session.status) {
@@ -212,35 +173,8 @@ function getSamplePrimaryIdentity(session: AnalysisSession): {
 }
 
 function SampleMetadataLine({ session }: { session: AnalysisSession }) {
-  const projectPart = session.projectName ? formatChemicalFormula(session.projectName) : 'Unassigned';
-  const techPart = session.technique.toUpperCase();
-  const fileExt = session.fileType ? `.${session.fileType.replace(/^\./, '').toLowerCase()}` : null;
-
-  return (
-    <div className="flex items-center gap-1.5 text-[10.5px] mt-0.5 truncate select-none">
-      <span className="text-slate-500 font-normal truncate">
-        {projectPart}
-      </span>
-      <span className="text-slate-300" aria-hidden="true">
-        ·
-      </span>
-      <span className="text-[9.5px] font-semibold tracking-[0.06em] text-slate-600 uppercase shrink-0">
-        {techPart}
-      </span>
-      {fileExt && (
-        <>
-          <span className="text-slate-300" aria-hidden="true">
-            ·
-          </span>
-          <span className="text-[10px] font-normal text-slate-400 lowercase shrink-0">
-            {fileExt}
-          </span>
-        </>
-      )}
-    </div>
-  );
+  return <p className="mt-0.5 truncate text-xs text-slate-500">{session.projectName || 'Unassigned'}</p>;
 }
-
 /* ══════════════════════════════════════════════════════════════
    Dashboard Component
    ══════════════════════════════════════════════════════════════ */
@@ -266,6 +200,7 @@ export default function Dashboard() {
 
   /* Operational Filter: [ All ] [ Needs attention ] [ Ready for review ] */
   const [filter, setFilter] = useState<FilterOption>('all');
+  const [searchQuery, setSearchQuery] = useState('');
 
   /* Workspace / data mode (demo vs user) */
   const [workspaceMode, setWorkspaceModeState] = useState<WorkspaceMode>(() => toWorkspaceMode(getEffectiveWorkspaceMode({ authUser: user, searchParams: new URLSearchParams(location.search), storedMode: getStoredWorkspaceMode() })));
@@ -346,9 +281,14 @@ export default function Dashboard() {
     return activeSessions;
   }, [activeSessions, filter]);
 
+  const query = searchQuery.trim().toLocaleLowerCase();
+  const visibleProjects = filteredProjects.filter(project => project.title.toLocaleLowerCase().includes(query));
+  const visibleSessions = filteredSessions.filter(session => `${getSamplePrimaryIdentity(session).label} ${session.projectName || ''}`.toLocaleLowerCase().includes(query));
+  const visibleServerProjects = projectContext?.projects.filter(project => project.title.toLocaleLowerCase().includes(query)) ?? [];
+
   /* Canonical Route Generators */
   const projectUrl = (projectId: string) =>
-    `/workspace/analysis?project=${projectId}${isDemoMode ? '&mode=demo' : ''}`;
+    isDemoMode ? `/project/${encodeURIComponent(projectId)}` : `/workspace/analysis?project=${encodeURIComponent(projectId)}`;
 
   const sampleUrl = (session: AnalysisSession) =>
     `/workspace/${session.technique}?session=${session.analysisId}${isDemoMode ? '&mode=demo' : ''}`;
@@ -359,14 +299,14 @@ export default function Dashboard() {
 
   return (
     <>
-      <DashboardLayout>
+      <DashboardLayout search={{ value: searchQuery, onChange: setSearchQuery, label: activeTab === 'projects' ? 'Find a project' : 'Find a sample', placeholder: activeTab === 'projects' ? 'Find a project…' : 'Find a sample or filename…' }}>
         <div className="flex flex-col min-h-full p-4 md:p-6 gap-3.5 db-page-bg overflow-y-auto">
           {/* ── Operational Header: Cohesive Two-Row Block ── */}
           <div className="flex flex-col gap-2.5 shrink-0">
             {/* Row 1: Title + Primary Action */}
             <div className="flex items-center justify-between gap-3">
               <h1 className="text-[17px] font-semibold tracking-tight text-slate-900 leading-none">
-                Research Dashboard
+                Research dashboard
               </h1>
 
               <div className="flex items-center gap-2 shrink-0">
@@ -397,7 +337,7 @@ export default function Dashboard() {
                   type="button"
                   role="tab"
                   aria-selected={activeTab === 'projects'}
-                  onClick={() => setActiveTab('projects')}
+                  onClick={() => { setActiveTab('projects'); setSearchQuery(''); }}
                   className={cn(
                     'flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded transition-all select-none',
                     activeTab === 'projects'
@@ -420,7 +360,7 @@ export default function Dashboard() {
                   type="button"
                   role="tab"
                   aria-selected={activeTab === 'samples'}
-                  onClick={() => setActiveTab('samples')}
+                  onClick={() => { setActiveTab('samples'); setSearchQuery(''); }}
                   className={cn(
                     'flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded transition-all select-none',
                     activeTab === 'samples'
@@ -484,7 +424,7 @@ export default function Dashboard() {
             <div className="w-full">
               {projectContext?.server ? (
                 <div className="bg-white border border-slate-200/90 rounded-lg shadow-sm overflow-hidden divide-y divide-slate-100">
-                  {filter === 'ready_for_review' ? <p className="p-4 text-xs">No server review-ready state is available for this catalog.</p> : projectContext.projects.map(project => (
+                  {filter === 'ready_for_review' ? <p className="p-4 text-xs">No server review-ready state is available for this catalog.</p> : visibleServerProjects.map(project => (
                     <div key={project.id} className="flex items-center justify-between px-4 py-3">
                       <button className="text-left" aria-pressed={projectContext.selectedProjectId === project.id} onClick={() => projectContext.selectProject(project.id)}>
                         <span className="block text-sm font-semibold">{project.title}</span>
@@ -493,28 +433,29 @@ export default function Dashboard() {
                       <Link className="text-xs text-primary underline" onClick={() => projectContext.selectProject(project.id)} to={projectUrl(project.id)}>Open Workspace</Link>
                     </div>
                   ))}
+                  {searchQuery && visibleServerProjects.length === 0 && <p className="p-4 text-xs">No projects match this search.</p>}
                   {projectContext.status === 'NO_PROJECTS' && <p className="p-4 text-xs">No authorized projects. Create a project in the Workspace Hub.</p>}
                   <Link className="block p-4 text-xs text-primary underline" to="/workspace/analysis">Open Workspace Hub</Link>
                 </div>
               ) : showDemoProjects ? (
                 <div className="bg-white border border-slate-200/90 rounded-lg shadow-sm overflow-hidden divide-y divide-slate-100">
                   {/* Table Column Headers with lighter, scanning-friendly styling */}
-                  <div className="flex items-center px-4 py-2 bg-slate-50/40 border-b border-slate-100 text-[9.5px] font-medium uppercase tracking-[0.06em] text-slate-400/90 shrink-0 select-none">
+                  <div className="flex items-center px-4 py-2 bg-slate-50/40 border-b border-slate-100 text-[9.5px] font-medium text-slate-400/90 shrink-0 select-none">
                     <div className="flex-[2.2_1_0%] min-w-0 pr-4">Project</div>
                     <div className="w-36 md:w-40 shrink-0 px-3">Status</div>
-                    <div className="flex-[1.8_1_0%] min-w-0 px-3 hidden sm:block">Next Action</div>
+                    <div className="flex-[1.8_1_0%] min-w-0 px-3 hidden sm:block">Next action</div>
                     <div className="w-16 md:w-20 shrink-0 text-right px-2 hidden md:block">Updated</div>
                     <div className="w-6 shrink-0" />
                   </div>
 
                   {/* Compact Rows */}
-                  {filteredProjects.length === 0 ? (
+                  {visibleProjects.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-12 gap-2 text-[12px] text-slate-400">
                       <Layers size={22} className="text-slate-300" />
-                      <span>No projects match the selected filter</span>
+                      <span>No projects match this search or filter</span>
                     </div>
                   ) : (
-                    filteredProjects.map((project) => {
+                    visibleProjects.map((project) => {
                       const status = getProjectStatus(project);
                       const nextAction = getProjectNextAction(project);
                       const sessionCountForProj = projectSessionCounts[project.id] || 0;
@@ -528,10 +469,9 @@ export default function Dashboard() {
                           {/* Project Identity (Dominant Column) */}
                           <div className="flex-[2.2_1_0%] min-w-0 pr-4">
                             <div className="text-[13.5px] font-semibold text-slate-900 truncate leading-snug group-hover:text-primary transition-colors">
-                              {formatChemicalFormula(project.title)}
+                              {project.title}
                             </div>
                             <ProjectMetadataLine
-                              project={project}
                               sessionCount={sessionCountForProj}
                             />
                           </div>
@@ -619,22 +559,22 @@ export default function Dashboard() {
               ) : (
                 <div className="bg-white border border-slate-200/90 rounded-lg shadow-sm overflow-hidden divide-y divide-slate-100">
                   {/* Table Column Headers with lighter, scanning-friendly styling */}
-                  <div className="flex items-center px-4 py-2 bg-slate-50/40 border-b border-slate-100 text-[9.5px] font-medium uppercase tracking-[0.06em] text-slate-400/90 shrink-0 select-none">
+                  <div className="flex items-center px-4 py-2 bg-slate-50/40 border-b border-slate-100 text-[9.5px] font-medium text-slate-400/90 shrink-0 select-none">
                     <div className="flex-[2.2_1_0%] min-w-0 pr-4">Sample</div>
                     <div className="w-36 md:w-40 shrink-0 px-3">Status</div>
-                    <div className="flex-[1.8_1_0%] min-w-0 px-3 hidden sm:block">Next Action</div>
+                    <div className="flex-[1.8_1_0%] min-w-0 px-3 hidden sm:block">Next action</div>
                     <div className="w-16 md:w-20 shrink-0 text-right px-2 hidden md:block">Updated</div>
                     <div className="w-6 shrink-0" />
                   </div>
 
                   {/* Compact Rows */}
-                  {filteredSessions.length === 0 ? (
+                  {visibleSessions.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-12 gap-2 text-[12px] text-slate-400">
                       <FlaskConical size={22} className="text-slate-300" />
-                      <span>No samples match the selected filter</span>
+                      <span>No samples match this search or filter</span>
                     </div>
                   ) : (
-                    filteredSessions.map((session) => {
+                    visibleSessions.map((session) => {
                       const status = getSampleStatus(session);
                       const nextAction = getSampleNextAction(session);
                       const primaryIdentity = getSamplePrimaryIdentity(session);
@@ -651,9 +591,7 @@ export default function Dashboard() {
                               className="text-[13px] font-semibold text-slate-900 truncate leading-snug group-hover:text-primary transition-colors tracking-tight"
                               title={primaryIdentity.label}
                             >
-                              {primaryIdentity.isFallbackTitle
-                                ? formatChemicalFormula(primaryIdentity.label)
-                                : primaryIdentity.label}
+                              {primaryIdentity.label}
                             </div>
                             <SampleMetadataLine session={session} />
                           </div>
@@ -734,32 +672,18 @@ export default function Dashboard() {
       <ExperimentModal
         open={experimentModalOpen}
         defaultProjectId={experimentProjectId}
+        initialMode={experimentContext?.type}
         onClose={() => {
           setExperimentModalOpen(false);
           setExperimentContext(null);
         }}
         onCreated={(outcome) => {
-          setFeedback(experimentFeedback(outcome));
+          setFeedback(`Experiment created${outcome.authority === 'demo_local' ? ' in this browser' : ''}. ${outcome.datasetId ? "Processing hasn't started." : 'Add a dataset to start analysis.'}`);
           window.setTimeout(() => setFeedback(''), 1800);
           setExperimentContext(null);
         }}
       />
 
-      {experimentModalOpen && experimentContext && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] max-w-md">
-          <div className="rounded-md border border-primary bg-primary/10 px-4 py-2 shadow-lg">
-            <p className="text-sm font-semibold text-primary text-center">
-              Quick Experiment ·{' '}
-              {experimentContext.type === 'research'
-                ? 'Research Experiment'
-                : experimentContext.type === 'rd'
-                  ? 'R&D Trial'
-                  : 'Analytical Run'}{' '}
-              · {experimentContext.attachment === 'standalone' ? 'Standalone entry' : 'Attach to project'}
-            </p>
-          </div>
-        </div>
-      )}
     </>
   );
 }

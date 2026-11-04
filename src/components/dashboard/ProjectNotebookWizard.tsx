@@ -289,8 +289,7 @@ export function ProjectNotebookWizard({ open, onClose, onCreated }: ProjectNoteb
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border px-6 py-4 flex-shrink-0">
           <div>
-            <h2 className="text-lg font-bold text-text-main">DIFARYX SCIENTIFIC WORKFLOW SETUP</h2>
-            <p className="text-sm text-text-muted mt-0.5">Create Notebook Memory</p>
+            <h2 className="text-lg font-bold text-text-main">New project</h2>
           </div>
           <button
             type="button"

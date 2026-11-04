@@ -2179,7 +2179,7 @@ ${result.decision}
               >
                 {demoProjectRegistry.map((proj) => (
                   <option key={proj.id} value={proj.id}>
-                    {formatChemicalFormula(proj.title)}
+                    {proj.title}
                   </option>
                 ))}
               </select>

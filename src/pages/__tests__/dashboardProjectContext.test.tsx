@@ -27,7 +27,7 @@ describe('Dashboard and modal use nullable authorized context', () => {
   it.each(['NO_PROJECTS', 'LOADING', 'STALE_SELECTION', 'ERROR'])('Dashboard safely renders %s without demo ownership', status => {
     state.context.status = status;
     const html = render(<Dashboard />);
-    expect(html).toContain('Research Dashboard');
+    expect(html).toContain('Research dashboard');
     expect(html).not.toContain('CuFe');
     expect(html).not.toContain('61 persisted features');
     if (status === 'LOADING' || status === 'ERROR') expect(html).toContain('Unknown');
@@ -40,7 +40,7 @@ describe('Dashboard and modal use nullable authorized context', () => {
   });
   it('open modal without selection keeps an actionable truthful boundary', () => {
     const html = render(<ExperimentModal open defaultProjectId="foreign" onClose={() => {}} onCreated={() => {}} />);
-    expect(html).toContain('Project required'); expect(html).toContain('Close'); expect(html).not.toContain('CuFe');
+    expect(html).toContain('Choose a project'); expect(html).toContain('Close'); expect(html).not.toContain('CuFe');
   });
   it('valid selected project opens the existing experiment workflow', () => {
     Object.assign(state.context, { status: 'PROJECT_SELECTED', projects: [project], selectedProject: project, selectedProjectId: project.id });
@@ -52,7 +52,7 @@ describe('Dashboard and modal use nullable authorized context', () => {
     setRecordScope(scope);
     const before = localStorage.length;
     const html = render(<ExperimentModal open defaultProjectId={project.id} onClose={() => {}} onCreated={() => {}} />);
-    expect(html).toContain('Project required');
+    expect(html).toContain('Choose a project');
     expect(html).not.toContain('Experiment title');
     expect(localStorage.length).toBe(before);
   });
@@ -68,6 +68,14 @@ describe('Dashboard and modal use nullable authorized context', () => {
   });
   it('preserves intentional Demo Dashboard examples', () => {
     vi.stubEnv('VITE_WORKSPACE_DATA_MODE', 'demo'); state.context = null;
-    const html = render(<Dashboard />); expect(html).toContain('Research Dashboard'); expect(html).toContain('CuFe');
+    const html = render(<Dashboard />); expect(html).toContain('Research dashboard'); expect(html).toContain('CuFe');
+  });
+  it.each(['NiFe2O4 and α-Fe₂O₃', 'CuFe₂O₄/SBA-15'])('shows the literal user project name %s without inferred chemical formatting', title => {
+    const named = { ...project, title };
+    Object.assign(state.context, { status: 'PROJECT_SELECTED', projects: [named], selectedProject: named, selectedProjectId: named.id });
+    const html = render(<Dashboard />);
+    expect(html).toContain(title);
+    expect(html).not.toContain('SBA-₁₅');
+    expect(html).not.toContain('NiFe₂O₄');
   });
 });
