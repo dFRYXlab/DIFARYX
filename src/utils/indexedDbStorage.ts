@@ -10,10 +10,30 @@
 import type { CanonicalDatasetRecord } from '../data/uploadedSignalRuns';
 import { cacheCanonicalDataset, cachedCanonicalDataset, cachedCanonicalDatasets, evictCanonicalReadCache } from '../data/canonicalScientificCache';
 import { recordNamespace } from './recordNamespace';
+import { computeSha256FromArrayBuffer } from './cryptoSha256';
 
 const DB_NAME = 'difaryx_canonical_datasets_v1';
 const DB_VERSION = 1;
 const STORE_NAME = 'canonical_datasets';
+
+export class CanonicalSourceIntegrityError extends Error {
+  constructor(message: string) { super(message); this.name = 'CanonicalSourceIntegrityError'; }
+}
+
+/** Verify an existing byte-identity claim without reparsing, processing or writing. */
+async function assertCanonicalSourceBytes(record: CanonicalDatasetRecord, expectedDatasetId: string): Promise<void> {
+  if (record.datasetInstanceId !== expectedDatasetId) throw new CanonicalSourceIntegrityError('Stored dataset identity does not match the requested source identity');
+  if (!record.contentSha256 && record.contentIdentityStatus !== 'VERIFIED_SOURCE_BYTES') return;
+  const source = record.originalSourceBlob;
+  if (!record.sourceBytesRetained || !source) throw new CanonicalSourceIntegrityError('Stored source bytes are missing; verified source integrity is unavailable');
+  let bytes: ArrayBuffer;
+  try {
+    bytes = source instanceof ArrayBuffer ? source : await source.arrayBuffer();
+  } catch { throw new CanonicalSourceIntegrityError('Stored source bytes could not be read for integrity verification'); }
+  if (bytes.byteLength !== record.byteLength) throw new CanonicalSourceIntegrityError('Stored source byte length does not match its recorded source identity');
+  const hash = await computeSha256FromArrayBuffer(bytes);
+  if (hash !== record.contentSha256) throw new CanonicalSourceIntegrityError('Stored source hash mismatch; source integrity verification failed');
+}
 
 function getIndexedDB(): IDBFactory | undefined {
   if (typeof window !== 'undefined' && window.indexedDB) {
@@ -108,11 +128,19 @@ export async function saveCanonicalDatasetRecord(
  * Returns null if not found or if storage is unavailable.
  */
 export async function getCanonicalDatasetRecord(
-  datasetInstanceId: string
+  datasetInstanceId: string,
+  options?: { fresh?: boolean },
 ): Promise<CanonicalDatasetRecord | null> {
   const cached = cachedCanonicalDataset(datasetInstanceId);
-  if (cached) return cached;
+  if (cached && (!options?.fresh || import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server')) {
+    if (import.meta.env.VITE_WORKSPACE_DATA_MODE !== 'server') {
+      try { await assertCanonicalSourceBytes(cached, datasetInstanceId); }
+      catch (error) { evictCanonicalReadCache(datasetInstanceId); throw error; }
+    }
+    return cached;
+  }
   if (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server') return null;
+  if (options?.fresh) evictCanonicalReadCache(datasetInstanceId);
   try {
     const db = await openCanonicalDatabase();
     return new Promise((resolve, reject) => {
@@ -121,15 +149,19 @@ export async function getCanonicalDatasetRecord(
       const getRequest = store.get(datasetInstanceId);
 
       getRequest.onsuccess = () => {
-        if (getRequest.result) cacheCanonicalDataset(getRequest.result);
-        resolve((getRequest.result as CanonicalDatasetRecord) || null);
+        const record = (getRequest.result as CanonicalDatasetRecord) || null;
+        void (async () => {
+          if (record) { await assertCanonicalSourceBytes(record, datasetInstanceId); cacheCanonicalDataset(record); }
+          resolve(record);
+        })().catch(reject);
       };
 
       getRequest.onerror = () => {
         reject(getRequest.error || new Error(`Failed to read dataset ${datasetInstanceId}`));
       };
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof CanonicalSourceIntegrityError) throw error;
     return null;
   }
 }

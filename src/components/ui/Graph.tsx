@@ -12,6 +12,9 @@ import {
   Tooltip,
   XAxis,
   YAxis,
+  usePlotArea,
+  useXAxisScale,
+  useYAxisScale,
 } from 'recharts';
 
 type SpectrumType = 'xrd' | 'xps' | 'ftir' | 'raman';
@@ -61,7 +64,7 @@ const HEIGHT_CLASSES: Record<string, string> = {
 
 type ContainerSize = { width: number; height: number };
 
-function useContainerSize(ref: React.RefObject<HTMLElement>): ContainerSize {
+function useContainerSize(ref: React.RefObject<HTMLElement>, observeKey?: unknown): ContainerSize {
   const [size, setSize] = useState<ContainerSize>({ width: 0, height: 0 });
 
   useEffect(() => {
@@ -89,7 +92,7 @@ function useContainerSize(ref: React.RefObject<HTMLElement>): ContainerSize {
       if (frame) cancelAnimationFrame(frame);
       ro.disconnect();
     };
-  }, [ref]);
+  }, [ref, observeKey]);
 
   return size;
 }
@@ -110,6 +113,117 @@ export interface OverlaySeries {
   name: string;
   color?: string;
   data: ExternalPoint[];
+}
+
+interface XrdTooltipEntry {
+  dataKey?: unknown;
+  name?: unknown;
+  value?: unknown;
+  color?: string;
+  payload?: { x?: unknown; __sourceIndex?: unknown; __seriesSampleIndices?: Record<string, unknown> };
+}
+
+/** Display-only projection: retain each visible series' original paired sample. */
+export function getXrdTooltipRows(payload: readonly XrdTooltipEntry[], overlays: readonly OverlaySeries[] = [], primaryLabel?: string, sources?: { primary?: readonly ExternalPoint[]; baseline?: readonly ExternalPoint[] }) {
+  return payload.flatMap(entry => {
+    const key = String(entry.dataKey ?? '');
+    const x = entry.payload?.x;
+    if (key === '__ref_anchor' || typeof x !== 'number' || !Number.isFinite(x)
+      || typeof entry.value !== 'number' || !Number.isFinite(entry.value)) return [];
+    if (overlays.some(series => series.id === '__sourceIndex' || series.id === '__seriesSampleIndices')) return [];
+    const overlay = overlays.find(series => series.id === key);
+    if (!overlay && key !== 'observed' && key !== 'baseline') return [];
+    if (overlay && (key === 'observed' || key === 'baseline')) return [];
+    // A legacy tolerance-joined row is not evidence of an exact overlay sample.
+    // Match only an authoritative native pair; no nearest lookup or resampling.
+    if (overlays.filter(series => series.id === key).length > 1) return [];
+    const source = overlay?.data ?? (key === 'observed' ? sources?.primary : key === 'baseline' ? sources?.baseline : undefined);
+    if (sources && !source) return [];
+    let sampleIndex: number | undefined;
+    if (source) {
+      const indexed = overlay ? entry.payload?.__seriesSampleIndices?.[key] : entry.payload?.__sourceIndex;
+      if (overlay && sources && indexed === undefined) return [];
+      if (indexed !== undefined) {
+        if (typeof indexed !== 'number' || !Number.isInteger(indexed) || indexed < 0) return [];
+        const point = source[indexed];
+        if (!point || point.x !== x || point.y !== entry.value) return [];
+        sampleIndex = indexed;
+      } else {
+        const matches = source.map((point, index) => ({ point, index })).filter(({ point }) => point.x === x && point.y === entry.value);
+        if (matches.length !== 1) return [];
+        sampleIndex = matches[0].index;
+      }
+    }
+    return [{ key, x, y: entry.value, sampleIndex,
+      name: key === 'observed' ? primaryLabel ?? 'Observed' : String(entry.name ?? key),
+      color: entry.color }];
+  });
+}
+
+type TooltipPoint = { x: number; y: number };
+type TooltipBounds = TooltipPoint & { width: number; height: number };
+
+/** Try offset quadrants within the actual plot, then clamp the least obstructive one. */
+export function placeXrdTooltip(bounds: TooltipBounds, anchor: TooltipPoint, size: { width: number; height: number }, exclusions: readonly TooltipPoint[] = []) {
+  const gap = 14;
+  const right = bounds.x + bounds.width, bottom = bounds.y + bounds.height;
+  const candidates = [
+    { x: anchor.x + gap, y: anchor.y - size.height - gap },
+    { x: anchor.x - size.width - gap, y: anchor.y - size.height - gap },
+    { x: anchor.x + gap, y: anchor.y + gap },
+    { x: anchor.x - size.width - gap, y: anchor.y + gap },
+  ];
+  const points = [anchor, ...exclusions].filter(point => Number.isFinite(point.x) && Number.isFinite(point.y));
+  const collisions = (position: TooltipPoint) => points.filter(point =>
+    point.x + 10 > position.x && point.x - 10 < position.x + size.width
+    && point.y + 10 > position.y && point.y - 10 < position.y + size.height).length;
+  const fits = (position: TooltipPoint) => position.x >= bounds.x && position.y >= bounds.y
+    && position.x + size.width <= right && position.y + size.height <= bottom;
+  const clear = candidates.find(position => fits(position) && collisions(position) === 0);
+  if (clear) return clear;
+  const clamped = candidates.map(position => ({
+    x: Math.max(bounds.x, Math.min(position.x, right - size.width)),
+    y: Math.max(bounds.y, Math.min(position.y, bottom - size.height)),
+  }));
+  return clamped.reduce((best, position) => collisions(position) < collisions(best) ? position : best);
+}
+
+export function XrdScientificTooltip({ active, payload = [], coordinate, overlays, primaryLabel, xLabel, yLabel, selectedPeak, sourceData, baselineData }: {
+  active?: boolean; payload?: readonly XrdTooltipEntry[]; coordinate?: TooltipPoint;
+  overlays?: readonly OverlaySeries[]; primaryLabel?: string; xLabel: string; yLabel: string;
+  selectedPeak?: PeakMarker; sourceData?: readonly ExternalPoint[]; baselineData?: readonly ExternalPoint[];
+}) {
+  const plot = usePlotArea();
+  const xScale = useXAxisScale(), yScale = useYAxisScale();
+  const ref = useRef<HTMLDivElement>(null);
+  const measured = useContainerSize(ref, active);
+  const rows = getXrdTooltipRows(payload, overlays, primaryLabel, sourceData ? { primary: sourceData, baseline: baselineData } : undefined);
+  const unavailableSeries = payload.some(entry => entry.dataKey !== '__ref_anchor'
+    && !rows.some(row => row.key === String(entry.dataKey ?? '')));
+  if (!active || !plot || !rows.length || !xScale || !yScale) return null;
+  const observed = rows.find(row => row.key === 'observed') ?? rows[0];
+  const anchor = { x: Number(xScale(observed.x)), y: Number(yScale(observed.y)) };
+  if (!Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) return null;
+  const exclusions = coordinate ? [coordinate] : [];
+  if (selectedPeak) exclusions.push({ x: Number(xScale(selectedPeak.position)), y: Number(yScale(selectedPeak.intensity)) });
+  const width = Math.min(196, plot.width);
+  const size = { width: measured.width || width, height: measured.height || 30 + rows.length * 18 };
+  const position = placeXrdTooltip(plot, anchor, size, exclusions);
+  const sharedX = rows.every(row => row.x === rows[0].x);
+  return <div ref={ref} role="status" aria-label="XRD sampled coordinates"
+    className="pointer-events-none rounded border border-border bg-surface px-2 py-1.5 text-xs leading-4 text-text-main shadow-sm"
+    style={{ position: 'absolute', left: position.x, top: position.y, width, fontVariantNumeric: 'tabular-nums' }}>
+    {sharedX && <div className="font-medium">{xLabel}: {rows[0].x.toFixed(3)}</div>}
+    <div className="text-text-muted">{yLabel}</div>
+    {rows.map(row => <div key={row.key} className="flex items-baseline justify-between gap-3" data-series={row.key} data-sample-index={row.sampleIndex} data-sample-x={row.x} data-sample-y={row.y}>
+      <span className="min-w-0 truncate" title={row.name}>{row.name}</span>
+      <span className="shrink-0" title={`${xLabel}: ${row.x}; ${yLabel}: ${row.y}`}>
+        {!sharedX && <span>{row.x.toFixed(3)} · </span>}{row.y.toFixed(2)}
+      </span>
+    </div>)}
+    {!sharedX && <div className="text-text-muted">{xLabel} · {yLabel}; original samples</div>}
+    {unavailableSeries && <div className="text-text-muted">Exact sample unavailable for a visible series.</div>}
+  </div>;
 }
 
 interface GraphProps {
@@ -158,6 +272,7 @@ interface SpectrumPoint {
 interface ExternalSpectrumPoint {
   x: number;
   observed: number;
+  __sourceIndex?: number;
   baseline?: number;
 }
 
@@ -275,6 +390,7 @@ interface SpectrumPoint {
 interface ExternalSpectrumPoint {
   x: number;
   observed: number;
+  __sourceIndex?: number;
   baseline?: number;
 }
 
@@ -397,6 +513,7 @@ function convertExternalData(
   return data.map((pt, i) => ({
     x: pt.x,
     observed: pt.y,
+    __sourceIndex: i,
     baseline: baseline && baseline[i] ? baseline[i].y : undefined,
   }));
 }
@@ -465,6 +582,7 @@ export function PeakMarkerDot(props: {
       onFocus={() => onHover?.(marker.position)} onBlur={() => onHover?.(null)}
       onMouseEnter={() => onHover?.(marker.position)} onMouseLeave={() => onHover?.(null)}
       onKeyDown={event => {
+        if (type === 'xrd' && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onHover?.(null); onInspect(null); return; }
         if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); (onKeyboardInspect ?? onInspect)(marker.position); }
       }}>
       <title>{`${label}; intensity ${formatXpsIntensity(marker.intensity)}; FWHM ${marker.fwhm === undefined ? 'unavailable' : `${type === 'xrd' ? marker.fwhm.toFixed(3) : formatXpsPosition(marker.fwhm)} ${unit}`}`}</title>
@@ -605,18 +723,22 @@ export function Graph({
   const noDataRef = useRef<HTMLDivElement>(null);
   const containerSize = useContainerSize(containerRef);
   const isContainerReady = containerSize.width > 0 && containerSize.height > 0;
-  const useExternal = !!externalData && externalData.length > 0;
+  // An explicitly empty scientific source is empty, not a request for a generated Demo curve.
+  const useExternal = externalData !== undefined;
   const [viewDomain, setViewDomain] = useState<[number, number] | null>(null);
   const lastViewportCommand = useRef<number | null>(null);
   const [referencePeaksVisible, setReferencePeaksVisible] = useState(showReferencePeaks);
   const [hoveredPeakPosition, setHoveredPeakPosition] = useState<number | null>(null);
+  const [xrdCoordinateHover, setXrdCoordinateHover] = useState(false);
   const pendingXrdKeyboardFocus = useRef<number | null>(null);
   useEffect(() => {
     const position = pendingXrdKeyboardFocus.current;
     if (type !== 'xrd' || position === null || selectedPeakPosition !== position) return;
     pendingXrdKeyboardFocus.current = null;
     const frame = requestAnimationFrame(() => {
-      containerRef.current?.querySelector<SVGGElement>(`[data-xrd-peak-position="${position}"]`)?.focus();
+      // Recharts replaces SVG marker nodes during selection/layout updates.
+      // Keep keyboard focus on the stable graph owner so Escape/zoom/pan remain usable.
+      containerRef.current?.focus();
     });
     return () => cancelAnimationFrame(frame);
   }, [type, selectedPeakPosition]);
@@ -629,11 +751,13 @@ export function Graph({
     if (!overlaySeries || overlaySeries.length === 0) return base;
 
     return base.map((row) => {
-      const merged: Record<string, any> = { ...row };
+      const merged: Record<string, any> = { ...row, __seriesSampleIndices: {} };
       overlaySeries.forEach((series) => {
         const pt = series.data.find((p) => Math.abs(p.x - row.x) < 0.35);
         if (pt) {
           merged[series.id] = pt.y;
+          // Trace the existing renderer's chosen native sample without approving its grid join.
+          merged.__seriesSampleIndices[series.id] = series.data.indexOf(pt);
         }
       });
       return merged;
@@ -760,7 +884,7 @@ export function Graph({
           updateViewport(event.deltaY < 0 ? 'zoomIn' : 'zoomOut');
         }}
       >
-        {inspectedPeak && <div role="status" aria-label="Peak inspection" className="pointer-events-none absolute right-2 top-2 z-20 max-w-[80%] rounded border border-border bg-surface px-2 py-1 text-xs shadow-sm">
+        {inspectedPeak && (type !== 'xrd' || !xrdCoordinateHover) && <div role="status" aria-label="Peak inspection" className="pointer-events-none absolute right-2 top-2 z-20 max-w-[80%] rounded border border-border bg-surface px-2 py-1 text-xs shadow-sm">
           <span className="font-semibold">{formatXpsPosition(inspectedPeak.position)} {type === 'xrd' ? '° 2θ' : 'eV'}</span>
           <span> · {formatXpsIntensity(inspectedPeak.intensity)} {displayYLabel}</span>
           <span> · FWHM {inspectedPeak.fwhm === undefined ? 'unavailable' : `${type === 'xrd' ? inspectedPeak.fwhm.toFixed(3) : formatXpsPosition(inspectedPeak.fwhm)} ${type === 'xrd' ? '° 2θ' : 'eV'}`}</span>
@@ -771,6 +895,8 @@ export function Graph({
             data={externalChartData}
             margin={hideAxes ? { top: 4, right: 4, bottom: 4, left: 4 } : { top: 18, right: 24, bottom: 24, left: 24 }}
             onClick={(nextState: Record<string, unknown> | undefined) => handleChartClick(nextState, onChartClick)}
+            onMouseMove={nextState => { if (type === 'xrd') setXrdCoordinateHover(Boolean(nextState.isTooltipActive)); }}
+            onMouseLeave={() => { if (type === 'xrd') setXrdCoordinateHover(false); }}
           >
             {!hideGrid && !hideAxes && (
               <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.18)" vertical={false} />
@@ -807,7 +933,15 @@ export function Graph({
                 tickFormatter={(v) => type === 'ftir' && /absorbance/i.test(displayYLabel) ? formatFtirIntensity(Number(v)) : (Math.abs(v) < 0.5 ? '0' : String(Math.round(v)))}
               />
             )}
-            <Tooltip
+            {type === 'xrd' ? <Tooltip
+              content={props => <XrdScientificTooltip {...props} overlays={overlaySeries}
+                primaryLabel={primarySeriesLabel} xLabel={displayXLabel} yLabel={displayYLabel} selectedPeak={inspectedPeak} sourceData={externalData} baselineData={baselineData} />}
+              position={{ x: 0, y: 0 }}
+              allowEscapeViewBox={{ x: true, y: true }}
+              wrapperStyle={{ pointerEvents: 'none', outline: 'none' }}
+              isAnimationActive={false}
+              cursor={{ stroke: '#64748b', strokeDasharray: '3 3', strokeWidth: 1 }}
+            /> : <Tooltip
               active={type === 'xps' && inspectedPeak ? false : undefined}
               formatter={(value, name) => [
                 type === 'xps' && inspectedPeak ? formatXpsIntensity(inspectedPeak.intensity) : typeof value === 'number' ? type === 'xps' ? formatXpsIntensity(value) : value.toFixed(2) : value,
@@ -815,35 +949,14 @@ export function Graph({
               ]}
               labelFormatter={(value) => {
                 if (type === 'xps' && inspectedPeak) return formatXpsPeakInspection(inspectedPeak, displayYLabel);
-                const marker = markers.find((item) => type === 'xps' ? item.position === Number(value) : Math.abs(item.position - Number(value)) < (type === 'xrd' ? 0.35 : type === 'raman' ? 2 : 0.5));
-                if (type === 'xrd' && marker) {
-                  const observedTwoTheta = marker.position.toFixed(2);
-                  const parts: string[] = [`${displayXLabel}: ${observedTwoTheta}`];
-                  if (marker.referenceName) {
-                    parts.push(marker.referenceName);
-                  }
-                  if (marker.hkl) {
-                    parts.push(`(${marker.hkl.replace(/[()]/g, '')})`);
-                  }
-                  if (typeof marker.referencePosition === 'number') {
-                    const delta = Number((marker.position - marker.referencePosition).toFixed(2));
-                    parts.push(`Ref: ${marker.referencePosition.toFixed(2)}° (Δ ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}°)`);
-                  }
-                  if (typeof marker.confidence === 'number') {
-                    parts.push(`Match: ${marker.confidence}%`);
-                  }
-                  if (marker.referenceId) {
-                    parts.push(marker.referenceId);
-                  }
-                  return parts.join(' · ');
-                }
+                const marker = markers.find((item) => type === 'xps' ? item.position === Number(value) : Math.abs(item.position - Number(value)) < (type === 'raman' ? 2 : 0.5));
                 return `${displayXLabel}: ${Number(value).toFixed(2)}${marker?.label ? ` · ${marker.label}${marker.role === 'selected' ? type === 'xps' ? ' · Detected candidate' : ' · Supported' : ''}` : ''}`;
               }}
               contentStyle={TOOLTIP_CONTENT_STYLE}
               itemStyle={TOOLTIP_ITEM_STYLE}
               labelStyle={TOOLTIP_LABEL_STYLE}
               cursor={{ stroke: '#64748b', strokeDasharray: '3 3', strokeWidth: 1 }}
-            />
+            />}
             {showLegend && (
               <Legend
                 formatter={(value) => {

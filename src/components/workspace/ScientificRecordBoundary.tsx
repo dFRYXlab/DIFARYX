@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useOrganization } from '../../contexts/OrganizationContext';
 import { restoreServerScientificRecords, usesServerScientificAuthority } from '../../services/api/scientificRecords';
-import { listAllCanonicalDatasetRecords } from '../../utils/indexedDbStorage';
+import { listAllCanonicalDatasetRecords, getCanonicalDatasetRecord } from '../../utils/indexedDbStorage';
 import { cacheCanonicalDataset } from '../../data/canonicalScientificCache';
 import { useLocation } from 'react-router-dom';
 import { restoreAuthoredRecords } from '../../services/api/authoredRecords';
@@ -29,9 +29,12 @@ export function ScientificRecordBoundary({ children }: { children: ReactNode }) 
   const techniqueSurface = /^\/workspace\/(xrd|xps|ftir|raman)$/.test(location.pathname);
   const params = new URLSearchParams(location.search);
   const datasetId = params.get('upload') ?? params.get('datasetInstanceId') ?? params.get('dataset');
+  const localDatasetId = params.get('upload') ?? params.get('uploadId') ?? params.get('uploadedRunId')
+    ?? params.get('uploadedRun') ?? params.get('datasetInstanceId');
   const runId = params.get('canonicalRun');
+  const localRunId = params.get('run') ?? params.get('runId') ?? runId;
   const authoredId = params.get('authored') ?? params.get('investigation') ?? params.get('entry');
-  const key = server ? `${user?.userId ?? ''}:${activeOrganizationId ?? ''}:${techniqueSurface ? projectContext?.selectedProjectId ?? '' : ''}:${datasetId ?? ''}:${runId ?? ''}:${authoredId ?? ''}` : 'demo';
+  const key = server ? `${user?.userId ?? ''}:${activeOrganizationId ?? ''}:${techniqueSurface ? projectContext?.selectedProjectId ?? '' : ''}:${datasetId ?? ''}:${runId ?? ''}:${authoredId ?? ''}` : `demo:${localDatasetId ?? ''}:${localDatasetId ? localRunId ?? '' : ''}`;
   const [readyKey, setReadyKey] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -52,9 +55,19 @@ export function ScientificRecordBoundary({ children }: { children: ReactNode }) 
           const selected = authoredId ? cachedAuthoredRecord(authoredId) : null;
           if (authoredId && !selected) throw new Error('Owned authored record is unavailable');
           const ref = selected?.sourceRefs[0];
-          await restoreServerScientificRecords(controller.signal, ref?.datasetId ?? datasetId, ref?.runId ?? runId);
+          await restoreServerScientificRecords(controller.signal, ref?.datasetId ?? datasetId, ref?.runId ?? runId,
+            techniqueSurface && !ref?.runId && !runId ? { sourceOnly: true } : undefined);
         }
-        else for (const record of await listAllCanonicalDatasetRecords()) cacheCanonicalDataset(record);
+        else {
+          if (localDatasetId && !await getCanonicalDatasetRecord(localDatasetId, { fresh: true })) {
+            throw new Error('Selected retained source is unavailable; no cached scientific result may replace it');
+          }
+          for (const record of await listAllCanonicalDatasetRecords()) {
+            // The selected source was just verified from actual retained bytes.
+            // Other catalog rows remain projections, not authorization to process.
+            if (record.datasetInstanceId !== localDatasetId) cacheCanonicalDataset(record);
+          }
+        }
         if (!controller.signal.aborted) setReadyKey(key);
       } catch (reason) {
         if (!controller.signal.aborted) setError(reason instanceof Error && reason.message.startsWith('Requested dataset does not belong')

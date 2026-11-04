@@ -1,0 +1,117 @@
+{
+  "projectId": "cufe2o4-sba15",
+  "datasetId": "cufe2o4-sba15-xrd-demo",
+  "fileName": "cufe2o4-sba15_xrd_demo.xy",
+  "sourceOrigin": "existing generated Demo dataset",
+  "pointCount": 420,
+  "xLabel": "2theta (deg)",
+  "yLabel": "Intensity (a.u.)",
+  "sourceSha256Before": "fe82b0ebbe8aa017a892b724404d668c3b3c79cf7249d42f2c162f5d2f53eab2",
+  "sourceSha256After": "fe82b0ebbe8aa017a892b724404d668c3b3c79cf7249d42f2c162f5d2f53eab2",
+  "sourceUnchanged": true,
+  "parameters": {
+    "algorithmVersion": "xrd-browser-workspace-3",
+    "twoThetaMin": 10,
+    "twoThetaMax": 80,
+    "baselineMethod": "none",
+    "smoothingMethod": "moving_average",
+    "smoothingRadius": 3,
+    "smoothingPolynomialOrder": 2,
+    "minProminence": 8,
+    "minDistance": 0.2,
+    "minHeight": 12,
+    "maxPeakCount": 40,
+    "wavelengthAngstrom": 1.5406,
+    "referenceMatchEnabled": true,
+    "referenceSource": "internal_curated",
+    "matchTolerance": 0.1,
+    "candidatePhaseIds": [],
+    "minMatchedPeaks": 3,
+    "minCoverageRatio": 0.5,
+    "minCandidateScore": 0.7,
+    "useRelativeIntensity": false
+  },
+  "validation": {
+    "ok": true,
+    "errors": [],
+    "warnings": [],
+    "pointCount": 420,
+    "xRange": [
+      10,
+      80
+    ]
+  },
+  "outputPointCount": 420,
+  "peaks": [
+    {
+      "id": "p1",
+      "position": 20.86,
+      "intensity": 38.3,
+      "rawIntensity": 33.079,
+      "prominence": 20.51,
+      "fwhm": 1.873,
+      "dSpacing": 4.255,
+      "classification": "broad",
+      "label": "broad feature 1"
+    },
+    {
+      "id": "p2",
+      "position": 30.05,
+      "intensity": 59.1,
+      "rawIntensity": 52.382,
+      "prominence": 41.88,
+      "fwhm": 1.432,
+      "dSpacing": 2.9714,
+      "classification": "broad",
+      "label": "broad feature 2"
+    },
+    {
+      "id": "p3",
+      "position": 35.56,
+      "intensity": 100,
+      "rawIntensity": 84.848,
+      "prominence": 82.85,
+      "fwhm": 1.338,
+      "dSpacing": 2.5226,
+      "classification": "broad",
+      "label": "broad feature 3"
+    },
+    {
+      "id": "p4",
+      "position": 43.25,
+      "intensity": 64.4,
+      "rawIntensity": 57.443,
+      "prominence": 47.91,
+      "fwhm": 1.4,
+      "dSpacing": 2.0902,
+      "classification": "broad",
+      "label": "broad feature 4"
+    },
+    {
+      "id": "p5",
+      "position": 57.11,
+      "intensity": 51.2,
+      "rawIntensity": 46.378,
+      "prominence": 35.39,
+      "fwhm": 1.474,
+      "dSpacing": 1.6115,
+      "classification": "broad",
+      "label": "broad feature 5"
+    }
+  ],
+  "candidates": [],
+  "interpretation": {
+    "primaryPhase": "No assignment",
+    "decision": "No defensible crystalline phase assignment.",
+    "confidenceScore": 0,
+    "confidenceLevel": "low",
+    "evidence": [],
+    "conflicts": [
+      "No phase candidates were generated."
+    ],
+    "caveats": [
+      "The agent did not have enough valid XRD evidence to search the phase database."
+    ],
+    "summary": "No phase candidates were generated."
+  }
+}
