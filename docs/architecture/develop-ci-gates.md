@@ -23,6 +23,15 @@ The scientific set covers source/parameter identity, unavailable/claim boundarie
 XRD result inspection, FTIR/Raman unsupported-method guards, XPS survey/provenance
 and uploaded-view safety. It is scoped coverage, not all scientific acceptance.
 
+Original-First integration uses the accepted WO-03 uploaded-view suite
+`nonXrdUploadedViewSafetyWO03.test.tsx` in the scientific safety manifest. Its
+38 cases retain the original technique, numerical, ownership and no-write checks
+while selecting Saved Results by exact Run identity and keeping Raw free of
+Saved annotations. The historical `nonXrdUploadedViewSafety.test.tsx` remains
+unchanged as review evidence; its implicit latest-Result expectations conflict
+with the accepted Raw/Saved contract. Neither test file nor numerical expectations
+are changed by this CI entrypoint reconciliation.
+
 ## Pre-DG-01 bootstrap
 
 develop is still at a2529647331c791fa3cb43347648f64390d16d1a and lacks five DG-01

@@ -38,7 +38,7 @@
     "src/components/workspace/__tests__/xpsSurveyScreening.test.ts",
     "src/components/workspace/__tests__/xpsDatasetIdentityContainment.test.ts",
     "src/components/workspace/__tests__/xpsProcessingVersionProvenance.test.ts",
-    "src/components/workspace/__tests__/nonXrdUploadedViewSafety.test.tsx",
+    "src/components/workspace/__tests__/nonXrdUploadedViewSafetyWO03.test.tsx",
     "src/evidence/__tests__/xpsAuthorityProvenance.test.ts",
     "src/services/__tests__/scientificAuthorityGate.test.ts",
     "src/data/__tests__/canonicalParameterContract.test.ts"
