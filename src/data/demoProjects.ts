@@ -1546,13 +1546,15 @@ export function getLatestProcessingRun(datasetId?: string | null) {
 }
 
 export function saveProcessingRun(run: Omit<ProcessingRun, 'id' | 'timestamp'> & Partial<Pick<ProcessingRun, 'id' | 'timestamp'>>) {
-  const runs = getProcessingRuns();
+  const runs = getProcessingRuns(undefined, { strict: true });
   const nextRun: ProcessingRun = {
     ...run,
     id: run.id ?? makeId('run'),
     timestamp: run.timestamp ?? new Date().toISOString(),
   };
   writeLocalList(LOCAL_RUNS_KEY, [...runs.filter((item) => item.id !== nextRun.id), nextRun]);
+  const acknowledged = getProcessingRuns(undefined, { strict: true }).find(item => item.id === nextRun.id);
+  if (JSON.stringify(acknowledged) !== JSON.stringify(nextRun)) throw new Error('Local scientific result storage did not acknowledge the save');
   return nextRun;
 }
 
@@ -1567,6 +1569,8 @@ export function getSavedEvidence(projectId?: string, technique?: Technique) {
 }
 
 export function saveEvidence(evidence: Omit<Evidence, 'id'> & { id?: string }) {
+  const raw = getRecordStorage().getItem(LOCAL_EVIDENCE_KEY);
+  if (raw !== null && !Array.isArray(JSON.parse(raw))) throw new Error('Local evidence catalog is invalid; existing records were not replaced');
   const evidenceList = readLocalList<Evidence>(LOCAL_EVIDENCE_KEY);
   const nextEvidence: Evidence = {
     ...evidence,
@@ -1576,6 +1580,8 @@ export function saveEvidence(evidence: Omit<Evidence, 'id'> & { id?: string }) {
     LOCAL_EVIDENCE_KEY,
     [...evidenceList.filter((item) => item.id !== nextEvidence.id), nextEvidence],
   );
+  const acknowledged = readLocalList<Evidence>(LOCAL_EVIDENCE_KEY).find(item => item.id === nextEvidence.id);
+  if (JSON.stringify(acknowledged) !== JSON.stringify(nextEvidence)) throw new Error('Local scientific evidence storage did not acknowledge the save');
   return nextEvidence;
 }
 

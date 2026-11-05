@@ -1,6 +1,19 @@
 /** Browser records are caches scoped to verified internal ownership, not authentication. */
 export interface RecordScope { userId: string; organizationId: string }
 let scope: RecordScope | null = null;
+type RecordWriteObserver = (storage: Storage, key: string, value: string) => void;
+let recordWriteObserver: RecordWriteObserver | null = null;
+/** Synchronous, in-memory observation only; no persistent journal or ownership change. */
+export function observeRecordWrites(observer: RecordWriteObserver): () => void {
+  const previous = recordWriteObserver;
+  recordWriteObserver = observer;
+  let active = true;
+  return () => { if (active) { recordWriteObserver = previous; active = false; } };
+}
+export function writeRecordValue(storage: Storage, key: string, value: string): void {
+  recordWriteObserver?.(storage, key, value);
+  storage.setItem(key, value);
+}
 export function setRecordScope(value: RecordScope | null): void {
   scope = value;
 }
@@ -37,7 +50,7 @@ export function recordStorage(storage: Storage): Storage {
   };
   return {
     getItem(key) { try { return storage.getItem(keyFor(key)); } catch { return null; } },
-    setItem(key, value) { storage.setItem(keyFor(key), value); },
+    setItem(key, value) { writeRecordValue(storage, keyFor(key), value); },
     removeItem(key) { try { storage.removeItem(keyFor(key)); } catch { /* No owner => no records. */ } },
     clear() { throw new Error('Bulk record deletion is not supported'); },
     key(index) { return ownedKeys()[index] ?? null; },

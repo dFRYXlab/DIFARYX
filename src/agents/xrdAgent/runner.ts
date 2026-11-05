@@ -192,6 +192,13 @@ export function preprocess_xrd(dataPoints: XrdPoint[], params?: XrdProcessingPar
       : rollingPercentileBaseline(smoothed, baselineRadius, baselineFraction);
   
   const corrected = smoothed.map((point, index) => Math.max(0, point.y - baseline[index].y));
+  return normalizeXrdProcessingPoints(sorted, smoothed, baseline, corrected);
+}
+
+/** Original output packing; arithmetic and rounding are unchanged. */
+export function normalizeXrdProcessingPoints(
+  sorted: XrdPoint[], smoothed: XrdPoint[], baseline: XrdPoint[], corrected: number[],
+): XrdPreprocessedPoint[] {
   const maxCorrected = Math.max(...corrected, 1);
 
   return sorted.map((point, index) => ({

@@ -6,9 +6,9 @@ import { recordNamespace, getRecordStorage } from '../../utils/recordNamespace';
 import { assertUploadActive, type UploadProgress } from '../uploadService';
 import { computeSha256FromArrayBuffer, computeSha256FromBlob } from '../../utils/cryptoSha256';
 import { saveCanonicalDatasetRecord, getCanonicalDatasetRecord } from '../../utils/indexedDbStorage';
-import { commitTechniqueProcessingRun, type CommitTechniqueProcessingRunInput, type CommitTechniqueProcessingRunResult } from '../../data/canonicalProcessingCommit';
+import { commitTechniqueProcessingRun, captureLocalProcessingStorage, restoreLocalProcessingStorage, type CommitTechniqueProcessingRunInput, type CommitTechniqueProcessingRunResult } from '../../data/canonicalProcessingCommit';
 import { getUploadedRunById } from '../../data/uploadedSignalRuns';
-import { cacheCanonicalDataset, cacheServerProject, cacheServerDatasetMetadata, cachedServerDatasetMetadata, resetServerCatalog, type CanonicalResultReference } from '../../data/canonicalScientificCache';
+import { cacheCanonicalDataset, cacheCompleteUploadedRun, cacheServerProject, cacheServerDatasetMetadata, cachedServerDatasetMetadata, resetServerCatalog, type CanonicalResultReference } from '../../data/canonicalScientificCache';
 import { parseUploadedSignalText, type UploadedSignalRun, type CanonicalDatasetRecord, type TechniqueFeature, type UploadedSignalPoint, type Technique } from '../../data/uploadedSignalRuns';
 import type { DemoProject } from '../../data/demoProjects';
 
@@ -254,14 +254,29 @@ export async function cacheSavedServerResult(record: CanonicalDatasetRecord, res
 }
 export async function commitTechniqueResultDurably(input: CommitTechniqueProcessingRunInput): Promise<CommitTechniqueProcessingRunResult> {
   if (!usesServerScientificAuthority()) {
+    if (input.source !== 'user_uploaded') return commitTechniqueProcessingRun(input);
+    const owner = recordNamespace();
+    const record = await getCanonicalDatasetRecord(input.datasetId, { fresh: true });
+    const previousSource = getUploadedRunById(input.datasetId);
+    if (!record || !previousSource || record.datasetInstanceId !== input.datasetId || record.technique !== input.technique
+      || (record.projectId ?? null) !== (input.projectId ?? null)) throw new Error('Canonical source does not match the selected dataset, technique or project. No result was saved.');
+    const snapshot = captureLocalProcessingStorage();
     const committed = commitTechniqueProcessingRun(input);
-    if (input.source === 'user_uploaded') {
-      const record = await getCanonicalDatasetRecord(input.datasetId);
+    const intended = new Map(snapshot.before.map(([key]) => [key, snapshot.storage.getItem(key)]));
+    try {
       const run = getUploadedRunById(input.datasetId);
-      if (record && run) await saveCanonicalDatasetRecord({ ...record, extractedFeatures: run.extractedFeatures,
+      if (!run) throw new Error('Uploaded source association is unavailable');
+      const saved = await saveCanonicalDatasetRecord({ ...record, extractedFeatures: run.extractedFeatures,
         parameterSnapshot: input.parameters, updatedAt: new Date().toISOString() });
+      if (!saved.ok) throw new Error(saved.error ?? 'Canonical association transaction failed');
+      if (recordNamespace() !== owner) throw new Error('Save acknowledgement belongs to a previous owner');
+      return committed;
+    } catch {
+      const restored = restoreLocalProcessingStorage(snapshot, intended);
+      if (restored && recordNamespace() === owner) cacheCompleteUploadedRun(previousSource);
+      if (!restored) throw new Error('Local scientific save was not acknowledged and previous records could not be fully restored. Stop editing this dataset and review storage availability.');
+      throw new Error('Canonical source association was not saved. Previous scientific records were preserved.');
     }
-    return committed;
   }
   if (input.source !== 'user_uploaded') throw new Error('Server mode requires a project-owned dataset');
   const record = await getCanonicalDatasetRecord(input.datasetId);
@@ -307,15 +322,18 @@ export async function getAuthorizedServerDataset(datasetId: string, projectId?: 
     || dataset.id !== datasetId || (projectId && dataset.projectId !== projectId)) throw new Error('Dataset ownership/context mismatch');
   return dataset as ServerDataset;
 }
-export async function recoverServerDataset(dataset: ServerDataset, signal?: AbortSignal, requestedRun?: string): Promise<CanonicalDatasetRecord> {
+export async function recoverServerDataset(dataset: ServerDataset, signal?: AbortSignal, requestedRun?: string, selection?: { sourceOnly?: boolean }): Promise<CanonicalDatasetRecord> {
   const owner = recordNamespace();
   const bytes = await request(`/datasets/${dataset.id}/source`, { signal, responseType: 'binary' }) as ArrayBuffer;
   const sha256 = await computeSha256FromArrayBuffer(bytes);
   const parsed = parseUploadedSignalText(dataset.displayFilename, new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   if (!parsed.ok) throw new Error('Stored dataset cannot be reconstructed with the current parser');
-  const listed = await request(`/datasets/${dataset.id}/processing-results`, { signal });
-  if (!Array.isArray(listed.items)) throw new Error('Invalid Dataset Result catalog');
-  const runId = requestedRun ?? listed.items?.[0]?.runId;
+  if (selection?.sourceOnly && requestedRun) throw new Error('Raw source hydration cannot select a processing result');
+  // Raw navigation does not infer a Result from history. Existing non-Workspace
+  // callers retain their previous default recovery contract.
+  const listed = selection?.sourceOnly ? null : await request(`/datasets/${dataset.id}/processing-results`, { signal });
+  if (listed && !Array.isArray(listed.items)) throw new Error('Invalid Dataset Result catalog');
+  const runId = selection?.sourceOnly ? undefined : requestedRun ?? listed?.items?.[0]?.runId;
   const result = runId ? await request(`/processing-results/${runId}`, { signal }) as ServerProcessingResult : null;
   if (result) {
     validateResult(result, dataset.id, sha256, dataset.projectId, dataset.technique);
@@ -345,7 +363,7 @@ export async function recoverServerDataset(dataset: ServerDataset, signal?: Abor
   return record;
 }
 /** Restore project-owned records independently of browser caches before scientific views mount. */
-export async function restoreServerScientificRecords(signal?: AbortSignal, datasetId?: string | null, runId?: string | null) {
+export async function restoreServerScientificRecords(signal?: AbortSignal, datasetId?: string | null, runId?: string | null, selection?: { sourceOnly?: boolean }) {
   const owner = recordNamespace();
   const organizationId = scientificOrganizationId();
   resetServerCatalog();
@@ -370,6 +388,6 @@ export async function restoreServerScientificRecords(signal?: AbortSignal, datas
     if (!dataset) throw new Error('Requested project dataset is unavailable');
     if (!['pending_validation', 'validating', 'valid'].includes(dataset.datasetStatus)) throw new Error('Requested source is not available for scientific processing');
     // A browser cache is a presentation hint, never proof that a stored Result still exists or is intact.
-    await recoverServerDataset(dataset, signal, runId ?? undefined);
+    await recoverServerDataset(dataset, signal, runId ?? undefined, selection);
   }
 }

@@ -1,4 +1,4 @@
-import { getRecordStorage, scopedRecordKey } from '../utils/recordNamespace';
+import { getRecordStorage, scopedRecordKey, writeRecordValue } from '../utils/recordNamespace';
 import { demoProjects } from './demoProjects';
 import { normalizeRegistryProjectId } from './demoProjectRegistry';
 import { clearLastUploadedContext, readLastUploadedContext } from '../utils/uploadedContextStore';
@@ -831,7 +831,7 @@ function readStoredSessions(): AnalysisSession[] | null {
 }
 
 function writeStoredSessions(sessions: AnalysisSession[]) {
-  sessionStorage().setItem(scopedRecordKey(ANALYSIS_SESSION_STORAGE_KEY), JSON.stringify(sessions));
+  writeRecordValue(sessionStorage(), scopedRecordKey(ANALYSIS_SESSION_STORAGE_KEY), JSON.stringify(sessions));
 }
 
 export interface GetAnalysisSessionsOptions {
@@ -870,6 +870,8 @@ export function saveAnalysisSession(session: AnalysisSession): AnalysisSession {
     ? sessions.map((item) => (item.analysisId === nextSession.analysisId ? nextSession : item))
     : [nextSession, ...sessions];
   writeStoredSessions(next);
+  const acknowledged = readStoredSessions()?.find(item => item.analysisId === nextSession.analysisId);
+  if (JSON.stringify(acknowledged) !== JSON.stringify(nextSession)) throw new Error('Local session storage did not acknowledge the save');
   return nextSession;
 }
 

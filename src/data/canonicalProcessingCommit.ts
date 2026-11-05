@@ -28,7 +28,7 @@ import {
   type EvidenceQuality,
 } from './uploadedSignalRuns';
 import { resolveXpsProcessingAlgorithmVersion } from './xpsDemoData';
-import { scopedRecordKey } from '../utils/recordNamespace';
+import { scopedRecordKey, observeRecordWrites } from '../utils/recordNamespace';
 import { cacheCompleteUploadedRun } from './canonicalScientificCache';
 
 export interface CanonicalDetectedFeature {
@@ -92,6 +92,26 @@ export interface CommitTechniqueProcessingRunResult {
   uploadedRunUpdated: boolean;
 }
 
+/** Existing catalogs only; this recovery context is never persisted. */
+export function captureLocalProcessingStorage(): { storage: Storage; before: Array<[string, string | null]> } {
+  const storage = typeof window !== 'undefined' ? window.localStorage : globalThis.localStorage;
+  const keys = ['difaryx-demo-processing-runs', 'difaryx-demo-evidence', ANALYSIS_SESSION_STORAGE_KEY, UPLOADED_SIGNAL_RUNS_KEY];
+  return { storage, before: keys.map(key => { const ownedKey = scopedRecordKey(key); return [ownedKey, storage.getItem(ownedKey)]; }) };
+}
+export function restoreLocalProcessingStorage(snapshot: ReturnType<typeof captureLocalProcessingStorage>, intended: ReadonlyMap<string, string | null>): boolean {
+  let restored = true;
+  for (const [key, value] of snapshot.before) {
+    try {
+      const current = snapshot.storage.getItem(key);
+      if (current === value) continue;
+      if (current !== intended.get(key)) { restored = false; continue; }
+      if (value === null) snapshot.storage.removeItem(key); else snapshot.storage.setItem(key, value);
+      if (snapshot.storage.getItem(key) !== value) restored = false;
+    } catch { restored = false; }
+  }
+  return restored;
+}
+
 /**
  * Technique boundary constraints per DIFARYX Scientific Operating Guide.
  * Avoids overclaiming while establishing clear empirical ground.
@@ -133,35 +153,33 @@ function formatParameterLabel(key: string): string {
 export function commitTechniqueProcessingRun(
   input: CommitTechniqueProcessingRunInput
 ): CommitTechniqueProcessingRunResult {
-  if (input.source !== 'user_uploaded' || input.technique === 'XRD') return commitLocalProcessingRun(input);
-  const keys = ['difaryx-demo-processing-runs', 'difaryx-demo-evidence', ANALYSIS_SESSION_STORAGE_KEY, UPLOADED_SIGNAL_RUNS_KEY];
   let before: Array<[string, string | null]>;
   let storage: Storage;
   try {
-    storage = typeof window !== 'undefined' ? window.localStorage : globalThis.localStorage;
-    before = keys.map(key => { const ownedKey = scopedRecordKey(key); return [ownedKey, storage.getItem(ownedKey)]; });
+    ({ storage, before } = captureLocalProcessingStorage());
   } catch { throw new Error('Local scientific storage is unavailable. No result was saved.'); }
-  const previousSource = getUploadedRunById(input.uploadedRunId ?? input.datasetId);
+  const previousSource = input.source === 'user_uploaded' ? getUploadedRunById(input.uploadedRunId ?? input.datasetId) : undefined;
+  const snapshots = new Map(before);
+  const intended = new Map<string, string>();
+  const stopObserving = observeRecordWrites((target, key, value) => {
+    if (!snapshots.has(key)) return;
+    const expected = intended.has(key) ? intended.get(key) : snapshots.get(key);
+    if (target.getItem(key) !== expected) throw new Error('Local scientific catalog changed during Save; no overwrite was authorized.');
+    intended.set(key, value);
+  });
   try {
     const committed = commitLocalProcessingRun(input);
-    if (!committed.uploadedRunUpdated) throw new Error('Uploaded result storage did not acknowledge the save');
+    if (input.source === 'user_uploaded' && input.technique !== 'XRD' && !committed.uploadedRunUpdated) throw new Error('Uploaded result storage did not acknowledge the save');
     return committed;
   } catch (reason) {
+    stopObserving();
     // One bounded rollback of these existing catalogs; no journal, retry or recovery subsystem.
-    let restored = true;
-    for (const [key, value] of before) {
-      try {
-        if (storage.getItem(key) === value) continue;
-        if (value === null) storage.removeItem(key); else storage.setItem(key, value);
-        if (storage.getItem(key) !== value) restored = false;
-      }
-      catch { restored = false; }
-    }
-    if (previousSource) cacheCompleteUploadedRun(previousSource);
-    if (!restored) throw new Error('Local scientific save failed and previous records could not be fully restored. Stop editing this dataset and review storage availability.');
+    const restored = restoreLocalProcessingStorage({ storage, before }, intended);
+    if (previousSource && restored) cacheCompleteUploadedRun(previousSource);
+    if (!restored) throw new Error('Local scientific save was not acknowledged and previous records could not be fully restored. Stop editing this dataset and review storage availability.');
     if (reason instanceof Error && reason.message.includes('does not match')) throw reason;
     throw new Error('Local result could not be saved. Previous scientific records were preserved.');
-  }
+  } finally { stopObserving(); }
 }
 
 function commitLocalProcessingRun(input: CommitTechniqueProcessingRunInput): CommitTechniqueProcessingRunResult {

@@ -177,6 +177,8 @@ function getUploadedRun(options?: ProjectEvidenceSnapshotOptions): UploadedSigna
   if (options?.uploadedRunId) {
     return runs.find((run) => run.id === options.uploadedRunId) ?? null;
   }
+  // An explicit session without a retained upload must not inherit another source.
+  if (options?.analysisSessionId) return null;
   if (options?.source === 'uploaded-beta' || options?.source === 'user_uploaded') {
     return runs[0] ?? null;
   }
@@ -612,7 +614,8 @@ export function getProjectEvidenceSnapshot(
   const datasets = getProjectDatasets(project.id);
   const expectedTechniques = getExpectedTechniques(project);
   const explicitSession = deferStoredContext ? null : getAnalysisSession(options?.analysisSessionId ?? undefined);
-  const projectUserSession = !deferStoredContext && options?.source === 'user_uploaded' ? getLatestUserSessionForProject(project.id) : null;
+  const projectUserSession = !deferStoredContext && options?.source === 'user_uploaded'
+    && !options.analysisSessionId && !options.uploadedRunId ? getLatestUserSessionForProject(project.id) : null;
 
   if (uploadedRun && isUploadedSnapshotRequested(options)) {
     return buildUploadedRunSnapshot(project, uploadedRun, expectedTechniques, options);
