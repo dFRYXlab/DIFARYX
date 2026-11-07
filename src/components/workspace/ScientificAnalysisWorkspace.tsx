@@ -66,7 +66,7 @@ import {
   buildAgentProcessingPlan,
   type AgentProcessingPlanStep,
   type ProcessingPlanStepId,
-} from '../../agent/processing/processingStepPlanner';
+} from './processingStepPlanner';
 
 type TechniqueId = 'xrd' | 'xps' | 'ftir' | 'raman';
 type AnalysisMode = AnalysisModeId;

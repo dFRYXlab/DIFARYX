@@ -1268,9 +1268,6 @@ function UploadedMultiTechWorkspace({ routeContext }: { routeContext: EvidenceRo
                 <Link to={techniquePath} className="inline-flex h-9 items-center justify-center rounded-md bg-primary px-3 text-xs font-bold text-white hover:bg-primary/90">
                   Open technique workspace
                 </Link>
-                <Link to={`/demo/agent${suffix}`} className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-white px-3 text-xs font-bold text-text-main hover:bg-slate-50">
-                  Send to Agent
-                </Link>
                 <Link to={`/notebook${suffix}${suffix ? '&' : '?'}template=research`} className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-white px-3 text-xs font-bold text-text-main hover:bg-slate-50">
                   Send to Notebook
                 </Link>

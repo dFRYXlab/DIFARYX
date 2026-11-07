@@ -34,7 +34,7 @@ import {
 } from '../../utils/parameterStateManager';
 import { readTechniqueParameterOverrides } from '../../utils/workspaceParameterOverrides';
 import { runXpsProcessing } from '../../agents/xpsAgent/runner';
-import { buildAgentProcessingPlan } from '../../agent/processing/processingStepPlanner';
+import { buildAgentProcessingPlan } from '../../components/workspace/processingStepPlanner';
 
 class MemoryStorage {
   private values = new Map<string, string>();

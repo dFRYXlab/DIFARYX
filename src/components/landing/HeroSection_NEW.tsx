@@ -98,7 +98,7 @@ export default function HeroSection() {
             </p>
             <div className="mt-9 flex flex-col gap-3 sm:flex-row">
               <Link
-                to="/demo/agent?project=cu-fe2o4-spinel&mode=demo"
+                to="/dashboard"
                 className="inline-flex h-[52px] items-center justify-center gap-2 bg-blue-600 px-6 text-[15px] font-semibold text-white shadow-[0_20px_60px_rgba(37,99,235,0.34)] transition hover:bg-blue-500"
               >
                 Launch Demo

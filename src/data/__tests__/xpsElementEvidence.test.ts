@@ -11,8 +11,9 @@ import {
   readXpsElementEvidenceForProject,
   isXpsElementEvidenceRecord,
   levelToConfidence,
+  type XpsElementEvidence,
 } from '../xpsElementEvidence';
-import type { XpsElementEvidence } from '../../agent/mcp/types';
+
 import {
   xpsOxidationStatePeakInputs,
   normalizeOxidationAssignment,

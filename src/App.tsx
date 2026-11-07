@@ -17,7 +17,7 @@ const TechniqueWorkspace = lazy(() => import("./pages/TechniqueWorkspace"));
 const WorkspaceLauncher = lazy(() => import("./pages/WorkspaceLauncher"));
 const NotebookLab = lazy(() => import("./pages/NotebookLab"));
 const ReportBuilder = lazy(() => import("./pages/ReportBuilder"));
-const AgentDemo = lazy(() => import("./pages/AgentWorkspace"));
+
 const HistoryPage = lazy(() => import("./pages/History"));
 const SettingsPage = lazy(() => import("./pages/Settings"));
 
@@ -219,14 +219,6 @@ function App() {
                 element={<ProtectedRoute><Suspense fallback={<PageLoadingIndicator message="Loading Workspace..." />}><SettingsPage /></Suspense></ProtectedRoute>}
               />
 
-              <Route
-                path="/agent"
-                element={<ProtectedRoute><Suspense fallback={<PageLoadingIndicator message="Loading Scientific Evidence..." />}><AgentDemo /></Suspense></ProtectedRoute>}
-              />
-              <Route
-                path="/demo/agent"
-                element={<ProtectedRoute><Suspense fallback={<PageLoadingIndicator message="Loading Scientific Evidence..." />}><AgentDemo /></Suspense></ProtectedRoute>}
-              />
             </Routes>
           </Suspense>
         </AccountRecordRuntime>

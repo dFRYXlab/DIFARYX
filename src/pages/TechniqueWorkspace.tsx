@@ -1011,13 +1011,6 @@ export default function TechniqueWorkspace() {
                 <Button size="sm" className="gap-1.5" onClick={handleSendToNotebook}>
                   <Send size={14} /> Send to Notebook
                 </Button>
-                <button
-                  type="button"
-                  onClick={() => navigate(`/demo/agent?project=${project.id}`)}
-                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md bg-gradient-to-r from-blue-600 to-indigo-600 px-3 text-xs font-semibold text-white shadow-md shadow-blue-600/10 transition-all hover:-translate-y-0.5 hover:shadow-indigo-600/20"
-                >
-                  <Sparkles size={14} /> Run in Agent Mode
-                </button>
               </div>
             </div>
             <div className="mt-2 flex gap-1.5 overflow-x-auto xl:hidden">
@@ -1096,14 +1089,6 @@ export default function TechniqueWorkspace() {
                       onClick={() => navigate(`/notebook?project=${project.id}&run=${agentRun.id}`)}
                     >
                       <Send size={14} /> Save to Notebook
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="gap-1.5 whitespace-nowrap"
-                      onClick={() => navigate(`/demo/agent?project=${project.id}`)}
-                    >
-                      <RotateCcw size={14} /> Re-run Agent
                     </Button>
                   </div>
                 </div>

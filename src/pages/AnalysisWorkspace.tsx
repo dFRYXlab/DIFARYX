@@ -218,10 +218,9 @@ function userUploadedNextPath(session: AnalysisSession, next: string | null) {
   return `${base}&next=${encodeURIComponent(next)}`;
 }
 
-function uploadHandoffPath(session: AnalysisSession, destination: 'agent' | 'notebook' | 'report' | 'multi') {
+function uploadHandoffPath(session: AnalysisSession, destination: 'notebook' | 'report' | 'multi') {
   const uploadParam = session.uploadedRunId ? `&upload=${encodeURIComponent(session.uploadedRunId)}` : '';
   const sessionParam = `source=user_uploaded&sessionId=${encodeURIComponent(session.analysisId)}${uploadParam}&technique=${session.technique}`;
-  if (destination === 'agent') return `/demo/agent?${sessionParam}`;
   if (destination === 'notebook') return `/notebook?${sessionParam}&template=research`;
   if (destination === 'multi') return `/workspace/multi?${sessionParam}`;
   return `/report?${sessionParam}&template=xrd-summary`;
@@ -1563,7 +1562,6 @@ function InterpretationPanel({ session }: { session: AnalysisSession }) {
         <div className="mt-4 grid gap-2">
           {[
             ['Save Interpretation', `/analysis/session/${session.analysisId}/save`],
-            ['Send to Agent', `/demo/agent?analysis=${session.analysisId}`],
             ['Send to Notebook', `/notebook?analysis=${session.analysisId}`],
             ['Attach to Project', `/analysis/session/${session.analysisId}/attach`],
             ['Export', `/analysis/session/${session.analysisId}/export`],
@@ -1903,7 +1901,7 @@ function ExportHandoffPanel({ session }: { session: AnalysisSession }) {
     {
       title: 'Send',
       icon: Send,
-      items: ['Send to Notebook', 'Send to Agent', 'Copy Link'],
+      items: ['Send to Notebook', 'Copy Link'],
     },
   ];
 
@@ -1931,7 +1929,6 @@ function ExportHandoffPanel({ session }: { session: AnalysisSession }) {
             ['Export Result', Download],
             ['Export Report', FileText],
             ['Send to Notebook', BookOpen],
-            ['Send to Agent', Bot],
             ['Copy Link', ClipboardList],
           ].map(([label, Icon]) => (
             <button key={label as string} type="button" className="inline-flex h-9 items-center gap-2 rounded-md border border-border bg-white px-3 text-xs font-bold text-text-main hover:bg-surface-hover">

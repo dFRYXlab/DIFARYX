@@ -45,7 +45,7 @@ export function ServerProjectRecords({ projectId, evidence = false }: { projectI
         <nav className="flex gap-4 flex-wrap text-sm text-primary" aria-label="Project sections">
           <Link to={`/project/${projectId}`}>Overview</Link><Link to={`/project/${projectId}/evidence`}>Evidence Registry</Link>
           <Link to={workspace}>Analysis</Link><Link to={`/notebook?${projectQuery}`}>Notebook</Link>
-          <Link to={`/agent?${projectQuery}`}>Agent &amp; Gaps</Link><Link to={`/reports?${projectQuery}`}>Reports</Link>
+          <Link to={`/reports?${projectQuery}`}>Reports</Link>
         </nav>
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-6"><div className="xl:col-span-2 space-y-6">
           <Card className="p-5"><h2 className="font-bold">Research Objective</h2><p>{data.project.description || 'No objective recorded.'}</p></Card>
@@ -77,9 +77,9 @@ export function ServerProjectRecords({ projectId, evidence = false }: { projectI
                     <td>{record.evidenceIds?.[index] ?? `${record.resultId} / feature ${index}`}<p>{feature.id}</p></td><td>{feature.label}: {feature.position} ({record.sourceContext.xAxisLabel ?? 'axis unit not recorded'}); intensity {feature.intensity}</td><td>{record.validationStatus}</td></tr>)))}</tbody></table></div>
             </>}
           </Card>
-          <Card className="p-5"><h2 className="font-bold">Agent Reasoning</h2><p>No reasoning or confidence is inferred from project metadata.</p><Link to={`/agent?${projectQuery}`} className="text-primary">Run Agent</Link></Card>
+          <Card className="p-5"><h2 className="font-bold">Scientific Interpretation</h2><p>Analysis and discussion records are authored in Notebook and Reports.</p><Link to={`/reports?${projectQuery}`} className="text-primary">View Reports</Link></Card>
         </div><aside className="space-y-6">
-          <Card className="p-5"><h2 className="font-bold">Quick Actions</h2><div className="flex flex-col gap-2 text-primary"><Link to={workspace}>Analyze Evidence</Link><Link to={`/agent?${projectQuery}`}>Run Agent</Link><Link to={`/notebook?${projectQuery}`}>Open Notebook</Link></div></Card>
+          <Card className="p-5"><h2 className="font-bold">Quick Actions</h2><div className="flex flex-col gap-2 text-primary"><Link to={workspace}>Analyze Evidence</Link><Link to={`/notebook?${projectQuery}`}>Open Notebook</Link></div></Card>
           <Card className="p-5"><h2 className="font-bold">Report Readiness</h2><p>Not evaluated from project metadata. Review the report and its recorded sources.</p><Link to={`/reports?${projectQuery}`}>Open Reports</Link></Card>
           <Card className="p-5"><h2 className="font-bold">Provenance Timeline</h2>{data.datasets.flatMap(item => item.results.map(record => <p className="text-xs break-all" key={record.resultId}>{record.createdAt} — Result {record.resultId}</p>))}<p className="text-xs">Only persisted processing records are listed here.</p></Card>
           <Card className="p-5"><h2 className="font-bold">Notebook Preview</h2><p>Open authored notebook records to inspect their content and provenance.</p><Link to={`/notebook?${projectQuery}`}>Open full notebook</Link></Card>

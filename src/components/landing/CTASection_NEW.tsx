@@ -11,16 +11,16 @@ export default function CTASection() {
             Experience a traceable scientific workflow from signal to report
           </h2>
           <p className="mx-auto mb-10 max-w-3xl text-[17px] leading-8 text-slate-300">
-            Try the DIFARYX demo to see how structured evidence, controlled preprocessing, agent reasoning, validation gaps, and report-ready discussion work together in a traceable characterization workflow.
+            Try the DIFARYX demo to see how structured evidence, controlled preprocessing, scientific analysis, validation gaps, and report-ready discussion work together in a traceable characterization workflow.
           </p>
           
           <div className="flex flex-col items-center gap-4 sm:flex-row sm:justify-center">
             <Link
-              to="/demo/agent?project=cu-fe2o4-spinel&mode=demo"
+              to="/dashboard"
               className="inline-flex h-14 items-center justify-center rounded-xl bg-blue-600 px-10 text-[16px] font-bold text-white shadow-lg shadow-blue-600/30 transition-all duration-200 hover:-translate-y-0.5 hover:bg-blue-700 hover:shadow-xl hover:shadow-blue-600/40"
             >
               <Play size={18} className="mr-2" />
-              Run Agent Demo
+              Launch Demo
             </Link>
             <Link
               to="/login"

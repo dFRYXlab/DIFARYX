@@ -9,7 +9,7 @@
  */
 
 import type { PeakInput } from './types';
-import type { XpsElementEvidence } from '../../agent/mcp/types';
+import type { XpsElementEvidence } from '../../data/xpsElementEvidence';
 
 /**
  * Normalize an oxidation-state label (e.g. 'Cu²⁺', 'Co(II/III)', 'C(+4)') into
