@@ -5705,8 +5705,14 @@ function cloneDefaultXrdParameters(): XRDParameters {
     ...DEFAULT_XRD_PARAMETERS,
     range: { ...DEFAULT_XRD_PARAMETERS.range },
     radiation: { ...DEFAULT_XRD_PARAMETERS.radiation },
-    baseline: { ...DEFAULT_XRD_PARAMETERS.baseline },
-    smoothing: { ...DEFAULT_XRD_PARAMETERS.smoothing },
+    baseline: {
+      ...DEFAULT_XRD_PARAMETERS.baseline,
+      method: 'rolling_ball',
+    },
+    smoothing: {
+      ...DEFAULT_XRD_PARAMETERS.smoothing,
+      method: 'moving_average',
+    },
     peakDetection: { ...DEFAULT_XRD_PARAMETERS.peakDetection },
     peakFitting: { ...DEFAULT_XRD_PARAMETERS.peakFitting },
     referenceMatch: {

@@ -46,7 +46,9 @@ describe('XRD workspace execution and scientific limits', () => {
     expect(() => preprocess_xrd(signal([25]), buildWorkspaceXrdProcessingParams(parameters))).toThrow('contains no data');
   });
   it('ALS fails explicitly rather than silently applying another method', () => {
-    expect(() => preprocess_xrd(signal([25]), buildWorkspaceXrdProcessingParams(DEFAULT_XRD_PARAMETERS))).toThrow('Asymmetric LS is unavailable');
+    const parameters = workspace();
+    parameters.baseline.method = 'asymmetric_ls';
+    expect(() => preprocess_xrd(signal([25]), buildWorkspaceXrdProcessingParams(parameters))).toThrow('Asymmetric LS is unavailable');
   });
   it('Savitzky-Golay preserves interior quadratic data while moving average changes it', () => {
     const raw = Array.from({ length: 101 }, (_, i) => ({ x: i, y: i * i }));

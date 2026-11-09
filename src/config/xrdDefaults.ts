@@ -15,12 +15,23 @@ export const DEFAULT_XRD_PARAMETERS: XRDParameters = {
     wavelengthAngstrom: value<number>('wavelength'),
   },
   baseline: {
-    method: value<string>('baselineMethod') === 'Asymmetric LS' ? 'asymmetric_ls' : 'none',
+    method: (() => {
+      const m = value<string>('baselineMethod');
+      if (m === 'Rolling Ball') return 'rolling_ball';
+      if (m === 'Polynomial') return 'polynomial';
+      if (m === 'Asymmetric LS') return 'asymmetric_ls';
+      return 'none';
+    })(),
     lambda: value<number>('baselineLambda'),
     p: value<number>('baselineP'),
   },
   smoothing: {
-    method: value<string>('smoothingMethod') === 'Savitzky-Golay' ? 'savitzky_golay' : 'none',
+    method: (() => {
+      const s = value<string>('smoothingMethod');
+      if (s === 'Moving Average') return 'moving_average';
+      if (s === 'Savitzky-Golay') return 'savitzky_golay';
+      return 'none';
+    })(),
     windowSize: value<number>('smoothingWindow'),
     polynomialOrder: value<number>('smoothingPolynomialOrder'),
   },
