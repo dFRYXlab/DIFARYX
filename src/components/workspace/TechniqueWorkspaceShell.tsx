@@ -134,7 +134,7 @@ import { RawFileUploadModal } from './RawFileUploadModal';
 import { ScientificFeatureTable, xrdPeakToScientificFeature, xpsPeakToScientificFeature, ramanPeakToScientificFeature, type ScientificTechnique, type ScientificFeature } from './ScientificFeatureTable';
 import { XpsElementAnalysisPanel, XPS_REGIONAL_FITTING_UNAVAILABLE } from './xps/XpsElementAnalysisPanel';
 import { listReferenceElements, getElementRegionWindow } from '../../data/xpsReferenceData';
-import type { XpsElementEvidence } from '../../agent/mcp/types';
+
 import type { XrdDetectedPeak } from '../../agents/xrdAgent/types';
 import { runXrdPhaseIdentificationAgent, type XrdProcessingParams } from '../../agents/xrdAgent/runner';
 import { annotateXrdCandidateMatches } from '../../agents/xrdAgent/peakAnnotations';
@@ -2523,9 +2523,9 @@ export function TechniqueWorkspaceShell({ technique, mode = 'project', fileName,
   const notebookPath = isUploadedContext && evidenceRouteSuffix
     ? `/notebook${evidenceRouteSuffix}&template=research`
     : project ? `/notebook?project=${project.id}${demoLinkSuffix}` : '/notebook';
-  const agentPath = isUploadedContext && evidenceRouteSuffix
-    ? `/demo/agent${evidenceRouteSuffix}`
-    : project ? `/demo/agent?project=${project.id}${demoLinkSuffix}` : '/demo/agent';
+  const agentPath = '';
+
+
   const reportPath = isUploadedContext && evidenceRouteSuffix
     ? `/report${evidenceRouteSuffix}&template=xrd-summary`
     : project ? `/reports?project=${project.id}${demoLinkSuffix}` : '/reports';

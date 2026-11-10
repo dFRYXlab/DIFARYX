@@ -1,4 +1,4 @@
-import { AgentInvestigationOutput } from '../components/agent-demo/AgentInvestigationOutput';
+import { ArchivedInvestigationView } from '../components/workspace/ArchivedInvestigationView';
 import { isAgentLinkedNotebookEntry } from '../data/agentInvestigationHandoffs';
 import { getCanonicalAgentInvestigation } from '../data/agentInvestigationRepository';
 import { AuthoredRecordDiscovery, AuthoredDraftSave, SavedAuthoredRecordView } from '../components/workspace/AuthoredRecordControls';
@@ -6,8 +6,8 @@ import { cachedAuthoredRecord } from '../data/authoredRecordCache';
 import { resolveDemoWorkflowContext } from '../utils/demoWorkflowContext';
 import { WorkflowUnavailable } from '../components/workspace/WorkflowUnavailable';
 import { TechniqueRunNotebook } from '../components/workspace/TechniqueRunNotebook';
-import { LinkedInvestigationMap } from '../components/agent-demo/LinkedInvestigationMap';
-import type { InvestigationSelection } from '../components/agent-demo/investigationModel';
+
+
 import { getAnalysisSession } from '../data/analysisSessions';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -27,7 +27,7 @@ import {
   ProcessingRun,
   demoProjects,
   generateNotebookSections,
-  getAgentPath,
+
   getDataset,
   getLocalExperiments,
   getLocalProjectNotebooks,
@@ -1228,9 +1228,6 @@ function UploadedNotebookContext({ routeContext }: { routeContext: EvidenceRoute
                 <Link to={workspacePath} className="inline-flex h-9 items-center justify-center rounded-md bg-primary px-3 text-xs font-bold text-white hover:bg-primary/90">
                   Open Workspace
                 </Link>
-                <Link to={`/demo/agent${suffix}`} className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-white px-3 text-xs font-bold text-text-main hover:bg-slate-50">
-                  Send to Agent
-                </Link>
                 <Link to={`/report${suffix}${suffix ? '&' : '?'}template=xrd-summary`} className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-white px-3 text-xs font-bold text-text-main hover:bg-slate-50">
                   Create Report
                 </Link>
@@ -1269,7 +1266,7 @@ export default function NotebookLab() {
     /></DashboardLayout>;
   }
   if ((import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server' || effectiveWorkspaceMode !== 'user')
-    && isAgentLinkedNotebookEntry(linkedEntry) && (!requestedProjectId || linkedEntry.projectId === requestedProjectId)) return <DashboardLayout><AgentInvestigationOutput entry={linkedEntry} destination="Notebook" /></DashboardLayout>;
+    && isAgentLinkedNotebookEntry(linkedEntry) && (!requestedProjectId || linkedEntry.projectId === requestedProjectId)) return <DashboardLayout><ArchivedInvestigationView entry={linkedEntry} destination="Notebook" /></DashboardLayout>;
 
   if (import.meta.env.VITE_WORKSPACE_DATA_MODE !== 'server' && effectiveWorkspaceMode !== 'user'
     && requestedProjectId && searchParams.has('experiment') && !searchParams.has('entry')) {
@@ -1420,7 +1417,7 @@ function NotebookLabContent({ routeContext }: { routeContext: EvidenceRouteConte
   const [selectedProjectId, setSelectedProjectId] = useState<string>(() => searchParams.get('project') ?? currentProject.id);
   const [selectedExperimentId, setSelectedExperimentId] = useState<string | null>(() => searchParams.get('experiment'));
   const [activeNotebookTab, setActiveNotebookTab] = useState<ActiveNotebookTab>('Overview');
-  const [selectedInvestigationNode, setSelectedInvestigationNode] = useState<InvestigationSelection | null>(null);
+
   const [selectedEvidenceTechnique, setSelectedEvidenceTechnique] = useState<Technique>(() => evidenceSnapshot.primaryTechnique);
   const [isEvidenceDrawerOpen, setIsEvidenceDrawerOpen] = useState(false);
   const [localExperiments, setLocalExperiments] = useState<ReturnType<typeof getLocalExperiments>>([]);
@@ -2860,7 +2857,12 @@ ${approvalLedgerMarkdown}
                 {linkedAgentRecord ? (
                   <section className="border border-primary/20 bg-primary/[0.03] px-4 py-3">
                     <div className="flex items-start justify-between gap-3"><div><div className="text-[10px] font-semibold uppercase tracking-wider text-primary">Linked Agent output</div><p className="mt-1 text-xs text-text-muted">Investigation {linkedAgentRecord.investigationId} · source attribution preserved</p></div><span className="text-[10px] font-semibold text-primary">{linkedAgentRecord.authority}</span></div>
-                    <div className="mt-3 border-t border-primary/10 pt-3"><LinkedInvestigationMap session={linkedAgentRecord.binding.session} selection={selectedInvestigationNode} onSelect={setSelectedInvestigationNode} /></div>
+                    <div className="mt-3 border-t border-primary/10 pt-3 text-xs space-y-1 text-slate-700">
+                      <p><span className="font-semibold">Sample Identity:</span> {linkedAgentRecord.sampleIdentity}</p>
+                      <p><span className="font-semibold">Technique:</span> {linkedAgentRecord.technique}</p>
+                      <p><span className="font-semibold">Source Label:</span> {linkedAgentRecord.sourceLabel}</p>
+                      <p><span className="font-semibold">Saved At:</span> {new Date(linkedAgentRecord.savedAt).toLocaleString()}</p>
+                    </div>
                   </section>
                 ) : (
                   <section className="border border-dashed border-border px-4 py-3"><div className="text-[10px] font-semibold uppercase tracking-wider text-text-dim">Linked Agent output</div><p className="mt-1 text-xs text-text-muted">No Agent investigation is linked to this notebook context.</p></section>
@@ -4306,10 +4308,10 @@ ${approvalLedgerMarkdown}
                 {workspaceRun ? `Open ${workspaceRun.technique} Analysis` : 'Open Workspace'} <ArrowRight size={14} className="inline ml-1" />
               </Link>
               <Link
-                to={withDemoMode(hasMatchedNotebookData ? getAgentPath(currentProject) : getWorkspaceRoute(currentProject))}
+                to={withDemoMode(getWorkspaceRoute(currentProject))}
                 className="rounded-md border border-cyan/40 bg-surface p-3 text-sm font-semibold text-cyan hover:bg-cyan/10 transition-colors"
               >
-                {hasMatchedNotebookData ? 'Open Refinement' : 'Open Workspace'} <ArrowRight size={14} className="inline ml-1" />
+                Open Workspace <ArrowRight size={14} className="inline ml-1" />
               </Link>
               <button
                 onClick={() => exportNotebook('md')}

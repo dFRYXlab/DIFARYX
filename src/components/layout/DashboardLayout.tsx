@@ -2,7 +2,7 @@ import React from 'react';
 import { useProjectContext } from '../../contexts/ProjectContext';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Bot,
+
   BookOpen,
   FileText,
   FlaskConical,
@@ -164,7 +164,7 @@ export function DashboardLayout({ children, search, hideSearch = false }: { chil
       path: `/workspace?${uploadedEvidenceSearch}`,
       match: ['/workspace', '/analysis'],
     },
-    { label: 'Agent workspace', icon: Bot, path: `/demo/agent?${uploadedEvidenceSearch}`, match: ['/demo/agent', '/agent'] },
+
     { label: 'Notebook lab', icon: BookOpen, path: `/notebook?${uploadedEvidenceSearch}&template=research`, match: ['/notebook'] },
     { label: 'Reports', icon: FileText, path: `/report?${uploadedEvidenceSearch}&template=xrd-summary`, match: ['/reports', '/report'] },
     { label: 'History', icon: History, path: `/history?${uploadedEvidenceSearch}`, match: ['/history'] },
@@ -177,7 +177,7 @@ export function DashboardLayout({ children, search, hideSearch = false }: { chil
       path: useUserWorkspaceNav ? `/workspace${selectedProjectQuery}` : `/workspace${demoProjectQuery}`,
       match: ['/workspace', '/analysis'],
     },
-    { label: 'Agent workspace', icon: Bot, path: useUserWorkspaceNav ? '/agent' : `/demo/agent${demoProjectQuery}`, match: ['/demo/agent', '/agent'] },
+
     { label: 'Notebook lab', icon: BookOpen, path: useUserWorkspaceNav ? '/notebook' : `/notebook${demoProjectQuery}`, match: ['/notebook'] },
     { label: 'Reports', icon: FileText, path: useUserWorkspaceNav ? '/reports' : `/reports${demoProjectQuery}`, match: ['/reports'] },
     { label: 'History', icon: History, path: useUserWorkspaceNav ? '/history' : `/history${demoModeOnlySuffix}`, match: ['/history'] },
@@ -198,7 +198,7 @@ export function DashboardLayout({ children, search, hideSearch = false }: { chil
     <div className="space-y-1">
       {items.map((item, i) => {
         const active = isActiveItem(item);
-        if (!useUserWorkspaceNav && requestedProjectId && !activeProjectId && ['/workspace', '/demo/agent', '/notebook', '/reports'].some(prefix => item.path.startsWith(prefix))) return <button key={`${item.label}-${i}`} type="button" disabled aria-label={`${item.label} unavailable for this project`} className="flex h-[38px] w-full items-center gap-2.5 rounded px-2.5 text-left text-[13px] text-text-muted opacity-50"><item.icon size={18}/><span className={isSidebarCollapsed ? 'sr-only' : ''}>{item.label}</span></button>;
+        if (!useUserWorkspaceNav && requestedProjectId && !activeProjectId && ['/workspace', '/notebook', '/reports'].some(prefix => item.path.startsWith(prefix))) return <button key={`${item.label}-${i}`} type="button" disabled aria-label={`${item.label} unavailable for this project`} className="flex h-[38px] w-full items-center gap-2.5 rounded px-2.5 text-left text-[13px] text-text-muted opacity-50"><item.icon size={18}/><span className={isSidebarCollapsed ? 'sr-only' : ''}>{item.label}</span></button>;
         return (
           <Link
             key={`${item.label}-${i}`}

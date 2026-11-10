@@ -5,7 +5,8 @@ import {
 import type { AgentEvidencePacket } from '../../agent/mcp/types';
 import { buildEvidencePacket } from '../../agent/mcp/evidencePacket';
 import type { DemoDataset, DemoProject, Technique } from '../../data/demoProjects';
-import type { ToolResult, XpsElementEvidence } from '../../agent/mcp/types';
+import type { ToolResult } from '../../agent/mcp/types';
+import type { XpsElementEvidence } from '../../data/xpsElementEvidence';
 import type { AgentEvidenceBundle } from '../domain/contracts';
 import type { EvidenceSourceResult } from '../sources/EvidenceSourceAdapter';
 

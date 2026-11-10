@@ -21,9 +21,10 @@ describe('DG-01 project navigation and association boundaries', () => {
     const html = registry('cufe2o4');
     const nav = html.slice(html.indexOf('<nav aria-label="Project sections"'), html.indexOf('</nav>'));
     expect(nav).toContain('href="/project/cu-fe2o4-spinel"');
-    for (const path of ['workspace', 'notebook', 'demo/agent', 'reports']) {
+    for (const path of ['workspace', 'notebook', 'reports']) {
       expect(nav).toContain(`href="/${path}?project=cu-fe2o4-spinel"`);
     }
+    expect(nav).not.toMatch(/href="\/demo\/agent(?:[/?#"])/);
     expect(nav).toContain('aria-current="page"');
     expect(nav).toContain('href="/project/cufe2o4/evidence"');
     expect(nav).not.toContain('<button');

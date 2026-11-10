@@ -251,6 +251,8 @@ app.get("/", (req, res) => {
   });
 });
 
+app.get("/api/health", (req, res) => res.json({ ok: true, gemini: Boolean(ai) }));
+
 app.get("/health", (req, res) => {
   res.json({
     success: true,
@@ -272,11 +274,26 @@ app.get("/version", (req, res) => {
   });
 });
 
-app.post("/api/reasoning", async (req, res) => {
-  const { packet, provider = "vertex-gemini", model = "gemini-2.5-flash" } = req.body;
+// Exclusively Agent-owned legacy LLM reasoning endpoint disabled per Phase 2.5 security specification
+app.post("/api/llm/reason", (req, res) => {
+  res.status(410).json({
+    success: false,
+    error: "Legacy agent LLM reasoning endpoint is permanently disabled (HTTP 410)."
+  });
+});
 
-  if (!packet) {
-    return res.status(400).json({ success: false, error: "Missing evidence packet." });
+app.post("/api/reasoning", async (req, res) => {
+  const { packet, provider, model = "gemini-2.5-flash" } = req.body || {};
+  if (!packet) return res.status(400).json({ success: false, error: "Missing evidence packet." });
+  if (!provider) return res.status(400).json({ success: false, error: "Missing provider." });
+
+
+  // Agent execution isolation: legacy agent execution contexts are permanently disabled
+  if (packet.context === "agent" || packet.context === "agent_investigation" || req.body.goal) {
+    return res.status(410).json({
+      success: false,
+      error: "Legacy agent reasoning is decoupled and permanently disabled (HTTP 410)."
+    });
   }
 
   const startTime = Date.now();
@@ -336,45 +353,12 @@ app.post("/api/reasoning", async (req, res) => {
   }
 });
 
-app.post("/run-agent", async (req, res) => {
-  const { goal, dataset, reasoningMode = "gemini" } = req.body;
-
-  try {
-    const prompt = buildXrdPrompt(goal, dataset);
-
-    let data;
-
-    if (reasoningMode === "gemini") {
-      try {
-        data = await runGeminiReasoning(prompt, "gemini-2.5-flash");
-      } catch {
-        data = fallbackDecision("gemini-simulated");
-      }
-    } else {
-      data = fallbackDecision("deterministic");
-    }
-
-    res.json({
-      success: true,
-      data: {
-        final_decision: data.final_decision || fallbackDecision().final_decision,
-        claimStatus: data.claimStatus || fallbackDecision().claimStatus,
-        validationState: data.validationState || fallbackDecision().validationState,
-        evidence: Array.isArray(data.evidence)
-          ? data.evidence.slice(0, 3)
-          : fallbackDecision().evidence,
-        reasoningMode
-      }
-    });
-  } catch (error) {
-    console.error("Agent execution error:", error);
-
-    res.status(500).json({
-      success: false,
-      error: "Failed to execute agent pipeline.",
-      detail: error.message
-    });
-  }
+// Exclusively Agent-owned legacy execution endpoint disabled per Phase 2.5 security specification
+app.post("/run-agent", (req, res) => {
+  res.status(410).json({
+    success: false,
+    error: "Legacy agent execution endpoint is permanently disabled (HTTP 410)."
+  });
 });
 
 app.listen(PORT, () => {

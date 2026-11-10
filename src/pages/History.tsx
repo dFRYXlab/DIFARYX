@@ -346,12 +346,6 @@ export default function HistoryPage() {
                       <FolderOpen size={12} /> Workspace
                     </Link>
                     <Link
-                      to={`/demo/agent?${query}`}
-                      className="inline-flex h-7 items-center gap-1 rounded-md border border-primary bg-primary/10 px-2 text-[10px] font-semibold text-primary hover:bg-primary/20"
-                    >
-                      <Bot size={12} /> Agent
-                    </Link>
-                    <Link
                       to={`/notebook?${query}`}
                       className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[10px] font-semibold text-text-main hover:bg-surface-hover"
                     >
@@ -380,7 +374,7 @@ export default function HistoryPage() {
         {(canonicalAgentInvestigations.length > 0 || legacyAgentSummaries.length > 0) && (
           <Card className="mb-5 overflow-hidden bg-white">
             <div className="border-b border-border bg-slate-50 px-4 py-3">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-text-muted">Agent investigations</p>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-text-muted">Archived investigations</p>
               <p className="mt-1 text-xs text-text-muted">Saved canonical investigations reopen without rerunning scientific tools.</p>
             </div>
             {canonicalAgentInvestigations.map((record) => (
@@ -397,8 +391,8 @@ export default function HistoryPage() {
                   <p className="font-semibold text-text-main">{agentObjectiveLabel(record.objective)}</p>
                   <p className="mt-1">Saved {new Date(record.savedAt).toLocaleString()}</p>
                 </div>
-                <Link to={record.sourceInvestigationRoute} className="inline-flex h-8 items-center gap-1 rounded-md border border-primary bg-primary/10 px-3 text-xs font-semibold text-primary hover:bg-primary/20">
-                  Reopen investigation <ArrowRight size={12} />
+                <Link to={`/notebook?project=${encodeURIComponent(record.projectId)}&mode=demo`} className="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-white px-3 text-xs font-semibold text-text-main hover:bg-surface-hover">
+                  View in Notebook <ArrowRight size={12} />
                 </Link>
               </div>
             ))}
@@ -470,12 +464,6 @@ export default function HistoryPage() {
                   className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[10px] font-semibold text-text-main hover:bg-surface-hover"
                 >
                   <FolderOpen size={12} /> Project workspace
-                </Link>
-                <Link
-                  to={`/demo/agent?project=${event.projectId}&mode=demo`}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-primary bg-primary/10 px-2 text-[10px] font-semibold text-primary hover:bg-primary/20"
-                >
-                  <Bot size={12} /> Project agent
                 </Link>
               </div>
             </div>

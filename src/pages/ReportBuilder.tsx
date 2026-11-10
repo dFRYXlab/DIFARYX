@@ -1,4 +1,4 @@
-import { AgentInvestigationOutput } from '../components/agent-demo/AgentInvestigationOutput';
+import { ArchivedInvestigationView } from '../components/workspace/ArchivedInvestigationView';
 import { isAgentLinkedNotebookEntry } from '../data/agentInvestigationHandoffs';
 import React, { useEffect, useMemo, useState } from 'react';
 import { AuthoredRecordDiscovery, AuthoredDraftSave, SavedAuthoredRecordView } from '../components/workspace/AuthoredRecordControls';
@@ -707,9 +707,6 @@ function UploadedReportContext({ routeContext }: { routeContext: EvidenceRouteCo
                 <Link to={workspacePath} className="inline-flex h-9 items-center justify-center rounded-md bg-primary px-3 text-xs font-bold text-white hover:bg-primary/90">
                   Open Workspace
                 </Link>
-                <Link to={`/demo/agent${suffix}`} className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-white px-3 text-xs font-bold text-text-main hover:bg-slate-50">
-                  Send to Agent
-                </Link>
                 <Link to={`/notebook${suffix}${suffix ? '&' : '?'}template=research`} className="inline-flex h-9 items-center justify-center rounded-md border border-border bg-white px-3 text-xs font-bold text-text-main hover:bg-slate-50">
                   Send to Notebook
                 </Link>
@@ -746,7 +743,7 @@ export default function ReportBuilder() {
     if (!requestedProjectId) return <DashboardLayout><WorkflowUnavailable title="Select a report source" description="Open an existing source-linked notebook from History before previewing its report."/></DashboardLayout>;
   }
   if ((import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server' || effectiveWorkspaceMode !== 'user')
-    && isAgentLinkedNotebookEntry(linkedEntry) && (!requestedProjectId || linkedEntry.projectId === requestedProjectId)) return <DashboardLayout><AgentInvestigationOutput entry={linkedEntry} destination="Report" /></DashboardLayout>;
+    && isAgentLinkedNotebookEntry(linkedEntry) && (!requestedProjectId || linkedEntry.projectId === requestedProjectId)) return <DashboardLayout><ArchivedInvestigationView entry={linkedEntry} destination="Report" /></DashboardLayout>;
 
   if (routeContext.isUploadedContext) {
     return <UploadedReportContext routeContext={routeContext} />;

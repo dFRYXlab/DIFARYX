@@ -95,28 +95,42 @@ async function reason(packet: any, provider: any, model?: any) {
   return r
 }
 
+// Exclusively Agent-owned legacy execution endpoint disabled per Phase 2.5 security specification
+app.post('/run-agent', (_req, res) => {
+  res.status(410).json({
+    success: false,
+    error: 'Legacy agent execution endpoint is permanently disabled (HTTP 410).'
+  });
+});
+
+// Exclusively Agent-owned legacy LLM reasoning endpoint disabled per Phase 2.5 security specification
+app.post('/api/llm/reason', (_req, res) => {
+  res.status(410).json({
+    success: false,
+    error: 'Legacy agent LLM reasoning endpoint is permanently disabled (HTTP 410).'
+  });
+});
+
+// Shared scientific reasoning endpoint: legacy agent execution disabled; shared scientific review preserved
 app.post('/api/reasoning', async (req, res) => {
   const { packet, provider, model } = req.body ?? {}
   if (!packet) return res.status(400).json({ success: false, error: 'Missing evidence packet' })
   if (!provider) return res.status(400).json({ success: false, error: 'Missing provider' })
+
+  // Agent execution isolation: legacy agent execution contexts are permanently disabled
+  if (packet.context === 'agent' || packet.context === 'agent_investigation' || req.body.goal) {
+    return res.status(410).json({
+      success: false,
+      error: 'Legacy agent reasoning is decoupled and permanently disabled (HTTP 410).'
+    });
+  }
+
   try {
     const r = await reason(packet, provider, model)
     return res.json(r)
   } catch (err) {
     console.error('[reasoning] error:', err)
     return res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Unknown error' })
-  }
-})
-
-app.post('/api/llm/reason', async (req, res) => {
-  const { packet, modelMode } = req.body ?? {}
-  if (!packet) return res.status(400).json({ error: 'Missing packet in request body' })
-  try {
-    const r = await reason(packet, modelMode)
-    if (!r.success) return res.status(500).json({ error: r.error })
-    return res.json({ output: r.output, fallbackUsed: r.fallbackUsed ?? false })
-  } catch (err) {
-    return res.status(500).json({ error: err instanceof Error ? err.message : 'Unknown error' })
   }
 })
 

@@ -8,7 +8,7 @@ const ProblemSection = lazy(() => import('../components/landing/ProblemSection_N
 const UserResearchSection = lazy(() => import('../components/landing/UserResearchSection_NEW'));
 const SolutionSection = lazy(() => import('../components/landing/SolutionSection_NEW'));
 const ProductFunctionSection = lazy(() => import('../components/landing/ProductFunctionSection_NEW'));
-const AgentDemoSection = lazy(() => import('../components/landing/AgentDemoSection_NEW'));
+
 const GoogleAlignmentSection = lazy(() => import('../components/landing/GoogleAlignmentSection_NEW'));
 const TechniqueCoverageSection = lazy(() => import('../components/landing/TechniqueCoverageSection_NEW'));
 const TrustControlSection = lazy(() => import('../components/landing/TrustControlSection_NEW'));
@@ -35,7 +35,7 @@ export default function Landing() {
           <SolutionSection />
           <ProductFunctionSection />
           <TechniqueCoverageSection />
-          <AgentDemoSection />
+
           <TrustControlSection />
           <GoogleAlignmentSection />
           <CTASection />

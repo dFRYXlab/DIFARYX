@@ -17,7 +17,8 @@ describe('Dashboard shared navigation presentation', () => {
         <DashboardLayout><p>Dashboard content</p></DashboardLayout>
       </MemoryRouter>);
       const nav = html.match(/<nav[\s\S]*?<\/nav>/)?.[0] ?? '';
-      expect(nav).toMatch(/href="\/demo\/agent\?project=cu-fe2o4-spinel"[^]*?>Agent workspace<\/span>/);
+      expect(nav).not.toContain('/demo/agent');
+      expect(nav).not.toContain('Agent workspace');
       expect(nav).toMatch(/href="\/notebook\?project=cu-fe2o4-spinel"[^]*?>Notebook lab<\/span>/);
       expect(html).toContain('Public beta');
       expect(html).not.toContain('Agent Workspace');

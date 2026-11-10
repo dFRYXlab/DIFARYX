@@ -238,12 +238,6 @@ function ProcessingPipelineTab({
         </summary>
 
         <div className="mt-1.5 space-y-1 rounded border border-border bg-background p-1.5">
-          <Link
-            to={agentPath}
-            className={`flex w-full items-center justify-between rounded px-2 font-medium transition-colors ${config.id === 'xrd' ? 'h-8 text-xs text-text-main hover:bg-surface-hover hover:text-primary' : 'h-7 bg-primary text-[10px] text-white hover:bg-primary/90'}`}
-          >
-            <span>{config.id === 'xrd' ? 'Agent workspace' : 'Send to Agent'}</span><Sparkles size={12} />
-          </Link>
           {notebookPath && (
             <Link
               to={notebookPath}

@@ -50,5 +50,5 @@ export function authoredRecordRoute(record: ServerAuthoredRecord): string {
     dataset: source.datasetId, canonicalRun: source.runId });
   if (record.recordType === 'investigation') query.set('investigation', record.clientRecordId);
   else if (record.recordType === 'notebook') query.set('entry', record.clientRecordId);
-  return `${record.recordType === 'investigation' ? '/demo/agent' : record.recordType === 'notebook' ? '/notebook' : '/reports'}?${query}`;
+  return `${record.recordType === 'report' ? '/reports' : '/notebook'}?${query}`;
 }

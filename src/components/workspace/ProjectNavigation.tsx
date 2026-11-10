@@ -18,7 +18,7 @@ export function ProjectNavigation({ projectId, evidenceProjectId = projectId, cu
     { key: 'evidence', label: 'Evidence registry', to: `/project/${encodeURIComponent(evidenceProjectId)}/evidence` },
     { key: 'analysis', label: 'Analysis', to: supported ? `/workspace?${query}` : analysisPath },
     { key: 'notebook', label: 'Notebook', to: supported ? `/notebook?${query}` : null },
-    { key: 'agent', label: 'Agent', to: supported ? `/demo/agent?${query}` : null },
+
     { key: 'reports', label: 'Reports', to: supported ? `/reports?${query}` : null },
   ];
   return <>

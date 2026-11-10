@@ -11,7 +11,23 @@ import { getRecordStorage } from '../utils/recordNamespace';
  * Key: difaryx-local:xps-element-evidence
  */
 
-import type { XpsElementEvidence } from '../agent/mcp/types';
+export interface XpsElementEvidence {
+  selectedElement: string;
+  candidateStates: Array<{
+    label: string;
+    /** 0..1 numeric confidence (deterministic mapping from high/medium/low). */
+    confidence: number;
+    matchedPeaks: number;
+  }>;
+  satellitePresent: boolean;
+  regionWindow?: { min: number; max: number };
+  caveats: string[];
+  dbSource?: string;
+  sourceId?: string;
+  sourceDoi?: string;
+  matchSource?: string;
+  formula?: string;
+}
 
 const XPS_ELEMENT_EVIDENCE_KEY = 'difaryx-local:xps-element-evidence';
 
