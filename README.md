@@ -238,20 +238,6 @@ It does not replace qualified scientific judgment, established analytical standa
 
 Scientific processing results, reference assignments, material interpretations, and research conclusions must be independently reviewed and validated by researchers.
 
-## Development History
-
-The initial DIFARYX prototype was developed during OpenAI Build Week using Codex with GPT-5.6.
-
-The project continues to evolve as an independent scientific software development initiative focused on materials characterization and experimental research workflows.
-
-## Repository Status
-
-This repository is currently maintained as a private development repository.
-
-Public availability remains subject to technical, privacy, licensing, and redistribution requirements.
-
-See [Public Readiness](docs/PUBLIC_READINESS.md) for additional information.
-
 ## License
 
 The existing software is governed by the [MIT License](LICENSE).
@@ -267,5 +253,3 @@ See [Third-Party Notices](THIRD_PARTY_NOTICES.md) for additional information.
 Materials Characterization · Scientific Computing · Research Workflows
 
 Developed by **dFRYX LAB**
-
-[Website](https://dfryxlab.xyz) · [GitHub](https://github.com/dFRYXlab)
