@@ -2,7 +2,8 @@
 Date: 2026-12-16 (ICT).
 Sheet: `1sfSGpcDw60MozN6WCdouAYb-_i-mSSLerb9BA1Lsqm4` / tab `19_Activity_and_Changes`.
 Drive screenshot folder: `1ueWkUDiFJm1QoAx1cgPj38BEzL71CX2t`.
-Status: Google Sheets/Drive connectors NOT available in this session (no MCP resources/templates; no connector tools). Rows below are staged for a later session to append at the actual next available row.
+Status: Google Sheets/Drive connectors NOT available in this session (no MCP resources/templates; no connector tools; browser route hits Google sign-in). Rows below are staged per the established workflow (same convention as `output/emergency-release/frontend/TRACKER-PENDING-final-2026-12-16.md`). READ A175:D200 AND APPEND FROM THE FIRST EMPTY ROW — never overwrite.
+Context: FRONTEND MAIN deployed https://difaryx.tech at 11:45 from CORE's public-candidate-final staging (which includes the current Codex Landing and the corrected index.html metadata). This recovery session's remaining release-critical item for the LIVE dev environment is recorded below.
 
 ## Rows to append
 
