@@ -109,7 +109,11 @@ export function getEffectiveWorkspaceMode({
   // Server identity must never default to seeded demo data after email sign-in.
   if (import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server') return 'user';
 
-  if (storedMode === 'user') return 'user';
+  // A persisted user mode requires server authority. In a demo build no
+  // identity can become authenticated (a demo profile is application entry,
+  // never customer authentication), so a stale `user` selection must not
+  // label the workspace as User Mode while every write stays read-only.
+  if (storedMode === 'user' && import.meta.env.VITE_WORKSPACE_DATA_MODE === 'server') return 'user';
 
   return 'demo';
 }
