@@ -48,16 +48,17 @@ export default defineConfig(({ command, mode, isPreview }) => {
       '/api': 'http://localhost:3001',
     },
     watch: {
-      // `DIFARYX-demo` is an archived nested tree whose `real-app` junction
-      // points back to this repository. Ignore the complete subtree before
-      // chokidar reaches the junction; regular source watching and HMR remain
-      // enabled for the actual application root.
+      // The `DIFARYX-demo/real-app` junction (where present) points back into
+      // this repository. Ignore only that junction path: a broad
+      // `**/DIFARYX-demo/**` glob also matches this repository's own root
+      // (C:\DIFARYX-demo\**), which made chokidar ignore the entire app and
+      // silently disabled source watching and HMR.
       followSymlinks: false,
       ignored: [
         '**/.venv/**',
         '**/venv/**',
         '**/server/python/**',
-        '**/DIFARYX-demo/**',
+        '**/DIFARYX-demo/real-app/**',
       ],
     },
   },
